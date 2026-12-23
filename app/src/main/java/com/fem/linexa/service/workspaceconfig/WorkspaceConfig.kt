@@ -10,7 +10,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Per-workspace configuration file, §1.26 (decision c of §1.25):
+ * Per-workspace configuration file, (decision c of):
  * an optional `config.yaml` (or `linexa.yaml`) read from the *root of a
  * rootfs archive* at import time and persisted at
  * `{workspace}/config.yaml` next to `rootfs/`. The schema is Linexa's own
@@ -25,7 +25,7 @@ import javax.inject.Singleton
  *     <feature-id>: true       #   values must be booleans
  *   env:                       # optional extra environment for PRoot launches
  *     <KEY>: <string>          #   values must be scalars
- *   launch:                    # optional launch overrides (§1.73)
+ *  launch: # optional launch overrides
  *     shell: /bin/zsh          #   optional absolute guest path to exec;
  *                              #   absent → resolveShellPath fallback
  *                              #   (/bin/bash → /usr/bin/bash → /bin/sh)
@@ -48,7 +48,7 @@ import javax.inject.Singleton
  * tiny_container's `.tiny.yaml` handling: better to reject a malformed
  * config at import than to half-apply it later).
  *
- * §1.73 security model — the same discipline as env (§1.27/§1.49):
+ *  security model — the same discipline as env:
  * `launch.shell` and `launch.shellArgs` are typed, structured fields that
  * map directly into [com.fem.linexa.service.runtime.container.PRootLauncher.LaunchSpec]'s
  * argv array — there is NO raw command string anywhere in this path and
@@ -61,19 +61,19 @@ import javax.inject.Singleton
  * needs. Validation is structural (absolute paths, no whitespace/NUL, a
  * sanity cap on bind count); content is the workspace author's choice.
  *
- * Catalog-override rule (§1.25): the distro catalog entry chosen by the
+ * Catalog-override rule: the distro catalog entry chosen by the
  * user is authoritative for the distro itself; this file only carries
  * per-workspace feature/env/launch overrides, so there is no id to
  * conflict. [WorkspaceConfig.features] is applied on top of the
  * workspace's own feature toggles when the first real feature consumer
- * exists (§1.27 — the merge point is recorded in `ImportService`, not
+ * exists (— the merge point is recorded in `ImportService`, not
  * here); [WorkspaceConfig.env] is merged into the PRoot launch environment
- * by `PRootContainerRuntime` at launch (workspace config wins, §1.27).
+ * by `PRootContainerRuntime` at launch (workspace config wins,).
  *
  * Warning: merged env fully replaces a same-named launcher default. In
  * particular, setting `LD_LIBRARY_PATH` (or `PATH`) here will override the
  * host-side library/executable paths the bundled tmux/PRoot rely on and can
- * break launching — the exclusion from the merge is a deliberate §1.27
+ * break launching — the exclusion from the merge is a deliberate
  * "config wins" semantics, just documented here so authors know.
  */
 @Singleton
@@ -170,7 +170,7 @@ class WorkspaceConfigParser @Inject constructor() {
                     }
                 }
 
-                // §1.118: `linexa:` is shared with the RootFS *metadata*
+                // `linexa:` is shared with the RootFS *metadata*
                 // schema (`schema_version`, `distro`, `architecture`,
                 // `rootfs`, `desktop`, `package_manager`, `environment`,
                 // `metadata`), which `RootFsMetadataParser` owns. Those keys
@@ -197,7 +197,7 @@ class WorkspaceConfigParser @Inject constructor() {
     /**
      * Parses the `linexa.host_info` block — the RootFS's SELECTION of which
      * Android-host facts it wants injected as `LINEXA_HOST_*` env vars at
-     * every launch (§15 selective pass-through).
+     * every launch (selective pass-through).
      *
      * Fail-hard on structure (`enable` must be boolean) AND on CONTENT: a key
      * name outside [com.fem.linexa.domain.hostinfo.HostInfoKey] entries is an
@@ -254,7 +254,7 @@ class WorkspaceConfigParser @Inject constructor() {
     }
 
     /**
-     * §1.73: parses the `linexa.launch` block. Every value here is
+     * parses the `linexa.launch` block. Every value here is
      * structured and typed — a shell path string, argv fragment strings,
      * host/guest path pairs — and is mapped directly into
      * `PRootLauncher.LaunchSpec`'s argv at launch. Malformed input fails
@@ -365,7 +365,7 @@ class WorkspaceConfigParser @Inject constructor() {
     }
 
     /**
-     * §1.73: a host path on the Android device. Must be absolute and free
+     * a host path on the Android device. Must be absolute and free
      * of whitespace/NUL so it stays a single typed argv token when paired
      * into `-b host:guest` — no shell, no globbing, no surprises.
      *
@@ -390,7 +390,7 @@ class WorkspaceConfigParser @Inject constructor() {
         return null
     }
 
-    /** §1.73: a guest path inside the rootfs — same structural rules as [validateHostPath]. */
+    /** a guest path inside the rootfs — same structural rules as [validateHostPath]. */
     private fun validateGuestPath(path: String, where: String): String? {
         if (!path.startsWith("/")) return "'$where' must be an absolute path (starts with '/')"
         if (path.any { it.isWhitespace() || it == '\u0000' }) {
@@ -400,7 +400,7 @@ class WorkspaceConfigParser @Inject constructor() {
     }
 
     /**
-     * Loads a persisted per-workspace config.yaml (§1.26). Returns null
+     * Loads a persisted per-workspace config.yaml. Returns null
      * when the file is absent. Fail-open on parse/schema errors: the file
      * was already validated hard at import time, so an unparseable file at
      * launch can only mean later tampering — degrading to defaults (with a
@@ -439,7 +439,7 @@ class WorkspaceConfigParser @Inject constructor() {
         private const val HOST_KEYS_KEY = "keys"
 
         /**
-         * §1.73: sanity cap on extra bind mounts per workspace. The 64 KiB
+         * sanity cap on extra bind mounts per workspace. The 64 KiB
          * config cap already bounds the file, but a hard count keeps the
          * launch argv from being an unbounded list.
          */
@@ -452,7 +452,7 @@ class WorkspaceConfigParser @Inject constructor() {
         const val MAX_CONFIG_BYTES = 64 * 1024
     }
 
-    /** §1.73: internal — carries a precise validation reason out of [parseLaunch]. */
+    /** internal — carries a precise validation reason out of [parseLaunch]. */
     private class InvalidLaunch(val reason: String) : RuntimeException(reason)
 }
 
@@ -460,12 +460,12 @@ class WorkspaceConfigParser @Inject constructor() {
  * Parsed `config.yaml` contents ([WorkspaceConfigParser]).
  *
  * @param features per-workspace feature overrides (application deferred to
- *   the first real feature consumer, §1.27; merge point: `ImportService`
+ *  the first real feature consumer,; merge point: `ImportService`
  *   at import completion).
  * @param env extra environment variables merged into the PRoot launch
  *   environment by `PRootContainerRuntime` (workspace config wins over
- *   any default, §1.27).
- * @param launch §1.73 launch overrides (shell, shell args, extra bind
+ *  any default,).
+ * @param launch launch overrides (shell, shell args, extra bind
  *   mounts) applied by `PRootContainerRuntime` at launch; empty when the
  *   file carries no `linexa.launch` block.
  */
@@ -477,7 +477,7 @@ data class WorkspaceConfig(
 )
 
 /**
- * §1.73: the `linexa.launch` block — structured, typed launch overrides.
+ * the `linexa.launch` block — structured, typed launch overrides.
  *
  * All fields are optional and additive. [shell] replaces the default
  * `resolveShellPath` probe result; [shellArgs] replaces the default
@@ -523,11 +523,11 @@ data class HostInfoConfig(
 }
 
 /**
- * §1.73: snapshot of this config's launch overrides into the persisted
+ * snapshot of this config's launch overrides into the persisted
  * [com.fem.linexa.domain.workspace.RuntimeConfig], written once at import
  * completion by `ImportService`/`DownloadService` so the workspace record
  * carries what the archive authored. The launch path itself always
- * re-reads `config.yaml` (fail-open, §1.27), so this snapshot is for
+ * re-reads `config.yaml` (fail-open,), so this snapshot is for
  * inspection/UI — never authoritative at launch.
  */
 fun WorkspaceConfig.launchSnapshot(): com.fem.linexa.domain.workspace.RuntimeConfig =

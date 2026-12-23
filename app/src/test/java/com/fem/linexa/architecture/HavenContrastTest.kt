@@ -11,7 +11,7 @@ import kotlin.math.min
 import kotlin.math.pow
 
 /**
- * Phase 1 — WCAG 2.1 contrast verification for the existing Haven palette.
+ * WCAG 2.1 contrast verification for the existing Haven palette.
  *
  * This test does **not** change the palette. It measures the shipped token
  * pairs and splits them into two groups:

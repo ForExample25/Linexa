@@ -15,7 +15,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * §1.193 (2026-11-13 cross-distro audit): fake-root launches must disable
+ *  (2026-11-13 cross-distro audit): fake-root launches must disable
  * PRoot's seccomp syscall acceleration, normal-user launches must keep it.
  *
  * Root cause pinned by the device audit: under the app's installed Android

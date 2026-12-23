@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `RFS-01` / `RFS-08` identity-provider tests.
+ * `` / `` identity-provider tests.
  *
  * These exercise the exact resolver the production provider uses, without
  * calling `android.os.Process` or `android.system.Os`. The audit device's

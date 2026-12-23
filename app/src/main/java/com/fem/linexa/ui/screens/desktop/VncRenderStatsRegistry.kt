@@ -1,11 +1,11 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §1.165 — the one place a UI can reach the live [VncRenderStats].
+ * the one place a UI can reach the live [VncRenderStats].
  *
  * ## Why this exists
  *
- * §1.153 landed the render counters and §16's recommendations were meant to be
+ *  landed the render counters and 's recommendations were meant to be
  * judged by them. The device-verification pass could not read a single one, and the
  * reason was not that they were wrong: [VncRenderStats] emits through [
  * com.fem.linexa.core.logging.Logger], whose two destinations are logcat — which
@@ -35,7 +35,7 @@ package com.fem.linexa.ui.screens.desktop
  *
  * The measurement procedure is "run a scenario on the desktop, then go and read the
  * numbers", and leaving the desktop screen disposes the client (`DisposableEffect`,
- * §1.140 → [VncClient.disconnect]). If this only held a live reference, the reading
+ *  → [VncClient.disconnect]). If this only held a live reference, the reading
  * would be gone at precisely the moment the user went to look at it.
  *
  * [retire] therefore stores the *final* snapshot as a value. That also fixes a

@@ -20,9 +20,9 @@ import javax.inject.Singleton
  * the user to the wrong desktop with no error anywhere.
  *
  * A per-workspace **dynamic** port fixes both, but creates a new problem:
- * `DesktopViewModel` is scoped to the Desktop `NavBackStackEntry` (§1.29), so
+ * `DesktopViewModel` is scoped to the Desktop `NavBackStackEntry`, so
  * re-entering the screen constructs a fresh instance whose `resumeIfAlreadyRunning`
- * (§1.114) path must reconnect to the *existing* daemons without restarting
+ *  path must reconnect to the *existing* daemons without restarting
  * them. The port therefore has to outlive the ViewModel — but not the process,
  * because PRoot children die with the app (`--kill-on-exit`), so there is no
  * cross-process desktop to remember and nothing to persist to Room.

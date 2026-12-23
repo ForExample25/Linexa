@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.146 — the parser's whitelist, from the perspective of an **untrusted**
+ * the parser's whitelist, from the perspective of an **untrusted**
  * document.
  *
  * The parser is the boundary that makes an embedded profile safe to act on, so

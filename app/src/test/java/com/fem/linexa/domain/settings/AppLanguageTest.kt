@@ -17,7 +17,7 @@ class AppLanguageTest {
     fun `missing or unknown persisted keys degrade to system`() {
         assertEquals(AppLanguage.SYSTEM, AppLanguage.fromKey(null))
         assertEquals(AppLanguage.SYSTEM, AppLanguage.fromKey(""))
-        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromKey("fr"))
+        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromKey("xx"))
         assertEquals(AppLanguage.SYSTEM, AppLanguage.fromKey("SYSTEM"))
     }
 
@@ -33,6 +33,72 @@ class AppLanguageTest {
         assertFalse(AppLanguage.SYSTEM.isExplicit)
         assertTrue(AppLanguage.ENGLISH.isExplicit)
         assertTrue(AppLanguage.PERSIAN.isExplicit)
+        assertTrue(AppLanguage.CHINESE.isExplicit)
+        assertTrue(AppLanguage.HINDI.isExplicit)
+        assertTrue(AppLanguage.RUSSIAN.isExplicit)
+        assertTrue(AppLanguage.ARABIC.isExplicit)
+        assertTrue(AppLanguage.GERMAN.isExplicit)
+        assertTrue(AppLanguage.FRENCH.isExplicit)
+        assertTrue(AppLanguage.SPANISH.isExplicit)
+        assertTrue(AppLanguage.PORTUGUESE.isExplicit)
+        assertTrue(AppLanguage.JAPANESE.isExplicit)
+    }
+
+    @Test
+    fun `every supported language is represented in the preference enum`() {
+        val expected = mapOf(
+            "en" to AppLanguage.ENGLISH,
+            "fa" to AppLanguage.PERSIAN,
+            "zh" to AppLanguage.CHINESE,
+            "hi" to AppLanguage.HINDI,
+            "ru" to AppLanguage.RUSSIAN,
+            "ar" to AppLanguage.ARABIC,
+            "de" to AppLanguage.GERMAN,
+            "fr" to AppLanguage.FRENCH,
+            "es" to AppLanguage.SPANISH,
+            "pt" to AppLanguage.PORTUGUESE,
+            "ja" to AppLanguage.JAPANESE
+        )
+        assertEquals("system", AppLanguage.SYSTEM.key)
+        assertEquals(expected.size + 1, AppLanguage.entries.size)
+        for ((tag, language) in expected) {
+            assertEquals(tag, language.key)
+            assertEquals(language, AppLanguage.fromKey(tag))
+        }
+    }
+
+    @Test
+    fun `existing persisted selections remain compatible with new languages`() {
+        // Pre-expansion installs wrote exactly these keys. They must still
+        // resolve to the same concrete preference and never be remapped.
+        for ((key, language) in mapOf(
+            "en" to AppLanguage.ENGLISH,
+            "fa" to AppLanguage.PERSIAN,
+            "zh" to AppLanguage.CHINESE,
+            "hi" to AppLanguage.HINDI,
+            "ru" to AppLanguage.RUSSIAN
+        )) {
+            assertEquals(language, AppLanguage.fromKey(key))
+        }
+        // A concrete choice is still explicit after a device language change.
+        assertEquals(AppLanguage.GERMAN, AppLanguage.fromKey("de"))
+        assertTrue(AppLanguage.fromKey("de").isExplicit)
+    }
+
+    @Test
+    fun `persisted keys are the iso language tags`() {
+        assertEquals("zh", AppLanguage.CHINESE.key)
+        assertEquals("hi", AppLanguage.HINDI.key)
+        assertEquals("ru", AppLanguage.RUSSIAN.key)
+        assertEquals(AppLanguage.CHINESE, AppLanguage.fromKey("zh"))
+        assertEquals(AppLanguage.HINDI, AppLanguage.fromKey("hi"))
+        assertEquals(AppLanguage.RUSSIAN, AppLanguage.fromKey("ru"))
+        assertEquals("ar", AppLanguage.ARABIC.key)
+        assertEquals("de", AppLanguage.GERMAN.key)
+        assertEquals("fr", AppLanguage.FRENCH.key)
+        assertEquals("es", AppLanguage.SPANISH.key)
+        assertEquals("pt", AppLanguage.PORTUGUESE.key)
+        assertEquals("ja", AppLanguage.JAPANESE.key)
     }
 
     @Test

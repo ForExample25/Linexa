@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * §1.87 — regression tests for [FileSizeFormatter]. The home screen crashed
+ * regression tests for [FileSizeFormatter]. The home screen crashed
  * with `IllegalFormatConversionException: f != java.lang.Long` because a
  * Long (integer division) was passed to a `%f` specifier for sizes ≥ 1 GiB.
  * These tests pin the binary-unit output for every tier, including very

@@ -174,7 +174,7 @@ class GuestRootfsInitializerUserTest {
         assertTrue("the helper must name the root-emulated context", helperScript.contains("root-emulated"))
         assertTrue("the helper must use the workspace mailbox", helperScript.contains("MARKER_DIR=/run/linexa-root"))
         assertTrue("the helper must name the bridge marker", helperScript.contains("MARKER=\$MARKER_DIR/bridge"))
-        assertTrue("the helper must reject interactive sudo with guidance", helperScript.contains("Apps → Root shell"))
+        assertTrue("the helper must reject interactive sudo with guidance", helperScript.contains("Recent Sessions → Root shell"))
 
         val perms = java.nio.file.Files.getPosixFilePermissions(sudo.toPath())
         assertTrue(perms.contains(java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE))

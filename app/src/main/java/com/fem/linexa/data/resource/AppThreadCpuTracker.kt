@@ -56,8 +56,9 @@ class AndroidThreadStatReader @Inject constructor() : ThreadStatReader {
 /**
  * Samples the app's own threads with the same conventions as process rows.
  *
- * The tracker is a singleton so the Activity tab and Task Manager cannot each
- * own a different baseline for the same thread. It intentionally reads only
+ * The tracker is a singleton so the Activity tab and the session task manager
+ * cannot each own a different baseline for the same thread. It intentionally
+ * reads only
  * `/proc/<own pid>/task`: Android exposes nothing else to an ordinary app, and
  * reading other processes' threads is not needed for a Linexa self-scope
  * figure.

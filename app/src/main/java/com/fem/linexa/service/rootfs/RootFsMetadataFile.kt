@@ -1,16 +1,16 @@
 package com.fem.linexa.service.rootfs
 
 /**
- * §1.119 — the root-level files a rootfs archive may use to describe itself,
+ * the root-level files a rootfs archive may use to describe itself,
  * and the order in which they win.
  *
  * Two *formats* live here, deliberately kept apart:
  *
- *  - **Native Linexa** ([NATIVE_DOT], [NATIVE], [CONFIG]) — the §1.26
- *    configuration schema and the §1.118 metadata schema, both under a single
+ *  - **Native Linexa** ([NATIVE_DOT], [NATIVE], [CONFIG]) — the
+ *  configuration schema and the metadata schema, both under a single
  *    top-level `linexa:` mapping. `.linexa.yaml` is the canonical name a
  *    Linexa-Rootfs build emits; the two undotted spellings predate it
- *    (§1.26/§1.118 accepted `config.yaml`/`linexa.yaml` and archives already
+ *  (accepted `config.yaml`/`linexa.yaml` and archives already
  *    exist carrying them), so they stay accepted forever rather than becoming
  *    a silent no-op after this change.
  *  - **Legacy Tiny Container** ([LEGACY_TINY]) — `.tiny.yaml`, a foreign
@@ -42,13 +42,13 @@ enum class RootFsMetadataFile(
     /** Canonical native name, emitted by Linexa's RootFS export packing. */
     NATIVE_DOT(".linexa.yaml", 0, isNative = true),
 
-    /** Native, pre-`.linexa.yaml` spelling (§1.118). Still fully supported. */
+    /** Native, pre-`.linexa.yaml` spelling. Still fully supported. */
     NATIVE("linexa.yaml", 1, isNative = true),
 
-    /** Native, original §1.26 spelling. Still fully supported. */
+    /** Native, original spelling. Still fully supported. */
     CONFIG("config.yaml", 2, isNative = true),
 
-    /** Legacy Tiny Container metadata — compatibility only (§1.119). */
+    /** Legacy Tiny Container metadata — compatibility only. */
     LEGACY_TINY(".tiny.yaml", 3, isNative = false);
 
     companion object {
@@ -62,7 +62,7 @@ enum class RootFsMetadataFile(
          * the workspace. Names are matched case-sensitively because the
          * archive's own entry names are what a Linux guest will see.
          *
-         * §1.146: matched on the **normalized** name ([ArchiveEntryPath]), so a
+         * matched on the **normalized** name ([ArchiveEntryPath]), so a
          * `./`-packed archive can declare itself too. Before that, the raw name
          * was compared directly and the `contains('/')` root-level guard
          * rejected `./.linexa.yaml` outright — the same packing-convention bug

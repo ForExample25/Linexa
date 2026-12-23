@@ -6,7 +6,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §26.2 (terminal audit) — the Management Terminal's env must advertise
+ *  (terminal audit) — the Management Terminal's env must advertise
  * truecolour, in step with the workspace launcher.
  *
  * ## Why this is asserted against source
@@ -19,7 +19,7 @@ import org.junit.Test
  * production code purely to make it observable, or to leave the management
  * shell's half of the fix uncovered — a structural assertion is the cheaper
  * honest option. Same technique and rationale as
- * [TerminalRepaintBridgeSourceTest] (§1.145).
+ * [TerminalRepaintBridgeSourceTest].
  *
  * ## Why the management terminal needs it too
  *

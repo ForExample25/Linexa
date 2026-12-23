@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * 2026-09-02 (guided desktop installer, Phase 3): pure JVM parsers for the
+ * 2026-09-02 (guided desktop installer,): pure JVM parsers for the
  * read-only APT queries the guided desktop installer runs before the user
  * confirms anything.
  *

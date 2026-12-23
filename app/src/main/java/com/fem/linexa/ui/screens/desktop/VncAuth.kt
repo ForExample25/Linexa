@@ -5,7 +5,7 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * The RFB **VNC Authentication** challenge/response, implemented from scratch
- * against RFC 6143 §7.2.2 (Desktop Modes work, 2026-08).
+ * against RFC 6143 (Desktop Modes work, 2026-08).
  *
  * Until now the client spoke only `SecurityTypes None` — which is why
  * `DesktopGeometry` had to start Xvnc with `-SecurityTypes None` and why every
@@ -35,7 +35,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 internal object VncAuth {
 
-    /** The challenge length RFB VNC-Auth mandates (RFC 6143 §7.2.2). */
+    /** The challenge length RFB VNC-Auth mandates (RFC 6143). */
     const val CHALLENGE_BYTES = 16
 
     /** The key length: VNC-Auth passwords are 8 bytes, zero-padded. */

@@ -6,8 +6,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.147 — JVM tests for [VncDirtyRegion], the scoped-upload bookkeeping, extended
- * by §1.154 to the per-generation release.
+ * JVM tests for [VncDirtyRegion], the scoped-upload bookkeeping, extended
+ * by to the per-generation release.
  *
  * These exist for the same reason [VncPixelsTest] does: every defect here is
  * *silent*. An under-reported region does not throw or log — it leaves stale
@@ -16,9 +16,9 @@ import org.junit.Test
  * below are the ones whose violation produces exactly that symptom:
  *
  *  - a region survives frames the `StateFlow` conflates away;
- *  - a late acknowledgement releases what it covers and **nothing newer** (§1.154 —
+ *  - a late acknowledgement releases what it covers and **nothing newer** (—
  *    the two halves of that sentence are the two failure modes, one a wrong screen
- *    and the other the audit's §7.2 ratchet);
+ *  and the other the audit's ratchet);
  *  - a resize reports the whole framebuffer;
  *  - "nothing described" is distinguishable from "nothing changed", because the
  *    consumer must read the former as *upload everything*.
@@ -131,13 +131,13 @@ class VncDirtyRegionTest {
 
     @Test
     fun aLateAcknowledgementReleasesItsOwnRegionAndKeepsTheNewerOne() {
-        // The load-bearing property, and the §1.154 revision of it. The consumer is
+        // The load-bearing property, and the revision of it. The consumer is
         // paced, so it can acknowledge generation N after the producer has already
         // published N+1. Releasing everything would drop N+1's rectangles and leave
-        // those pixels stale forever; releasing nothing — §1.147's behaviour — leaves
+        // those pixels stale forever; releasing nothing — 's behaviour — leaves
         // N's in place too, and because the box only grows, every later upload is
         // larger, which widens the very interval that caused the miss. That ratchet is
-        // the audit's §7.2 ghosting mechanism.
+        // the audit's ghosting mechanism.
         val dirty = region()
         dirty.settle(1)
         dirty.union(10, 10, 5, 5)
@@ -196,7 +196,7 @@ class VncDirtyRegionTest {
         assertEquals(VncRect(20, 20, 5, 5), dirty.peek())
     }
 
-    // ---- §1.153: the acknowledgement reports whether it released anything ----
+    // the acknowledgement reports whether it released anything ----
 
     @Test
     fun anAppliedAcknowledgementReportsTrue() {
@@ -209,7 +209,7 @@ class VncDirtyRegionTest {
 
     @Test
     fun aLateAcknowledgementStillReportsTrueBecauseItReleasedItsOwnGeneration() {
-        // §1.154 changes what this call means. Under §1.147 it returned false and
+        //  changes what this call means. Under it returned false and
         // released nothing, which is the ghosting ratchet; now the older generation is
         // retired and only the newer one is held, so the honest answer is true. The
         // counter's meaning narrows with it — see VncRenderStats.recordAcknowledge.
@@ -242,7 +242,7 @@ class VncDirtyRegionTest {
         assertFalse(dirty.acknowledge(0))
     }
 
-    // ---- §1.154: the per-generation history ----
+    // the per-generation history ----
 
     @Test
     fun eachPublishOwesItsOwnGenerationUntilAcknowledged() {
@@ -318,7 +318,7 @@ class VncDirtyRegionTest {
 
     @Test
     fun theUploadedRegionShrinksAsAcknowledgementsCatchUp() {
-        // The property the whole §1.154 change exists for. Under §1.147 the box
+        // The property the whole change exists for. Under the box
         // published here never got smaller while acknowledgements kept losing the
         // race, and a monotonically growing box is a monotonically growing upload.
         val dirty = region()
@@ -338,7 +338,7 @@ class VncDirtyRegionTest {
     fun aBurstDeeperThanTheHistoryCollapsesConservativelyRatherThanLosingPixels() {
         // Overflow keeps coverage and loses precision: the oldest two entries merge
         // and the merged box takes the newer generation, so acknowledging the oldest
-        // no longer releases it. That is §1.147's over-reporting, which is a cost —
+        // no longer releases it. That is 's over-reporting, which is a cost
         // the alternative, dropping the oldest box, is a wrong screen.
         val dirty = region()
         dirty.settle(1)

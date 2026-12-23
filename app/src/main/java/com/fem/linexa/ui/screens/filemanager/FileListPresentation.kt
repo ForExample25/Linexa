@@ -8,7 +8,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * FM-1 — how the browse list is ordered.
+ * how the browse list is ordered.
  *
  * [NATIVE] is the default and preserves exactly what the source handed us:
  * the guest's `LC_ALL=C ls -lA` order in Linux mode, and the Android lister's
@@ -54,7 +54,7 @@ data class FileListSort(
 }
 
 /**
- * FM-1 — pure search + ordering for one directory listing.
+ * pure search + ordering for one directory listing.
  *
  * ## Why this is a separate, JVM-tested object
  *

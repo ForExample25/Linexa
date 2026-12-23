@@ -1,10 +1,10 @@
 package com.fem.linexa.domain.settings
 
 /**
- * UI/UX Phase 4 — how the app chooses between its light and dark color schemes.
+ * UI/UX — how the app chooses between its light and dark color schemes.
  *
  * Both schemes already existed and were already complete (`Theme.kt`'s
- * `DarkColors`/`LightColors`, §1.90); the only thing missing was a way to say
+ * `DarkColors`/`LightColors`,); the only thing missing was a way to say
  * which one to use, because `LinexaTheme`'s `darkTheme` parameter defaulted to
  * `isSystemInDarkTheme()` and its single call site passed no argument. So this is
  * a preference over machinery that is already there, not a new theming system.

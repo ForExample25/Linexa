@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * JVM tests for [HostsFileMerger] (§21): the merge must be idempotent,
+ * JVM tests for [HostsFileMerger]: the merge must be idempotent,
  * own only its marked block, preserve every user line byte-for-byte (in
  * order), and sanitize both the entries and the hostname it manages.
  */

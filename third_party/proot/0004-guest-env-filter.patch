@@ -3,8 +3,6 @@ Date: 2026-08-25
 Subject: [PATCH 4/4] execve: PROOT_GUEST_ENV_FILTER — scrub host-only
  variables from the tracee environment
 
-Linexa F-8 fix (audit LINEXA_TERMINAL_RUNTIME_SOURCE_AUDIT.md §1.190/§16/§20).
-
 ## Root cause
 
 PRoot passes its own environment to the tracee verbatim (verified
@@ -212,7 +210,7 @@ diff --git a/src/execve/enter.c b/src/execve/enter.c
 @@ -611,6 +728,13 @@
  		return 0;
  	}
- 
+
 +	/* Linexa patch 0004 (F-8): drop host-only variables from the
 +	 * tracee's environment before anything else inspects or rewrites
 +	 * envp. Best-effort by design — see scrub_guest_env(). */

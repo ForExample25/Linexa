@@ -45,15 +45,38 @@ Sessions screen. Navigation and runtime bookkeeping continue to use the internal
 ## 4. Optional tmux persistence
 
 `feature.terminal.persistence` is opt-in and disabled by default. When enabled, a closed
-terminal can reattach to a tmux server running inside the workspace while the runtime is
-alive. App-process death still ends the guest; tmux persists only in memory within the
-running container.
+terminal can reattach to a host-side tmux server associated with the workspace while that
+server and runtime remain alive. App-process death resets the app's runtime state and leaves
+no reattach path; it is not a confirmed teardown of host-side processes. Startup recovery
+does not remove tmux sockets or terminate tmux servers. Durable tmux-server ownership and
+automatic app-death recovery are not implemented.
 
 The tmux binary is vendored in `jniLibs/`. tmux runs outside PRoot on the host, using
 `tmux -S <socket> new-session -A -s <name> <inner command>`. It is not on the critical
 startup path: the PTY executes PRoot directly, and `PRootContainerRuntime` refuses to run
 tmux as the core PTY child. `TmuxPersist` and `wrapWithTmux` provide the optional
 persistence backend.
+
+### 4.1 Per-app request (experimental)
+
+`AppLaunchProfile.keepSessionAlive` adds a per-app request on top of the workspace
+opt-in. It is stored at `app.<id>.launch.keepSessionAlive` and is passed to the same
+`WorkspaceLaunchPolicy` as an **additive** flag: an app can ask for tmux for its own
+terminal without turning the workspace default on, and the request can never turn a
+workspace-wide opt-in off. The AI-agent detail sheet renders it as **Keep session alive
+(experimental)**, off unless the stored profile says otherwise.
+
+The limit is the same one stated above and is repeated in the UI: the tmux server is a
+host-side process launched outside PRoot. A per-terminal close does not run
+`tmux kill-server`; a confirmed workspace teardown does via `killTmuxServer`. Killing the
+Android app process resets runtime state but does not confirm host-side server death: the
+server/socket may survive as unverified state, startup recovery only inventories and
+preserves the socket, and automatic app-death tmux recovery is not implemented. There is no
+durable reattach after an app restart, and this build makes no automatic-reattach claim: the
+tmux session name is tied to the terminal id (`linexa-T<n>`), and the user-facing create path
+allocates a new id. The kill-app → reopen behavior has not yet been device-verified, so the
+setting is marked experimental and the UI states the limit rather than
+promising persistence.
 
 ## 5. Wake lock
 
@@ -74,18 +97,33 @@ wake lock.
 
 ## 7. Process-death recovery
 
-Daemon liveness is tracked in memory. After the app process is killed, the next app start
-runs a startup recovery sweep that:
+Daemon liveness is tracked only in memory. When a fresh app process first runs startup
+recovery, `startupRecoverySweep()` is strictly **inventory-only**:
 
-- kills own-uid processes whose command line references a workspace rootfs;
-- releases stale PRoot scratch directories;
-- removes dead tmux sockets;
-- stops stale GPU host servers.
+- it counts and preserves unverified `PROOT_TMP_DIR` scopes, workspace `.tmux.sock` files,
+  and `.shutdown-pending` markers;
+- it returns `releasedScopes = 0` and `staleSocketsCleaned = 0`, reporting inspection
+  failures rather than aborting;
+- it does not signal processes, delete scratch scopes, remove stale tmux sockets, or
+  terminate GPU host processes.
 
-This prevents a fresh start from colliding with "address already in use" or a stale lock.
-There is no reattach path after process death: runtime state resets and orphaned workspace
-processes are reaped. A terminal dying inside a live app process does not stop the
-workspace.
+Startup recovery isolates workspaces with unresolved shutdown markers and refuses their
+start until an explicit stop confirms teardown; unrelated workspaces remain startable.
+There is no reattach path after process death, runtime state resets, and unknown or
+ambiguous ownership is retained rather than automatically terminated. A durable ownership
+journal is defined only as a dormant contract (`RuntimeOwnershipJournal`, schema v1) with no
+production caller; automatic process-death recovery is not implemented.
+
+For the GPU host, normal live workspace teardown reaches
+`WorkspaceGpuSupervisor.stopFor(workspaceId)`: it cancels the watcher, calls `destroy()` on
+the in-memory process handle without confirming exit, removes the socket file/directory
+where possible, and forgets the in-memory runtime. It provides no durable ownership record or
+app-death recovery, and the GPU host is not covered by the dormant ownership journal. `WorkspaceGpuSupervisor.killStaleServers()` has no
+production caller; it scans `/proc/<pid>/cmdline` for a binary-name substring and sends
+`SIGKILL` without exact identity/ownership confirmation. It is unsafe and must remain
+uncalled; no command-line-based or global `/proc` cleanup is permitted.
+
+A terminal dying inside a live app process does not stop the workspace.
 
 ## 8. Activity and Sessions measurement scopes
 
@@ -128,7 +166,8 @@ Conventions shared by the screens:
 - Device CPU is frequently unavailable on modern Android and is reported as unavailable.
 - Workspace attribution uses the ppid tree and `/proc/<pid>/cmdline` rootfs-path matching.
   Reparented daemons and orphans are included when their command line exposes the rootfs
-  path; the startup sweep remains the fallback.
+  path. That matching is for measurement attribution only; startup recovery is inventory-only
+  and does not use cmdline matching to signal or delete processes.
 - Android `/proc` visibility limits the Activity host list. Linexa does not use root,
   Shizuku, or ADB to widen it.
 - Storage figures are owned by the File Manager. The Activity and Sessions screens do not

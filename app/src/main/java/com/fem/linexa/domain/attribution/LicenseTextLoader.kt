@@ -4,7 +4,7 @@ import java.io.IOException
 import java.io.InputStream
 
 /**
- * §1.130 — reads a bundled license document.
+ * reads a bundled license document.
  *
  * **Why the texts are assets and not string resources.** They are verbatim legal
  * documents up to ~41 KB (LGPL-3.0) that must not be translated, reflowed or

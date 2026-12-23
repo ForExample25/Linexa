@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * JVM tests for [RootfsMirrorResolver] (§25). The invariant under test is
+ * JVM tests for [RootfsMirrorResolver]. The invariant under test is
  * the whole point of the feature: a mirror may replace the *download* URL,
  * but the checksum sidecar and its format must always keep coming from
  * the catalog — and any override that is not a clean http/https URL must
@@ -80,12 +80,15 @@ class RootfsMirrorResolverTest {
     @Test
     fun validOverrideUrls() {
         assertTrue(RootfsMirrorResolver.isValidOverrideUrl("https://mirror.example.com/a.tar.gz"))
-        assertTrue(RootfsMirrorResolver.isValidOverrideUrl("http://mirror.lan:8080/dir/file.tar.gz"))
+        assertTrue(RootfsMirrorResolver.isValidOverrideUrl("http://127.0.0.1:8080/dir/file.tar.gz"))
+        assertTrue(RootfsMirrorResolver.isValidOverrideUrl("http://localhost/file.tar.gz"))
     }
 
     @Test
     fun invalidOverrideUrls() {
         assertFalse(RootfsMirrorResolver.isValidOverrideUrl("ftp://x"))
+        // Cleartext to anything but loopback is blocked by the network policy.
+        assertFalse(RootfsMirrorResolver.isValidOverrideUrl("http://mirror.lan:8080/dir/file.tar.gz"))
         assertFalse(RootfsMirrorResolver.isValidOverrideUrl("has space"))
         assertFalse(RootfsMirrorResolver.isValidOverrideUrl(""))
         assertFalse(RootfsMirrorResolver.isValidOverrideUrl("https://")) // no host

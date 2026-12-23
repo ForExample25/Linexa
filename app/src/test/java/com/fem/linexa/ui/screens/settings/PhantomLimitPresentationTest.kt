@@ -71,4 +71,22 @@ class PhantomLimitPresentationTest {
         assertFalse(phantomLimitShowsRuntimeCaveat(PhantomLimitStatus.UNKNOWN))
         assertFalse(phantomLimitShowsRuntimeCaveat(PhantomLimitStatus.NOT_APPLICABLE))
     }
+
+    @Test
+    fun `the terminal cap warning starts at seven terminals on Android 12`() {
+        assertEquals(7, PHANTOM_WARNING_MIN_TERMINALS)
+
+        // Below Android 12 the platform does not limit phantom processes, so
+        // even the largest cap gets no warning.
+        assertFalse(showsTerminalLimitPhantomWarning(30, 8))
+
+        // Android 12 is API 31; the warning is strictly cap >= 7.
+        assertFalse(showsTerminalLimitPhantomWarning(31, 6))
+        assertTrue(showsTerminalLimitPhantomWarning(31, 7))
+        assertTrue(showsTerminalLimitPhantomWarning(31, 8))
+
+        // Every supported modern level behaves the same.
+        assertTrue(showsTerminalLimitPhantomWarning(34, 7))
+        assertTrue(showsTerminalLimitPhantomWarning(35, 8))
+    }
 }

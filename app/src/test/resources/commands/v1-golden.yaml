@@ -1,0 +1,52 @@
+#  golden fixture — a schema-v1 catalog with every v1 field in use.
+# The parser test asserts the exact resulting tree, so this file pins v1
+# behavior while v2 is added. v1 must never accept any v2 key.
+linexa_quick_commands:
+  schema_version: 1
+  distributions:
+    debian:
+      default:
+        categories:
+          - id: system
+            type: category
+            name: System
+            description: Package database operations.
+            children:
+              - id: update
+                type: action
+                name: Check for updates
+                description: Updates the package index.
+                action: update
+                icon: refresh
+                command: apt-get update
+          - id: apps
+            type: group
+            name: Applications
+            children:
+              - id: demo
+                type: application
+                name: Demo App
+                description: A demo application.
+                icon: terminal
+                children:
+                  - id: demo-install
+                    type: action
+                    name: Install
+                    action: install
+                    command: apt-get install -y demo
+                  - id: demo-remove
+                    type: action
+                    name: Uninstall
+                    action: remove
+                    as_root: true
+                    command: apt-get remove -y demo
+      versions:
+        "13":
+          patches:
+            - id: update
+              description: Updates the package index (Debian 13).
+          categories:
+            - id: extra
+              type: action
+              name: Extra
+              command: echo extra

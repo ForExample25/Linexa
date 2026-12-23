@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.115 — the two pure guards in [FileManagerViewModel].
+ * the two pure guards in [FileManagerViewModel].
  *
  * Both are data-loss guards rather than cosmetics: [parentOf] is what the Up
  * button navigates to (walking above `/` would ask the guest to list a path

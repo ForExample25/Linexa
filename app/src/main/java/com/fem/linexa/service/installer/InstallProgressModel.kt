@@ -12,7 +12,7 @@ package com.fem.linexa.service.installer
  * extract (100% → 0% → 100% → 15%), and DownloadService's `installFraction`
  * returned the fixed 50% stage boundary for every extraction event that
  * carried no `totalBytes` — so the bar oscillated 60% → 50% → 70% → 30% → 60%
- * exactly as reported. Extraction retries (the §1.50 seccomp fallback) and
+ * exactly as reported. Extraction retries (the seccomp fallback) and
  * downloader range-restarts snapped the bar to ~0 from inside a stage. Every
  * one of those was a real regression of the only promise a progress bar has:
  * once you show 60%, the operation is at least 60% done.

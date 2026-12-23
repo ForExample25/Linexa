@@ -6,18 +6,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.139 — JVM tests for [VncRelativeCursor], the synthesised absolute coordinate
+ * JVM tests for [VncRelativeCursor], the synthesised absolute coordinate
  * that makes touch pointing **relative**.
  *
- * RFB's `PointerEvent` carries an absolute framebuffer position (RFB 3.8 §7.5.5),
- * so §1.138's client translated the finger's position and sent that — which
+ * RFB's `PointerEvent` carries an absolute framebuffer position (RFB 3.8),
+ * so 's client translated the finger's position and sent that — which
  * teleported the remote cursor under the fingertip on the first sample of every
  * gesture. The cursor left wherever the user was working, and landed under the
  * finger that was covering the target. This class is the fix: it holds the
  * cursor's own position and integrates finger *movement* into it.
  *
  * It is a separate Android-free class for the same reason as [VncTouchGesture]
- * (§1.138): pointer feel is otherwise checkable only by hand, one device at a
+ * pointer feel is otherwise checkable only by hand, one device at a
  * time.
  */
 class VncRelativeCursorTest {
@@ -109,7 +109,7 @@ class VncRelativeCursorTest {
 
     @Test
     fun `the position is never the finger's position`() {
-        // The property that distinguishes §1.139 from §1.138: a gesture starting at
+        // The property that distinguishes from: a gesture starting at
         // the top-left corner does not put the cursor there.
         val c = cursor(1920, 1080)
         c.moveBy(4f, 4f) // as if the finger were at 4,4 and had barely moved

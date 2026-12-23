@@ -9,7 +9,7 @@ import javax.inject.Singleton
 /**
  * The Android process identity the guest account files are generated from.
  *
- * `RFS-01`: the installer used to read the host `/etc/passwd` to discover the
+ * ``: the installer used to read the host `/etc/passwd` to discover the
  * app's primary gid. Android does not guarantee an entry for an app UID there
  * (the audit device has only `6100–6120`), so every fresh install aborted at
  * `id -g failed (Kotlin getCurrentGid)`. The primary gid must come from the
@@ -17,7 +17,7 @@ import javax.inject.Singleton
  * and its absence, unreadability, or malformed content must never fail an
  * install.
  *
- * The interface is the `RFS-08` test seam: JVM tests inject a fake instead of
+ * The interface is the `` test seam: JVM tests inject a fake instead of
  * calling `android.os.Process`/`android.system.Os`, which are not available
  * outside an Android runtime.
  */
@@ -82,7 +82,7 @@ class AndroidProcessIdentityProvider @Inject constructor() : ProcessIdentityProv
 }
 
 /**
- * Pure `RFS-01` resolver. [apiGid] is the value from Android
+ * Pure `` resolver. [apiGid] is the value from Android
  * (`Os.getgid()`); the `/proc/self/status` `Gid:` field is only a fallback
  * for platforms where the API call fails. The host passwd/group text is
  * optional and malformed lines are ignored — this function never throws and

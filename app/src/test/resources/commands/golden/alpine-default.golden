@@ -1,0 +1,95 @@
+# linexa resolved-catalog golden v1
+# distro=alpine version=default
+# generated from app/src/main/assets/commands/quick_commands.yaml
+category	id=system	name=System	description=Package database and system information operations.
+  action	id=update-system	name=Check for updates and upgrade	description=Refreshes the package index and upgrades installed packages.	icon=refresh	kind=update	command=apk update && apk upgrade
+  action	id=clean-package-cache	name=Clean package manager cache	description=Removes downloaded packages from the apk cache.	icon=delete	command=apk cache clean 2>/dev/null || rm -rf /var/cache/apk/*
+  action	id=system-info	name=View system info	description=CPU and memory overview, plus the Android host feed when available.	icon=info	kind=check	command=echo '--- CPU ---'; lscpu 2>/dev/null || head -12 /proc/cpuinfo; echo '--- MEMORY ---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '--- LINEXA FEED ---'; linexa-hostinfo 2>/dev/null || echo 'linexa-hostinfo feed not available'
+  action	id=disk-usage	name=Disk usage	description=Filesystem usage of the workspace.	icon=storage	kind=check	command=df -h
+  action	id=clear-screen	name=Clear screen	description=Clears the terminal display.	command=clear
+category	id=software-management	name=Software Management	description=Install or remove desktop applications from Alpine's repositories (main + community).
+  application	id=libreoffice	name=LibreOffice	description=The LibreOffice suite from Alpine's community repository (large download).
+    action	id=libreoffice-install	name=Install	kind=install	command=apk add libreoffice
+    action	id=libreoffice-remove	name=Uninstall	kind=remove	command=apk del libreoffice
+  application	id=gimp	name=GIMP
+    action	id=gimp-install	name=Install	kind=install	command=apk add gimp
+    action	id=gimp-remove	name=Uninstall	kind=remove	command=apk del gimp
+  application	id=krita	name=Krita
+    action	id=krita-install	name=Install	kind=install	command=apk add krita
+    action	id=krita-remove	name=Uninstall	kind=remove	command=apk del krita
+  application	id=octave	name=Octave
+    action	id=octave-install	name=Install	kind=install	command=apk add octave
+    action	id=octave-remove	name=Uninstall	kind=remove	command=apk del octave
+  application	id=vlc	name=VLC media player
+    action	id=vlc-install	name=Install	kind=install	command=apk add vlc
+    action	id=vlc-remove	name=Uninstall	kind=remove	command=apk del vlc
+  application	id=thunderbird	name=Thunderbird
+    action	id=thunderbird-install	name=Install	kind=install	command=apk add thunderbird
+    action	id=thunderbird-remove	name=Uninstall	kind=remove	command=apk del thunderbird
+category	id=browsers	name=Browsers	description=Web browsers from Alpine's community repository.
+  application	id=chromium-browser	name=Chromium Browser
+    action	id=chromium-install	name=Install	kind=install	command=apk add chromium
+    action	id=chromium-remove	name=Uninstall	kind=remove	command=apk del chromium
+  application	id=firefox	name=Firefox ESR
+    action	id=firefox-install	name=Install	kind=install	command=apk add firefox-esr
+    action	id=firefox-remove	name=Uninstall	kind=remove	command=apk del firefox-esr
+category	id=development	name=Development	description=Compilers, build systems and language toolchains from Alpine's repositories.
+  application	id=build-base	name=build-base (GCC toolchain)	description=Alpine's meta package for gcc, g++, make and musl headers.
+    action	id=build-base-install	name=Install	kind=install	command=apk add build-base && gcc --version | head -1
+    action	id=build-base-remove	name=Uninstall	kind=remove	command=apk del build-base
+  application	id=cmake	name=CMake
+    action	id=cmake-install	name=Install	kind=install	command=apk add cmake && cmake --version | head -1
+    action	id=cmake-remove	name=Uninstall	kind=remove	command=apk del cmake
+  application	id=python3	name=Python 3 + pip
+    action	id=python3-install	name=Install	kind=install	command=apk add python3 py3-pip && python3 --version
+    action	id=python3-remove	name=Uninstall	kind=remove	command=apk del py3-pip python3
+  application	id=nodejs	name=Node.js & npm
+    action	id=nodejs-install	name=Install	kind=install	command=apk add nodejs npm && node --version
+    action	id=nodejs-remove	name=Uninstall	kind=remove	command=apk del npm nodejs
+  application	id=golang	name=Go
+    action	id=golang-install	name=Install	kind=install	command=apk add go && go version
+    action	id=golang-remove	name=Uninstall	kind=remove	command=apk del go
+  application	id=rust	name=Rust
+    action	id=rust-install	name=Install	kind=install	command=apk add rust cargo && rustc --version
+    action	id=rust-remove	name=Uninstall	kind=remove	command=apk del cargo rust
+  application	id=openjdk	name=Java (OpenJDK 21)
+    action	id=openjdk-install	name=Install	kind=install	command=apk add openjdk21 && java --version
+    action	id=openjdk-remove	name=Uninstall	kind=remove	command=apk del openjdk21
+  application	id=git	name=Git
+    action	id=git-install	name=Install	kind=install	command=apk add git && git --version
+    action	id=git-remove	name=Uninstall	kind=remove	command=apk del git
+category	id=networking	name=Networking	description=Diagnostics and transfer tools.
+  application	id=net-tools	name=Network diagnostics	description=ping, dig and traceroute (busybox provides ping; this adds the rest).
+    action	id=net-tools-install	name=Install	kind=install	command=apk add drill traceroute mtr
+    action	id=net-tools-remove	name=Uninstall	kind=remove	command=apk del drill traceroute mtr
+  application	id=curl-wget	name=curl & wget	description=Command-line HTTP clients (busybox wget ships with Alpine; this adds curl).
+    action	id=curl-wget-install	name=Install	kind=install	command=apk add curl && curl --version | head -1
+    action	id=curl-wget-remove	name=Uninstall	kind=remove	command=apk del curl
+  application	id=openssh-client	name=SSH client
+    action	id=openssh-client-install	name=Install	kind=install	command=apk add openssh-client && ssh -V 2>&1
+    action	id=openssh-client-remove	name=Uninstall	kind=remove	command=apk del openssh-client
+category	id=shell-utilities	name=Shell & Utilities	description=Editors, monitors and everyday command-line helpers. Commands verified on Alpine 3.24.1.
+  application	id=core-tools	name=Core command-line tools	description=coreutils, curl, wget, git, nano, htop, zip/unzip, less, man (mandoc) and bash completion.
+    action	id=core-tools-launch	name=Launch	icon=terminal	kind=launch	command=htop
+    action	id=core-tools-install	name=Install	kind=install	command=apk add coreutils curl wget git nano htop unzip zip less mandoc bash-completion
+    action	id=core-tools-remove	name=Uninstall	kind=remove	command=apk del coreutils curl wget git nano htop unzip zip less mandoc bash-completion
+  application	id=htop	name=htop	description=Interactive process viewer (Alpine 3.24 ships 3.5.3).
+    action	id=htop-launch	name=Launch	icon=terminal	kind=launch	command=htop
+    action	id=htop-install	name=Install	kind=install	command=apk add htop && htop --version
+    action	id=htop-remove	name=Uninstall	kind=remove	command=apk del htop
+  application	id=vim	name=Vim
+    action	id=vim-launch	name=Launch	icon=terminal	kind=launch	command=vim
+    action	id=vim-install	name=Install	kind=install	command=apk add vim && vim --version | head -1
+    action	id=vim-remove	name=Uninstall	kind=remove	command=apk del vim
+  application	id=btop	name=btop	description=Modern resource monitor (Alpine 3.24 community ships 1.4.6).
+    action	id=btop-launch	name=Launch	icon=terminal	kind=launch	command=btop
+    action	id=btop-install	name=Install	kind=install	command=apk add btop && btop --version
+    action	id=btop-remove	name=Uninstall	kind=remove	command=apk del btop
+category	id=general-system	name=System Tools	description=Portable diagnostics that work on every distribution.
+  action	id=update-system	name=Update System	description=Updates packages via whichever package manager the guest actually ships.	icon=refresh	kind=update	command=if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get upgrade -y; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; elif command -v dnf >/dev/null 2>&1; then dnf upgrade -y; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive update -y; else echo 'no supported package manager found'; fi
+  action	id=system-info	name=System Info	description=Hardware and OS overview.	icon=info	kind=check	command=command -v fastfetch >/dev/null 2>&1 && fastfetch || (echo 'fastfetch is not installed — OS release:'; cat /etc/os-release)
+  action	id=hardware-info	name=Hardware Info	description=CPU cores, clocks and memory from the Android host.	icon=cpu	kind=check	command=(lscpu 2>/dev/null || head -25 /proc/cpuinfo); echo '---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '---'; linexa-hostinfo 2>/dev/null || echo '(host feed unavailable)'
+  action	id=disk-usage	name=Disk Usage	description=Free space per mount.	icon=storage	kind=check	command=df -h --exclude-type=tmpfs --exclude-type=devtmpfs 2>/dev/null || df -h
+  action	id=memory-usage	name=Memory	description=RAM and swap usage.	icon=memory	kind=check	command=free -h 2>/dev/null || head -12 /proc/meminfo
+  action	id=network-info	name=Network Info	description=Interfaces and current IP addresses.	icon=network	kind=check	command=ip -brief address show 2>/dev/null || hostname -I
+  action	id=clear-screen	name=Clear Screen	description=Clears the terminal display.	command=clear

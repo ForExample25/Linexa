@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase 04: the `/proc` sweep matcher matrix. The sweep used to be
+ * the `/proc` sweep matcher matrix. The sweep used to be
  * `cmdline.contains(rootfsPath)`; these pin the path boundary, the UID guard
  * and the PID-reuse start-time guard instead.
  */

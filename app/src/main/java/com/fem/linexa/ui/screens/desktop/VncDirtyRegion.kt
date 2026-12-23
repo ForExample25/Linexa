@@ -1,7 +1,7 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §1.147 — a half-open rectangle of framebuffer pixels.
+ * a half-open rectangle of framebuffer pixels.
  *
  * Deliberately not `android.graphics.Rect`: this value travels from the RFB
  * receive loop to the view and is asserted from JVM tests, and pulling an
@@ -35,15 +35,15 @@ data class VncRect(
          * frame), and the only safe interpretation of an unknown change is the
          * whole framebuffer. Choosing the opposite default would turn any future
          * publish path that forgets to record its rectangles into a frozen
-         * desktop — the §1.114 defect class, reintroduced silently.
+         * desktop — the defect class, reintroduced silently.
          */
         val EMPTY = VncRect(0, 0, 0, 0)
     }
 }
 
 /**
- * §1.147 — the framebuffer rectangles changed since the view last confirmed an
- * upload, revised by §1.154 to release them **generation by generation**.
+ * the framebuffer rectangles changed since the view last confirmed an
+ * upload, revised by to release them **generation by generation**.
  *
  * ## Why an *acknowledged* region and not a per-frame one
  *
@@ -63,9 +63,9 @@ data class VncRect(
  * it is cleared by the **consumer**, via [acknowledge], naming the generation it
  * actually uploaded.
  *
- * ## §1.154 — why the history is per generation
+ * ## — why the history is per generation
  *
- * §1.147 kept one bounding box and a single stamp, and [acknowledge] cleared it only
+ *  kept one bounding box and a single stamp, and [acknowledge] cleared it only
  * when the acknowledged generation was still the most recently published one. That
  * equality is the ghosting mechanism, and the failure is not a
  * lost frame but a **ratchet**:
@@ -81,8 +81,8 @@ data class VncRect(
  *    path was the saturated path, which is what made it a degradation rather than a
  *    transient.
  *
- * The missing ingredient was named in this class's own §1.147 kdoc: "there is no
- * per-generation history to subtract the older ones from". §1.154 adds it. Each
+ * The missing ingredient was named in this class's own kdoc: "there is no
+ * per-generation history to subtract the older ones from". adds it. Each
  * [publish] closes the rectangles accumulated since the previous one into an entry
  * stamped with that generation, and [acknowledge] drops every entry at or below the
  * acknowledged generation. Rectangles from *newer* publishes are held, because the
@@ -111,14 +111,14 @@ data class VncRect(
  *    precision, never coverage.
  *
  * That last case is bounded rather than instrumented on purpose. It degrades to
- * exactly §1.147's behaviour — a box that is too large — and the two counters
- * §1.153 already reports would show it: sustained collapse pushes
+ * exactly 's behaviour — a box that is too large — and the two counters
+ *  already reports would show it: sustained collapse pushes
  * [VncRenderStats.Snapshot.meanUploadedFraction] back towards 1.0, which is the
  * number the fix is judged by.
  *
  * The same bias makes the pre-existing producer/consumer race on the framebuffer
  * array **self-healing**. `VncClient` blits into `pixels` on `Dispatchers.IO`
- * while the view copies out of it on its upload thread (a race that predates §1.147
+ * while the view copies out of it on its upload thread (a race that predates
  * and is not introduced by it — the array is shared by design, because copying
  * 3.6 MB per dirty rectangle costs more than drawing it, see [VncFrame]). A scoped
  * upload can therefore read a rectangle mid-blit. Because the update being written
@@ -159,7 +159,7 @@ internal class VncDirtyRegion {
      * arrays.
      *
      * Parallel `IntArray`s and one `LongArray` rather than a list of objects: this is
-     * allocated once per connection and touched on every published frame, and §1.150
+     * allocated once per connection and touched on every published frame, and
      * exists to keep per-frame allocation off this path. Five arrays of
      * [MAX_PENDING_GENERATIONS] is under half a kilobyte for the life of the client.
      */
@@ -232,18 +232,18 @@ internal class VncDirtyRegion {
      *
      * Releases every entry at or below [generation] — the view uploaded the union
      * [publish] returned for it, which is exactly those — and keeps everything
-     * published later. §1.154: an acknowledgement that lost the race to a newer
+     * published later.: an acknowledgement that lost the race to a newer
      * publish therefore still retires the work it covers, instead of being discarded
-     * whole and leaving the region to ratchet upwards (§7.2).
+     * whole and leaving the region to ratchet upwards.
      *
-     * @return whether anything was released. §1.153 made this the return value
+     * @return whether anything was released. made this the return value
      *   because "the acknowledgement did nothing" is invisible from the outside — a
      *   released ack and an idle one are the same call with the same effect on the
      *   screen, differing only in a cost that accumulates. [VncRenderStats] counts
-     *   them. §1.154 narrows what a `false` means: before it, `false` was the
+     *  them. narrows what a `false` means: before it, `false` was the
      *   ghosting mechanism firing; now it is only "this generation was already
      *   retired, or nothing was owed", because a late acknowledgement is no longer a
-     *   discarded one. A rate that does *not* fall after §1.154 is the signal that
+     *  discarded one. A rate that does *not* fall after is the signal that
      *   the ratchet was never the mechanism.
      */
     @Synchronized
@@ -281,7 +281,7 @@ internal class VncDirtyRegion {
      * How many published generations are still unacknowledged.
      *
      * Test-only, and the property worth asserting directly: it is what distinguishes
-     * §1.154's subtractive release from §1.147's all-or-nothing one, and a
+     * 's subtractive release from 's all-or-nothing one, and a
      * rectangle-level assertion cannot see the difference between "released the older
      * entry" and "never recorded it".
      */

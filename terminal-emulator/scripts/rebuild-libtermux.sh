@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# F-045 / R-11 — rebuild the vendored JNI layer (libtermux.so).
+# Rebuild the vendored JNI layer (libtermux.so).
 #
 # The module ships a prebuilt binary copied verbatim from termux/termux-app
 # v0.118.3 (see PROVENANCE.md). This script is the documented, reproducible
@@ -45,8 +45,17 @@ mkdir -p "$OUT"
   APP_BUILD_SCRIPT="$PWD/src/main/jni/Android.mk" \
   APP_ABI="arm64-v8a armeabi-v7a" \
   APP_PLATFORM="android-28" \
+  APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true \
+  APP_LDFLAGS="-Wl,-z,max-page-size=16384" \
   NDK_OUT="$OUT/obj" \
   NDK_LIBS_OUT="$OUT/libs"
+
+# 16 KiB-page devices refuse a 4 KiB-aligned arm64 library: check before copying.
+READELF="$(find "$NDK/toolchains/llvm/prebuilt" -name llvm-readelf | head -1)"
+test -n "$READELF" || { echo "error: llvm-readelf not found in the NDK" >&2; exit 1; }
+"$READELF" -lW "$OUT/libs/arm64-v8a/libtermux.so" |
+  awk '$1 == "LOAD" { n++; if ($NF != "0x4000" && $NF != "0x10000") bad = 1 } END { exit (bad || !n) }' ||
+  { echo "error: arm64 libtermux.so is not 16 KiB aligned" >&2; exit 1; }
 
 for abi in arm64-v8a armeabi-v7a; do
   src="$OUT/libs/$abi/libtermux.so"
@@ -57,5 +66,6 @@ for abi in arm64-v8a armeabi-v7a; do
 done
 
 echo
-echo "New hashes (update src/main/jniLibs/SHA256SUMS and PROVENANCE.md):"
+echo "New hashes (update src/main/jniLibs/SHA256SUMS and PROVENANCE.md, and drop"
+echo "libtermux.so from NativePageAlignmentTest's known exceptions):"
 sha256sum src/main/jniLibs/*/libtermux.so

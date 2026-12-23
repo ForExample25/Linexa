@@ -6,7 +6,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.146 — loads the built-in distribution profiles Linexa ships in its assets.
+ * loads the built-in distribution profiles Linexa ships in its assets.
  *
  * ## Why an interface with an asset-backed implementation
  *
@@ -33,7 +33,7 @@ interface RootFsProfileCatalog {
     fun profiles(): List<RootFsProfile>
 }
 
-/** §1.146 — where profile bytes come from. Lets JVM tests read the real assets. */
+/** where profile bytes come from. Lets JVM tests read the real assets. */
 fun interface ProfileByteSource {
     /**
      * Returns the bytes of `rootfs/profiles/$fileName`, or null when absent.
@@ -43,7 +43,7 @@ fun interface ProfileByteSource {
 }
 
 /**
- * §1.146 — the asset-backed catalog.
+ * the asset-backed catalog.
  *
  * The profile list is a compile-time constant rather than a directory listing.
  * `AssetManager.list()` would work, but an explicit list means adding a

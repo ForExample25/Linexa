@@ -14,9 +14,9 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.97/W6 — the tmux backend gate. tmux is OPTIONAL and NON-CORE: the
+ * the tmux backend gate. tmux is OPTIONAL and NON-CORE: the
  * production terminal path is deliberately direct PTY → proot → shell
- * (§1.76 — tmux-as-pty-child was the client-exits-0 lifecycle regression),
+ * (— tmux-as-pty-child was the client-exits-0 lifecycle regression),
  * and the only tmux-wrapping entry in the codebase is the explicit
  * [PRootLauncher.wrapWithTmux] persistence seam, which no launch-path
  * caller uses.

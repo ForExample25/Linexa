@@ -2,6 +2,7 @@ package com.fem.linexa.service.installer
 
 import android.app.Application
 import android.content.ContentResolver
+import com.fem.linexa.domain.process.OperationRegistry
 import com.fem.linexa.domain.workspace.DistroInfo
 import com.fem.linexa.domain.workspace.RuntimeConfig
 import com.fem.linexa.domain.workspace.TerminalSettings
@@ -16,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -23,8 +25,8 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.96 unit tests for [InstallRecoveryManager] — the startup safety net that
- * cleans up installs interrupted by process death (P0-4 gap from the
+ *  unit tests for [InstallRecoveryManager] — the startup safety net that
+ * cleans up installs interrupted by process death (gap from the
  * 2026-08-08 audit: zero coverage for this class, which runs on every app
  * start via `LinexaApplication.recoverInterruptedInstalls()`).
  *
@@ -43,6 +45,12 @@ class InstallRecoveryManagerTest {
     private lateinit var fileManager: WorkspaceFileManager
     private lateinit var repository: TrackingFakeWorkspaceRepository
     private lateinit var recovery: InstallRecoveryManager
+    private lateinit var finalizer: RecordingRootFsFinalizer
+    private lateinit var declarationResolver: RootFsDeclarationResolver
+    private lateinit var operations: OperationRegistry
+
+    /** Recovery-side declaration answer; individual tests may replace it. */
+    private var resolveBehavior: (WorkspaceMetadata) -> RootFsDeclaration = { RootFsDeclaration.None }
 
     private fun setUp() {
         val filesDir = tmp.newFolder("files")
@@ -53,7 +61,26 @@ class InstallRecoveryManagerTest {
 
         fileManager = WorkspaceFileManager(app)
         repository = TrackingFakeWorkspaceRepository()
-        recovery = InstallRecoveryManager(fileManager, repository)
+        finalizer = RecordingRootFsFinalizer(repository)
+        // Suspend functions cannot be stubbed with Mockito matchers (the
+        // continuation parameter makes `when(...)` receive null and throw).
+        // The default answer is keyed on the method name, matching the rest of
+        // this suite.
+        declarationResolver = Mockito.mock(RootFsDeclarationResolver::class.java) { invocation ->
+            if (invocation.method.name == "resolve") {
+                resolveBehavior(invocation.getArgument<WorkspaceMetadata>(0))
+            } else {
+                Mockito.RETURNS_DEFAULTS.answer(invocation)
+            }
+        }
+        operations = OperationRegistry()
+        recovery = InstallRecoveryManager(
+            fileManager = fileManager,
+            repository = repository,
+            rootFsFinalizer = finalizer,
+            declarationResolver = declarationResolver,
+            operationRegistry = operations
+        )
     }
 
     /** Workspace dir on disk: {files}/workspaces/{id}. */
@@ -88,6 +115,16 @@ class InstallRecoveryManagerTest {
         )
 
     private fun runRecovery() = runBlocking { recovery.recoverInterruptedInstalls() }
+
+    private fun installSpec(id: String) = OperationRegistry.OperationSpec(
+        id = id,
+        ownerToken = "token-$id",
+        type = OperationRegistry.Type.ROOTFS_IMPORT,
+        policy = OperationRegistry.Policy.FOREGROUND_ONLY,
+        title = "active import",
+        workspaceId = id,
+        slot = OperationRegistry.ROOTFS_SLOT
+    )
 
     // 1. No workspaces at all -> no-op.
     @Test
@@ -264,10 +301,10 @@ class InstallRecoveryManagerTest {
         assertNotNull(repository.getByIdSync("interrupted"))
     }
 
-    // ── RF-030: activation finished, status write did not ─────────────────
+    // activation finished, status write did not ─────────────────
 
     @Test
-    fun importingWorkspaceWithAValidLiveRootfsIsPromotedToReady() {
+    fun importingWorkspaceWithAValidLiveRootfsIsFinalizedNotStructurallyPromoted() {
         setUp()
         val id = "activated-ws"
         assertTrue(workspaceDir(id).mkdirs())
@@ -278,16 +315,197 @@ class InstallRecoveryManagerTest {
 
         runRecovery()
 
-        val updates = repository.updateStatusCalls.filter { it.first == id }
-        assertEquals("exactly one status decision", 1, updates.size)
+        val plan = finalizer.plans.single()
+        assertEquals(id, plan.workspaceId)
         assertEquals(
-            "a complete rootfs must not be declared a broken download",
+            "recovery has no installer result and must buy a fresh boot proof",
+            RootFsVerificationEvidence.None,
+            plan.evidence
+        )
+        assertEquals(
+            "the row must become Ready only through the finalizer",
             WorkspaceStatus.Ready,
-            updates.single().second
+            repository.getByIdSync(id)?.status
+        )
+        assertEquals(
+            "recovery must never write Ready directly",
+            emptyList<Pair<String, WorkspaceStatus>>(),
+            repository.updateStatusCalls.filter { it.first == id }
         )
         assertFalse("import scratch must be reclaimed", File(workspaceDir(id), ".import-cache").exists())
         assertFalse("download scratch must be reclaimed", File(workspaceDir(id), ".download-cache").exists())
         assertTrue("the rootfs itself must be left in place", fileManager.getRootfsPath(id).isDirectory)
+    }
+
+    @Test
+    fun recoveryHoldsTheRootFsSlotForTheWholeFinalizationAndReleasesItAfterward() {
+        setUp()
+        val id = "leased-ws"
+        assertTrue(workspaceDir(id).mkdirs())
+        createValidRootfs(id)
+        repository.seed(metadata(id, WorkspaceStatus.Importing(0.9f)))
+        var heldId: String? = null
+        var racingAttempt: OperationRegistry.Claim? = null
+        finalizer.onFinalize = {
+            heldId = operations.activeForSlot(OperationRegistry.ROOTFS_SLOT)?.id
+            racingAttempt = operations.claim(installSpec("racing-install"))
+        }
+
+        runRecovery()
+
+        assertTrue(
+            "recovery must own the slot while the finalizer runs, was: $heldId",
+            heldId?.startsWith("rootfs-recovery-") == true
+        )
+        assertTrue(
+            "an install arriving during recovery must be rejected, not queued",
+            racingAttempt is OperationRegistry.Claim.Busy
+        )
+        assertNull(
+            "the lease must be released when the workspace is done",
+            operations.activeForSlot(OperationRegistry.ROOTFS_SLOT)
+        )
+        assertTrue("maintenance must never be published", operations.active.value.isEmpty())
+        assertTrue("maintenance must never leave history", operations.history.value.isEmpty())
+        assertEquals(WorkspaceStatus.Ready, repository.getByIdSync(id)?.status)
+    }
+
+    @Test
+    fun recoveryDoesNotTouchStagingWhileAnInstallOwnsTheSlot() {
+        setUp()
+        val id = "busy-staging-ws"
+        val staging = createStaging(id, withImportCache = true)
+        repository.seed(metadata(id, WorkspaceStatus.Importing(0.9f)))
+        assertTrue(
+            "the install must own the slot for this test",
+            operations.claim(installSpec("active-install")) is OperationRegistry.Claim.Acquired
+        )
+
+        runRecovery()
+
+        assertTrue("the active install's staging must survive", staging.exists())
+        assertTrue(
+            "the active install's import cache must survive",
+            File(workspaceDir(id), ".import-cache").exists()
+        )
+        assertEquals(
+            "recovery must not rewrite the active install's status",
+            WorkspaceStatus.Importing(0.9f),
+            repository.getByIdSync(id)?.status
+        )
+        assertTrue("recovery must not write any status", repository.updateStatusCalls.isEmpty())
+        assertTrue(
+            "recovery must not even read a workspace whose slot it cannot own",
+            repository.getByIdCalls.isEmpty()
+        )
+    }
+
+    @Test
+    fun recoveryReleasesTheSlotEvenWhenFinalizationThrows() {
+        setUp()
+        val id = "throwing-finalizer-ws"
+        assertTrue(workspaceDir(id).mkdirs())
+        createValidRootfs(id)
+        repository.seed(metadata(id, WorkspaceStatus.Importing(0.9f)))
+        finalizer.onFinalize = { throw IllegalStateException("finalizer crashed") }
+
+        try {
+            runRecovery()
+            org.junit.Assert.fail("the finalizer exception must propagate")
+        } catch (e: IllegalStateException) {
+            assertEquals("finalizer crashed", e.message)
+        }
+
+        assertNull(
+            "a throwing finalizer must not wedge the RootFS slot",
+            operations.activeForSlot(OperationRegistry.ROOTFS_SLOT)
+        )
+        assertTrue(operations.active.value.isEmpty())
+        assertTrue(operations.history.value.isEmpty())
+        assertEquals(
+            "the failed pass must not invent a terminal status",
+            WorkspaceStatus.Importing(0.9f),
+            repository.getByIdSync(id)?.status
+        )
+        assertTrue(
+            "a later install must be able to claim immediately",
+            operations.claim(installSpec("after-crash")) is OperationRegistry.Claim.Acquired
+        )
+    }
+
+    @Test
+    fun aFailedFinalizationLeavesTheRowBrokenAndKeepsScratchForRetry() {
+        setUp()
+        val id = "failed-finalize-ws"
+        assertTrue(workspaceDir(id).mkdirs())
+        createValidRootfs(id)
+        repository.seed(metadata(id, WorkspaceStatus.Importing(0.9f)))
+        File(workspaceDir(id), ".import-cache").mkdirs()
+        File(workspaceDir(id), ".download-cache").mkdirs()
+        finalizer.forced = RootFsFinalizationResult.Failed("post-activation boot proof failed")
+
+        runRecovery()
+
+        assertEquals(
+            "a failed proof must leave Broken, never Ready",
+            WorkspaceStatus.Broken("post-activation boot proof failed"),
+            repository.getByIdSync(id)?.status
+        )
+        assertTrue(
+            "a verification failure is not proof the archive/download is corrupt",
+            File(workspaceDir(id), ".download-cache").exists()
+        )
+    }
+
+    @Test
+    fun aRowThatVanishesDuringRecoveryIsNotRecreatedOrMarkedReady() {
+        setUp()
+        val id = "vanishing-ws"
+        assertTrue(workspaceDir(id).mkdirs())
+        createValidRootfs(id)
+        repository.seed(metadata(id, WorkspaceStatus.Importing(0.9f)))
+        resolveBehavior = { row ->
+            runBlocking { repository.deleteById(row.id) }
+            RootFsDeclaration.None
+        }
+
+        runRecovery()
+
+        assertEquals("no row was recreated", null, repository.getByIdSync(id))
+        assertTrue(
+            "the finalizer observed the missing row",
+            finalizer.plans.single().workspaceId == id
+        )
+    }
+
+    @Test
+    fun anActiveRootFsOperationForTheWorkspaceMakesRecoverySkipItEntirely() {
+        setUp()
+        val id = "active-ws"
+        assertTrue(workspaceDir(id).mkdirs())
+        createValidRootfs(id)
+        repository.seed(metadata(id, WorkspaceStatus.Importing(0.9f)))
+        val claim = operations.claim(
+            OperationRegistry.OperationSpec(
+                id = "op-active-$id",
+                ownerToken = "token-active",
+                type = OperationRegistry.Type.ROOTFS_IMPORT,
+                policy = OperationRegistry.Policy.FOREGROUND_ONLY,
+                title = "active import",
+                workspaceId = id,
+                slot = OperationRegistry.ROOTFS_SLOT
+            )
+        )
+        assertTrue("the operation must own the slot for this test", claim is OperationRegistry.Claim.Acquired)
+
+        runRecovery()
+
+        assertTrue("recovery must not finalize an actively owned workspace", finalizer.plans.isEmpty())
+        assertEquals(
+            "recovery must not rewrite the active row",
+            WorkspaceStatus.Importing(0.9f),
+            repository.getByIdSync(id)?.status
+        )
     }
 
     @Test
@@ -308,7 +526,7 @@ class InstallRecoveryManagerTest {
         assertFalse("it must not claim the install was interrupted, got: $reason", reason.contains("interrupted", ignoreCase = true))
     }
 
-    // ── RF-021: activation swap recovery and debris sweep ─────────────────
+    // activation swap recovery and debris sweep ─────────────────
 
     @Test
     fun anInterruptedActivationRestoresThePreviousRootfsInsteadOfLeavingTheWorkspaceEmpty() {
@@ -329,10 +547,11 @@ class InstallRecoveryManagerTest {
         assertTrue("the shell inside it must survive the rename", File(live, "bin/sh").canExecute())
         assertFalse("the previous name must be consumed", previous.exists())
         assertEquals(
-            "a restored, valid rootfs must be promoted rather than marked Broken",
+            "a restored, valid rootfs must be finalized rather than structurally promoted",
             WorkspaceStatus.Ready,
-            repository.updateStatusCalls.single { it.first == id }.second
+            repository.getByIdSync(id)?.status
         )
+        assertEquals("exactly one finalization", 1, finalizer.plans.size)
     }
 
     @Test
@@ -363,7 +582,7 @@ class InstallRecoveryManagerTest {
         assertTrue("only the exact numeric debris names may be touched", notDebris.exists())
     }
 
-    // ── RF-031: config staged until activation ────────────────────────────
+    // config staged until activation ────────────────────────────
 
     @Test
     fun aStagedConfigIsPromotedOnlyWhenTheLiveRootfsExists() {
@@ -442,11 +661,61 @@ class InstallRecoveryManagerTest {
         assertTrue("the launch shell must be executable", shell.setExecutable(true))
     }
 
-    /** Layout present, launch shell gone — the RF-003 `Damaged` shape. */
+    /** Layout present, launch shell gone — the `Damaged` shape. */
     private fun createDamagedRootfs(id: String) {
         val rootfs = fileManager.getRootfsPath(id)
         for (dir in listOf("etc", "usr", "usr/bin", "usr/lib")) {
             assertTrue("must create $dir", File(rootfs, dir).mkdirs())
+        }
+    }
+}
+
+/**
+ * Recovery-side stand-in for the real finalizer. It reproduces the two
+ * persistence rules recovery depends on: a `Ready` result writes `Ready` via
+ * the repository's atomic mutation, and a `Failed` result writes `Broken` only
+ * from `Importing`/`Installed`. The verification matrix itself is covered by
+ * `RootFsFinalizerTest`.
+ */
+private class RecordingRootFsFinalizer(
+    private val repository: TrackingFakeWorkspaceRepository
+) : RootFsFinalizer {
+
+    val plans = mutableListOf<RootFsVerificationPlan>()
+    var forced: RootFsFinalizationResult? = null
+
+    /** Runs while the recovery lease is held; lets a test probe exclusion. */
+    var onFinalize: (() -> Unit)? = null
+
+    override suspend fun finalize(
+        plan: RootFsVerificationPlan,
+        metadata: (WorkspaceMetadata) -> WorkspaceMetadata
+    ): RootFsFinalizationResult {
+        plans += plan
+        onFinalize?.invoke()
+        forced?.let { outcome ->
+            if (outcome is RootFsFinalizationResult.Failed) {
+                repository.mutate(plan.workspaceId) { row ->
+                    if (row.status is WorkspaceStatus.Importing || row.status is WorkspaceStatus.Installed) {
+                        row.copy(status = WorkspaceStatus.Broken(outcome.reason))
+                    } else {
+                        row
+                    }
+                }
+            }
+            return outcome
+        }
+        val persisted = repository.mutate(plan.workspaceId) { row ->
+            if (row.status is WorkspaceStatus.Ready) {
+                row
+            } else {
+                metadata(row).copy(status = WorkspaceStatus.Ready)
+            }
+        } ?: return RootFsFinalizationResult.WorkspaceMissing
+        return if (persisted.status is WorkspaceStatus.Ready) {
+            RootFsFinalizationResult.Ready(plan.workspaceId)
+        } else {
+            RootFsFinalizationResult.StatusConflict(persisted.status)
         }
     }
 }

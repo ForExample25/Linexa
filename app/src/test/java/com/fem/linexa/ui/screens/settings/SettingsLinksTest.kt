@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 (2) — the Help / Information links.
+ * UI/UX — the Help / Information links.
  *
  * The plan's requirement for this section is "use only real existing project URLs; do not
  * invent URLs", and that is a requirement no other kind of check can enforce. An invented
@@ -155,7 +155,7 @@ class SettingsLinksTest {
     @Test
     fun everyLinkIsReachableThroughItsKind() {
         // The screen renders by kind, so a link belonging to no rendered kind would be
-        // invisible while still existing in the source — the §1.19 defect class in
+        // invisible while still existing in the source — the defect class in
         // miniature.
         val grouped = HelpLink.Kind.entries.flatMap { HelpLink.of(it) }
         assertEquals(HelpLink.entries.toSet(), grouped.toSet())

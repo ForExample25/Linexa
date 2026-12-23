@@ -42,7 +42,7 @@ data class SecurityFinding(
 )
 
 /**
- * Known security limitations documented per §1.1 (PRoot isolation boundaries).
+ * Known security limitations documented per (PRoot isolation boundaries).
  */
 data class KnownLimitation(
     val id: String,
@@ -58,7 +58,7 @@ data class KnownLimitation(
  * Provides comprehensive security auditing of workspace configurations,
  * PRoot isolation boundaries, and archive validation compliance.
  *
- * ## PRoot Isolation Boundaries (§1.1)
+ * ## PRoot Isolation Boundaries
  *
  * Linexa uses PRoot for workspace isolation. The following boundaries are
  * enforced and audited:
@@ -87,7 +87,7 @@ data class KnownLimitation(
  * - Storage: Workspace rootfs size constrained by available device storage
  * - No cgroup-based resource accounting
  *
- * ## Archive Validation (§1.14)
+ * ## Archive Validation
  *
  * Archive imports must pass security validation before extraction:
  * - Path traversal / zip-slip prevention
@@ -285,7 +285,7 @@ class SecurityAudit @Inject constructor(
     private fun auditArchiveCompliance(workspaceId: String): List<SecurityFinding> {
         val findings = mutableListOf<SecurityFinding>()
 
-        // Archive validation is performed during import (§1.14)
+        // Archive validation is performed during import
         findings.add(
             SecurityFinding(
                 severity = Severity.LOW,

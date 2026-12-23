@@ -1,9 +1,9 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Pure parsers for zypper command output (JVM-testable).
+ * Pure parsers for zypper command output (JVM-testable).
  *
- * §1.146 — corrected against real zypper output (openSUSE Leap 16.0 arm64,
+ * corrected against real zypper output (openSUSE Leap 16.0 arm64,
  * zypper 1.14.98). Two column-layout assumptions were wrong, and each one
  * silently emptied a tab:
  *
@@ -146,7 +146,7 @@ internal object ZypperOutputParser {
                 "Version" -> current?.version = value.takeIf { it.isNotEmpty() }
                 "Installed Size" -> current?.installedSizeBytes = parseSize(value)
                 "Summary" -> current?.description = value.takeIf { it.isNotEmpty() }
-                // §1.147: the upstream project page behind the Store card's
+                // the upstream project page behind the Store card's
                 // OPEN action. libzypp labels this field `Upstream URL` on
                 // current zypper (verified in the 1.14.98 capture the tests
                 // use) and plain `URL` on older builds, so both are accepted —
@@ -236,7 +236,7 @@ internal object ZypperOutputParser {
      * this works even when every repository is unreachable (verified: zypper
      * needs repo metadata for its own table and errors out without it).
      * `gpg-pubkey` pseudo-packages are excluded — they are keys, not
-     * software. §1.147: `%{GROUP}` is rpm's category tag and becomes the
+     * software.: `%{GROUP}` is rpm's category tag and becomes the
      * card's category label; rpm prints `(none)` when unset.
      */
     fun parseRpmQuery(output: String): List<InstalledPkg> =

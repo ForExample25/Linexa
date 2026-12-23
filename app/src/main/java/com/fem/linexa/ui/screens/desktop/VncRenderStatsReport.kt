@@ -1,25 +1,25 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §1.165 — turns a [VncRenderStatsRegistry.Reading] into labelled rows for display.
+ * turns a [VncRenderStatsRegistry.Reading] into labelled rows for display.
  *
  * Pure, and separate from the composable that shows it, for the reason every other
  * pure piece of this package is separate ([VncDirtyRegion], [VncPixels],
  * [DesktopGeometry]): there is no Compose or Robolectric test harness in this module
- * (§1.124(a)), so anything left inside a `@Composable` is untestable here. What a
+ * ((a)), so anything left inside a `@Composable` is untestable here. What a
  * diagnostic panel is *for* is being read correctly, and a panel that mislabels a
  * counter — or reports a rate over the wrong window — is worse than no panel,
  * because the reader has no way to notice. So the labelling and the number
  * formatting are here, under test, and the composable only lays the rows out.
  *
- * The row set is deliberately exactly the counters §1.153 already collects, in the
+ * The row set is deliberately exactly the counters already collects, in the
  * order the audit reads them:
  *
  *  1. the window, because every number below it is a total over that window;
- *  2. the wire cadence (§16.1's predicted effect);
- *  3. the uploaded fraction and full-frame rate (§16.2's, and the report's most
+ *  2. the wire cadence ('s predicted effect);
+ *  3. the uploaded fraction and full-frame rate ('s, and the report's most
  *     important metric);
- *  4. the acknowledgement outcome, stated in §1.154's semantics.
+ *  4. the acknowledgement outcome, stated in 's semantics.
  *
  * No value here is recomputed from anything but the snapshot's own fields — the
  * derived quantities are the `Snapshot` properties, so this file cannot disagree with
@@ -70,7 +70,7 @@ internal object VncRenderStatsReport {
             Row(
                 label = "Uploaded fraction",
                 value = twoDecimals(s.meanUploadedFraction),
-                // The §16.2 question, phrased so the reader does not have to remember
+                // The question, phrased so the reader does not have to remember
                 // which direction is bad.
                 hint = "share of the framebuffer copied per upload; near 1.00 means full-frame"
             ),
@@ -86,8 +86,8 @@ internal object VncRenderStatsReport {
             Row(
                 label = "Released / no-op",
                 value = "${s.releasedAcknowledgements} / ${s.staleAcknowledgements}",
-                // §1.154 inverted the interesting direction. Spelling out what a no-op
-                // means now is the whole point of this hint: read under §1.147's
+                //  inverted the interesting direction. Spelling out what a no-op
+                // means now is the whole point of this hint: read under 's
                 // semantics the same number would look like a fault.
                 hint = "no-op = that generation was already retired (benign since §1.154)"
             )

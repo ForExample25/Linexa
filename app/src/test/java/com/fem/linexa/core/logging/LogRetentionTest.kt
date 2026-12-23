@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * F-033 / R-40: the per-workspace diagnostic logs are bounded.
+ * the per-workspace diagnostic logs are bounded.
  *
  * The arithmetic lives in [LogRetention] (plain files) precisely so these
  * cases can run on the JVM; the Android-facing manager only supplies

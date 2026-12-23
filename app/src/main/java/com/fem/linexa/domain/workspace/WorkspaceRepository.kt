@@ -26,8 +26,8 @@ sealed interface WorkspaceDeletionResult {
 }
 
 /**
- * Repository for workspace persistence. Implementation backed by Room (§1.9).
- * UI screens observe this; ViewModels hold no process handles (§1.4).
+ * Repository for workspace persistence. Implementation backed by Room.
+ * UI screens observe this; ViewModels hold no process handles.
  */
 interface WorkspaceRepository {
     fun observeAll(): Flow<List<WorkspaceMetadata>>
@@ -38,7 +38,7 @@ interface WorkspaceRepository {
     /**
      * Whole-row overwrite of the caller's snapshot.
      *
-     * Phase 05: this write is serialized against the other row mutations, but
+     * this write is serialized against the other row mutations, but
      * **serialization cannot fix a stale snapshot** — the caller read the row
      * some time ago, and anything another writer changed since is silently
      * reverted here. Every read-modify-write must go through [mutate] (or a
@@ -74,7 +74,7 @@ interface WorkspaceRepository {
     suspend fun updateStatus(id: String, status: WorkspaceStatus)
 
     /**
-     * Atomic read-modify-write (Phase 05 / OPT-DATA-001/002): the row is read,
+     * Atomic read-modify-write (/ /002): the row is read,
      * transformed and written back inside ONE critical section, so two
      * concurrent mutations can never lose each other — the classic failure of
      * a caller-side `getById` + `update` pair, where both read the same base
@@ -86,6 +86,10 @@ interface WorkspaceRepository {
      * I/O-bound BEFORE calling [mutate] and apply only its result inside the
      * transform. If the transform throws, the row is left untouched (the
      * write happens after it returns).
+     *
+     * Reserved attributes ([WorkspaceAttributeOwnership.RESERVED_KEYS]) may
+     * be carried through unchanged but must not be added, changed or removed
+     * here; that fails with [WorkspaceAttributeWriteDenied].
      *
      * Returns the newly persisted row (decrypted), or null when the workspace
      * no longer exists.
@@ -105,7 +109,7 @@ interface WorkspaceRepository {
     }
 
     /**
-     * Atomic single-feature toggle write (Phase 05): the read-modify-write on
+     * Atomic single-feature toggle write: the read-modify-write on
      * [WorkspaceMetadata.featureToggles] happens under the same critical
      * section as every other row mutation, so two rapid toggles both persist
      * instead of the second one overwriting the first's key.
@@ -123,7 +127,7 @@ interface WorkspaceRepository {
         }
 
     /**
-     * Persists a workspace's feature-toggle map (§1.81). Reads the current
+     * Persists a workspace's feature-toggle map. Reads the current
      * record and writes back with [WorkspaceMetadata.featureToggles] replaced
      * by [toggles]. No-op (without failing) when the workspace no longer
      * exists — the flow observer in the UI converges on the new value.
@@ -131,7 +135,7 @@ interface WorkspaceRepository {
     suspend fun updateFeatureToggles(id: String, toggles: Map<String, Boolean>)
 
     /**
-     * Persists a workspace's per-feature *configuration* (UI/UX Phase 6) by
+     * Persists a workspace's per-feature *configuration* (UI/UX) by
      * merging [attributes] into [WorkspaceMetadata.attributes]. No-op (without
      * failing) when the workspace no longer exists, matching
      * [updateFeatureToggles].
@@ -139,8 +143,48 @@ interface WorkspaceRepository {
      * A **merge**, not a replace, and that is the whole reason this is its own
      * method rather than a caller doing `update(copy(attributes = …))`:
      * `attributes` is a shared map that also holds the install source, the
-     * catalog distro id and §1.117's desktop-capability flag, so a writer that
+     * catalog distro id and 's desktop-capability flag, so a writer that
      * only knows about feature settings must not be able to drop the others.
+     *
+     * Reserved attributes are rejected with [WorkspaceAttributeWriteDenied];
+     * they are written only through [mutateReservedAttribute].
      */
     suspend fun updateAttributes(id: String, attributes: Map<String, String>)
+
+    /**
+     * Atomically updates exactly one **reserved** attribute, such as the
+     *  folder-grant block. This is the only generic entry point that may
+     * change a reserved key; the owning repository calls it, and the
+     * implementation validates the grant payload before persisting it.
+     *
+     * [transform] receives the current decrypted value (or null) and returns
+     * [ReservedAttributeUpdate.Keep], [ReservedAttributeUpdate.Set] or
+     * [ReservedAttributeUpdate.Remove]. The read, transform and write happen
+     * under the same row mutex as every other mutation, so two grant writes
+     * cannot interleave.
+     *
+     * @throws WorkspaceAttributeWriteDenied when [key] is not reserved or a
+     *   non-null value fails structural validation.
+     */
+    suspend fun mutateReservedAttribute(
+        id: String,
+        key: String,
+        transform: (String?) -> ReservedAttributeUpdate
+    ): WorkspaceMetadata? {
+        // Default body for test fakes only. Production overrides it with the
+        // locked, validating implementation; the generic [mutate] cannot carry
+        // a reserved change there.
+        val current = getById(id) ?: return null
+        val next = when (val update = transform(current.attributes[key])) {
+            ReservedAttributeUpdate.Keep -> current
+            is ReservedAttributeUpdate.Set ->
+                current.copy(attributes = current.attributes + (key to update.value))
+            ReservedAttributeUpdate.Remove ->
+                current.copy(attributes = current.attributes - key)
+        }
+        if (next.attributes == current.attributes) return current
+        @Suppress("DEPRECATION")
+        update(next)
+        return next
+    }
 }

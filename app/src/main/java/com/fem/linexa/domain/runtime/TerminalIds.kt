@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.runtime
 
 /**
- * §1.97/W1: the default terminal of a workspace. W1 preserved the then-current
+ * the default terminal of a workspace. W1 preserved the then-current
  * single-terminal behavior by having the existing call path open this terminal;
  * additional terminals are W3 work.
  *

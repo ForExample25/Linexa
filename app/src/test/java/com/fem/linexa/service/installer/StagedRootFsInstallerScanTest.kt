@@ -34,7 +34,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.147 — Pass 1 (`analyze`) end to end, over archives built in-test.
+ * Pass 1 (`analyze`) end to end, over archives built in-test.
  *
  * ## Why this class exists
  *
@@ -124,7 +124,7 @@ class StagedRootFsInstallerScanTest {
             rootfsFixupService = Mockito.mock(RootfsFixupService::class.java),
             guestRootfsInitializer = Mockito.mock(GuestRootfsInitializer::class.java),
             ociLayerUnwrapper = Mockito.mock(OciLayerUnwrapper::class.java),
-            // §1.147: analyze() never runs the pre-activation smoke test.
+            // analyze never runs the pre-activation smoke test.
             runtimeVerifier = Mockito.mock(RootfsRuntimeVerifier::class.java),
             profileCatalog = profiles
         )
@@ -139,6 +139,19 @@ class StagedRootFsInstallerScanTest {
 
     private fun importCache(workspaceId: String = "ws") =
         File(fileManager.getWorkspaceBasePath(workspaceId), ".import-cache")
+
+    @Test
+    fun anArchiveWithTooManyEntriesIsRefused() {
+        // LIN-AUD-024: empty members never reach the size limit.
+        setUp()
+        installer.maxArchiveEntries = 3
+        val result = analyze(
+            tarGz(dir("./"), dir("./etc/"), dir("./usr/"), dir("./var/"))
+        )
+
+        val failure = result as? AnalyzeResult.Failure
+        assertTrue("expected a refusal, got $result", failure?.reason?.contains("entries") == true)
+    }
 
     // ── the regression: a real Fedora shape installs ──────────────────────
 
@@ -257,7 +270,7 @@ class StagedRootFsInstallerScanTest {
 
         val failure = result as? AnalyzeResult.Failure
             ?: fail("a backslash-separated entry must fail analysis", result)
-        // The reason must name the structural observation. The pre-§1.147
+        // The reason must name the structural observation. The pre-
         // message ("backslash path separator", from a whole-string count) also
         // fired on legitimate systemd unit names, so the wording is part of the
         // fix, not decoration.
@@ -284,7 +297,7 @@ class StagedRootFsInstallerScanTest {
         )
     }
 
-    // ── Phase 3: hardlinks and special files reach the same abort ─────────
+    // hardlinks and special files reach the same abort ─────────
 
     @Test
     fun aFifoEntryFailsAnalysisBeforeExtraction() {
@@ -461,7 +474,7 @@ class StagedRootFsInstallerScanTest {
         assertEquals("generic", success.profileId)
     }
 
-    // ── §1.147: wrappers, ZIP containers, nested payloads ────────────────
+    // wrappers, ZIP containers, nested payloads ────────────────
 
     @Test
     fun aRootfsWrappedInOneDirectoryResolvesAStripCountInsteadOfFailing() {
@@ -641,7 +654,7 @@ class StagedRootFsInstallerScanTest {
         )
     }
 
-    // ── RF-001: strip offset and stateful link traversal ─────────────────
+    // strip offset and stateful link traversal ─────────────────
 
     @Test
     fun aSymlinkThatOnlyEscapesAfterStripComponentsFailsAnalysis() {

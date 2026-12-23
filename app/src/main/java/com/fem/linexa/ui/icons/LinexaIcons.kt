@@ -13,7 +13,7 @@ import androidx.compose.ui.unit.dp
  * — roughly 11,400 generated classes — for seven icons. The two icons that
  * exist in `material-icons-core` (`Close`, `Share`) keep coming from there;
  * the five below are defined locally from the upstream Material path data, so
- * the extended artifact can leave the dependency graph (audit F-005 / R-02).
+ * the extended artifact can leave the dependency graph (audit).
  *
  * Geometry is copied verbatim from Google's `material-design-icons`
  * repository (24 dp grid, 24 dp viewport) and the vectors are tinted by

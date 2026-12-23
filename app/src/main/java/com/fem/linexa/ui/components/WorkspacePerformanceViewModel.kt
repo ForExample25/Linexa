@@ -8,10 +8,10 @@ import com.fem.linexa.domain.resource.WorkspaceResourceSample
 import com.fem.linexa.domain.resource.WorkspaceStorage
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.ui.misc.ProcessPolling
+import com.fem.linexa.ui.misc.WorkspaceProcessSampler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,14 +21,16 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * Drives the workspace performance panel (UI/UX Phase 5B).
+ * Drives the workspace performance panel (UI/UX).
  *
- * Sampling is **pull-based on a single timer**, and the timer only runs while a
- * workspace is actually running *and* the panel is on screen. The plan requires a
- * controlled, low refresh rate that avoids unnecessary CPU and battery use, and
- * for a `/proc` sampler that is not a detail: each tick enumerates `/proc` and
- * reads several files per process in the tree, so a loop left running behind a
- * closed screen is real, permanent work.
+ * Sampling comes from the shared [WorkspaceProcessSampler], and this
+ * ViewModel collects it only while a workspace is actually running *and* the
+ * panel is on screen. The plan requires a controlled, low refresh rate that
+ * avoids unnecessary CPU and battery use, and for a `/proc` sampler that is
+ * not a detail: each tick enumerates `/proc` and reads several files per
+ * process in the tree, so a loop left running behind a closed screen is real,
+ * permanent work. The sampler stops after its five-second unsubscribe grace,
+ * and [pause] cancels this ViewModel's collection immediately.
  *
  * The pre-Phase-5B version had exactly that defect. Its poll loop was started
  * from a `LaunchedEffect(pid)` and cancelled only by [onCleared] or by an explicit
@@ -44,6 +46,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class WorkspacePerformanceViewModel @Inject constructor(
+    private val sampler: WorkspaceProcessSampler,
     private val resourceMonitor: ResourceMonitor,
     private val fileManager: WorkspaceFileManager
 ) : ViewModel() {
@@ -110,8 +113,9 @@ class WorkspacePerformanceViewModel @Inject constructor(
         currentPid = pid
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
-            while (true) {
-                val snapshot = resourceMonitor.snapshot(listOf(pid))
+            sampler.snapshots(listOf(pid)).collect { snapshot ->
+                // null is the sampler's "no reading yet" initial value.
+                if (snapshot == null) return@collect
                 val sample = if (snapshot.readable) {
                     WorkspaceAggregator.workspaceSample(
                         processes = snapshot.processes,
@@ -128,7 +132,6 @@ class WorkspacePerformanceViewModel @Inject constructor(
                         memoryHistory = append(current.memoryHistory, sample.memoryFraction)
                     )
                 }
-                delay(POLL_INTERVAL_MS)
             }
         }
     }
@@ -189,8 +192,10 @@ class WorkspacePerformanceViewModel @Inject constructor(
         /**
          * 2 s. Fast enough to feel live, slow enough that the `/proc` walk is
          * negligible; also the interval the previous implementation used, so this
-         * is not a behaviour change being smuggled in. Phase 08 (OPT-PERF-004):
-         * the one shared [ProcessPolling] constant.
+         * is not a behaviour change being smuggled in.:
+         * the one shared [ProcessPolling] constant. Since the actual
+         * cadence is owned by [WorkspaceProcessSampler]; this constant stays as
+         * the public declaration of what that cadence is.
          */
         const val POLL_INTERVAL_MS = ProcessPolling.INTERVAL_MS
 

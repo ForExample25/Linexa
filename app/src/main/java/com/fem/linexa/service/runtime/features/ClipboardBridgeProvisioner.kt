@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.112 — Pure (JVM-testable) logic for the Workspace **Clipboard** feature:
+ * Pure (JVM-testable) logic for the Workspace **Clipboard** feature:
  * the guest-side consumer of the `clipboard` feature toggle
  * ([com.fem.linexa.data.WorkspaceContent] id `"clipboard"`).
  *
@@ -11,11 +11,11 @@ package com.fem.linexa.service.runtime.features
  * suspend orchestration lives in [WorkspaceClipboardSupervisor]; the Android
  * `ClipboardManager` access lives behind [HostClipboard].
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.112):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Two directions, two mechanisms, because they are not symmetric.**
  *   Guest→host (a guest "copy") is a *stream of events*: each copy is a distinct
- *   act, so it uses the §1.111 spool pattern — one record per copy, write-then-
+ *  act, so it uses the spool pattern — one record per copy, write-then-
  *   rename, host drains and deletes. Host→guest (a guest "paste") is *current
  *   state*: a paste must read whatever is on the host clipboard **now**, and a
  *   guest cannot block waiting for the host, so the host keeps one mirror file
@@ -24,14 +24,14 @@ package com.fem.linexa.service.runtime.features
  *   copies in one poll interval would collapse into one).
  *
  * - **The guest talks to files, never to Android.** Both directions live inside
- *   the rootfs under [BRIDGE_GUEST_DIR], so — exactly as in §1.111 — there is no
+ *  the rootfs under [BRIDGE_GUEST_DIR], so — exactly as in — there is no
  *   socket, no port, no bind mount, and no way for a guest process to reach
  *   `ClipboardManager`, address another workspace, or hold anything open.
  *
  * - **The shims do not shadow a real `xclip`/`xsel`/`wl-copy`.** They install
  *   into `/usr/local/bin` and each alias is installed **only if that command
  *   does not already resolve** ([aliasInstallCommand]). A workspace running a
- *   real X server (§1.83's Xvnc) has a working `xclip` talking to a real X
+ *  real X server ('s Xvnc) has a working `xclip` talking to a real X
  *   selection; replacing it with a file-based shim would *break* clipboard
  *   inside that desktop rather than bridging it. The canonical
  *   [COPY_SHIM_GUEST_PATH]/[PASTE_SHIM_GUEST_PATH] are always installed, so the
@@ -46,7 +46,7 @@ package com.fem.linexa.service.runtime.features
  *   host content is arbitrary output from code running in the workspace, so
  *   [sanitizeForHost] bounds it and strips control characters before it can
  *   reach the host clipboard. Host→guest content is the *user's own* data — and
- *   that is precisely why it is sensitive: see §1.112's "exposure" note, because
+ *  that is precisely why it is sensitive: see 's "exposure" note, because
  *   any process in the workspace can read the mirror while the feature is on.
  *   Unlike [NotifySendProvisioner.sanitizeText], newlines and tabs are
  *   **preserved** in both directions: a clipboard that mangles a copied
@@ -55,7 +55,7 @@ package com.fem.linexa.service.runtime.features
  *
  * - **Every shim exits 0 on a bridge failure, but a paste with no clipboard
  *   prints nothing.** The shims stand in for commands inside someone else's
- *   script (fail-open, as §1.27/§1.111), yet a paste must not invent content:
+ *  script (fail-open, as), yet a paste must not invent content:
  *   an absent mirror produces empty output, not an error and not stale text.
  */
 object ClipboardBridgeProvisioner {
@@ -127,7 +127,7 @@ object ClipboardBridgeProvisioner {
      * The guest→host copy shim: read stdin, drop one record in [OUT_GUEST_DIR].
      *
      * POSIX `sh` only (a rootfs may ship nothing but busybox ash). Identical
-     * commit discipline to §1.111: **write then rename**, so the host — which
+     * commit discipline to: **write then rename**, so the host — which
      * only reads `*[RECORD_EXTENSION]` — can never see a partial clipboard.
      * A record is the raw bytes of the clipboard text, with no framing: unlike a
      * `notify-send` invocation there is no argv to preserve, and framing would
@@ -139,7 +139,7 @@ object ClipboardBridgeProvisioner {
         tempExtension: String = RECORD_TEMP_EXTENSION
     ): String = """
         #!/bin/sh
-        # Linexa clipboard copy shim (§1.112) — sends stdin to the Android
+        # Linexa clipboard copy shim — sends stdin to the Android
         # clipboard by dropping one record into the bridge's out directory.
         # Never fails the calling script.
         dir='$outDir'
@@ -165,7 +165,7 @@ object ClipboardBridgeProvisioner {
      */
     fun pasteShimScript(mirrorFile: String = IN_GUEST_FILE): String = """
         #!/bin/sh
-        # Linexa clipboard paste shim (§1.112) — prints the host clipboard as the
+        # Linexa clipboard paste shim — prints the host clipboard as the
         # Android side last mirrored it. No clipboard means no output, not an error.
         f='$mirrorFile'
         [ -r "${'$'}f" ] || exit 0
@@ -193,19 +193,19 @@ object ClipboardBridgeProvisioner {
     ): String = when (alias.kind) {
         ClipboardAliasKind.COPY -> """
             #!/bin/sh
-            # Linexa clipboard bridge (§1.112): ${alias.name} → host clipboard.
+            # Linexa clipboard bridge: ${alias.name} → host clipboard.
             exec $copyShim
         """.trimIndent() + "\n"
 
         ClipboardAliasKind.PASTE -> """
             #!/bin/sh
-            # Linexa clipboard bridge (§1.112): ${alias.name} ← host clipboard.
+            # Linexa clipboard bridge: ${alias.name} ← host clipboard.
             exec $pasteShim
         """.trimIndent() + "\n"
 
         ClipboardAliasKind.DISPATCH_XCLIP -> """
             #!/bin/sh
-            # Linexa clipboard bridge (§1.112): xclip. Reads with -o/-out/--output,
+            # Linexa clipboard bridge: xclip. Reads with -o/-out/--output,
             # writes otherwise (xclip's own default).
             for a in "${'$'}@"; do
               case "${'$'}a" in
@@ -217,7 +217,7 @@ object ClipboardBridgeProvisioner {
 
         ClipboardAliasKind.DISPATCH_XSEL -> """
             #!/bin/sh
-            # Linexa clipboard bridge (§1.112): xsel. Writes only with -i/--input;
+            # Linexa clipboard bridge: xsel. Writes only with -i/--input;
             # a bare xsel READS, which is the opposite of xclip's default.
             for a in "${'$'}@"; do
               case "${'$'}a" in
@@ -236,7 +236,7 @@ object ClipboardBridgeProvisioner {
      *
      * Quoted heredocs (`<<'LINEXA_EOF'`) so the guest shell expands nothing —
      * the `$@`/`$$` in the scripts must reach disk verbatim. Built only from
-     * values this object owns; no user-supplied string is interpolated (§1.14).
+     * values this object owns; no user-supplied string is interpolated.
      */
     fun installCommand(): String = buildString {
         append("mkdir -p ")
@@ -277,7 +277,7 @@ object ClipboardBridgeProvisioner {
      * turned off: both canonical shims, every alias **that is ours**, the
      * pending records and the mirror.
      *
-     * Alias removal is guarded by a content check (`grep -q` for the §1.112
+     * Alias removal is guarded by a content check (`grep -q` for the
      * marker) so turning the feature off can never delete a real `xclip` the
      * user installed into `/usr/local/bin` themselves. Idempotent; a guest that
      * never had the bridge still exits 0.
@@ -370,7 +370,7 @@ object ClipboardBridgeProvisioner {
 
     /**
      * The marker every shim carries, used by [uninstallCommand] to recognise its
-     * own files. `§1.112` would be the obvious choice but a non-ASCII byte in a
+     * own files. `` would be the obvious choice but a non-ASCII byte in a
      * `grep` pattern inside a generated shell command is a portability risk, so
      * the marker is plain ASCII.
      */
@@ -388,13 +388,13 @@ object ClipboardBridgeProvisioner {
     }
 }
 
-/** §1.112 — one clipboard command the bridge can provide inside a guest. */
+/** one clipboard command the bridge can provide inside a guest. */
 data class ClipboardAlias(
     val name: String,
     val kind: ClipboardAliasKind
 )
 
-/** §1.112 — which direction(s) a [ClipboardAlias] maps onto. */
+/** which direction(s) a [ClipboardAlias] maps onto. */
 enum class ClipboardAliasKind {
     /** Always writes the host clipboard (stdin → clipboard). */
     COPY,

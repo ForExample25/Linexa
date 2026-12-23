@@ -7,8 +7,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.118 — the entry point that turns the bytes of a root-level metadata file
- * into a [RootFsDescriptor]. §1.119 — for **both** supported formats.
+ * the entry point that turns the bytes of a root-level metadata file
+ * into a [RootFsDescriptor]. — for **both** supported formats.
  *
  * Native pipeline (`.linexa.yaml`/`linexa.yaml`/`config.yaml`): snakeyaml load
  * → [RootFsMetadataParser] (shape) → [RootFsMetadataValidator] (semantics) →
@@ -16,7 +16,7 @@ import javax.inject.Singleton
  *
  * Legacy pipeline (`.tiny.yaml`): [TinyMetadataAdapter] → presentation-only
  * descriptor. The two pipelines converge on the same [RootFsDescriptor] type
- * and the same downstream install path — §1.119 adds no second installer,
+ * and the same downstream install path — adds no second installer,
  * no second config store and no second launch path. What it does *not* do is
  * pretend the formats are equivalent: a legacy file yields
  * [RootFsDescriptor.metadata] `== null`, so every stage that needs a fact
@@ -36,13 +36,13 @@ import javax.inject.Singleton
  *
  * 2. **Failure semantics differ by stage, and deliberately so.** A *malformed
  *    or invalid* native metadata block fails the import ([Result.Invalid]) —
- *    the §1.26 fail-hard stance, because a declaration that cannot be trusted
+ *  the fail-hard stance, because a declaration that cannot be trusted
  *    is worse than none at all, and the author can fix it. An *absent* block is
  *    [Result.Success] with [RootFsDescriptor.UNDECLARED]: probe-based
  *    detection ([com.fem.linexa.service.installer.RootFsProbe]) remains fully
  *    supported and unchanged for every archive that predates this schema.
  *
- * 3. **§1.119: only the native format is fail-hard.** A broken `.tiny.yaml`
+ * 3. **: only the native format is fail-hard.** A broken `.tiny.yaml`
  *    degrades to `UNDECLARED` instead of failing, because Tiny Container
  *    images import successfully today and a foreign file Linexa never
  *    validated before must not start rejecting them.
@@ -78,7 +78,7 @@ class RootFsInspector @Inject constructor(
      *   `rootfs.compressed_format` declaration.
      * @param supportedAbis the device's ABIs, for the declared-architecture
      *   warning. Empty skips that check.
-     * @param source §1.119: which native file these bytes came from, recorded
+     * @param source: which native file these bytes came from, recorded
      *   on the descriptor for diagnostics. Defaults to the canonical
      *   `.linexa.yaml` so existing callers and tests are unaffected.
      */
@@ -144,7 +144,7 @@ class RootFsInspector @Inject constructor(
     }
 
     /**
-     * §1.119 — inspects a legacy Tiny Container `.tiny.yaml`.
+     * inspects a legacy Tiny Container `.tiny.yaml`.
      *
      * Always [Result.Success]: see [TinyMetadataAdapter] on why this path is
      * fail-open where the native path is fail-hard. The returned
@@ -154,7 +154,7 @@ class RootFsInspector @Inject constructor(
      *
      * The bytes are deliberately **not** persisted as `{workspace}/config.yaml`
      * by the installer: that file is Linexa's own schema, re-read fail-open at
-     * every launch ([WorkspaceRootFsMetadata], §1.27), and writing a foreign
+     * every launch ([WorkspaceRootFsMetadata],), and writing a foreign
      * document there would make every later read log a parse warning for a
      * file the app itself planted.
      */
@@ -183,7 +183,7 @@ class RootFsInspector @Inject constructor(
     }
 
     /**
-     * §1.119 — dispatches to the right pipeline for [source].
+     * dispatches to the right pipeline for [source].
      *
      * The single call site the installer needs, so the format decision lives
      * here (next to both pipelines) rather than in the tar walk.

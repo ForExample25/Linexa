@@ -6,7 +6,7 @@ import com.fem.linexa.service.installer.InstallRecoveryManager
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
 
 /**
- * §1.72 — Roadmap Item 6: the injectable "Linexa Manager" seam that groups
+ * Roadmap Item 6: the injectable "Linexa Manager" seam that groups
  * [BootstrapManager], [InstallRecoveryManager], and the distro-catalog
  * resolvers ([DistroSourceResolverRegistry] / [LinuxContainersResolver])
  * under ONE thing to inject instead of several — the seam future Manager-UI
@@ -20,10 +20,10 @@ import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
  * forced migration.
  */
 interface LinexaManager {
-    /** On-device bootstrap layout owner (§1.45/§1.71). */
+    /** On-device bootstrap layout owner. */
     val bootstrapManager: BootstrapManager
 
-    /** Interrupted-install detection and safe cleanup (§1.20). */
+    /** Interrupted-install detection and safe cleanup. */
     val installRecoveryManager: InstallRecoveryManager
 
     /** Dispatches `DistroSource.Resolved.resolverId` to the bound resolvers. */

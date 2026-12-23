@@ -1,5 +1,7 @@
 package com.fem.linexa.domain.filemanager
 
+import com.fem.linexa.domain.packagemanager.PackageOperationClassifier
+import com.fem.linexa.test.support.FakeSettingsRepository
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.RuntimeTrace
@@ -12,28 +14,33 @@ import com.fem.linexa.service.runtime.container.RecoverySweepReport
 import com.fem.linexa.service.runtime.features.RuntimeGuestFeatureHost
 import com.fem.linexa.service.runtime.pty.PtySession
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito
 
 /**
- * §1.115 — JVM tests for [WorkspaceFileManagerImpl]: the exact guest commands
+ * JVM tests for [WorkspaceFileManagerImpl]: the exact guest commands
  * it issues, and the fact that a guest failure is now *returned* rather than
  * disguised as a plausible success value.
  *
- * The pre-§1.115 implementation had no tests at all. Its failure mode was not
+ * The pre- implementation had no tests at all. Its failure mode was not
  * a crash but a lie: `listFiles` turned a failed `ls` into an empty directory,
  * `readFile` turned a failed `cat` into a blank file, and `delete` reported
  * success for a path that never existed (`rm -rf` exits 0 on a missing path).
  * Each of those is pinned below.
  *
  * Commands are asserted verbatim because their exact shape is the security
- * boundary: single-quoted paths (§1.19's injection fix) plus `--`
+ * boundary: single-quoted paths ('s injection fix) plus `--`
  * end-of-options, so a file literally named `-rf` cannot become a flag.
  */
 class WorkspaceFileManagerImplTest {
@@ -50,7 +57,8 @@ class WorkspaceFileManagerImplTest {
             fileManager = fileManager,
             workspaceTerminalManager = WorkspaceTerminalManager(
                 containerRuntime = runtime,
-                runtimeTrace = RuntimeTrace()
+                runtimeTrace = RuntimeTrace(),
+                settingsRepository = FakeSettingsRepository()
             ),
             guestFeatureHost = RuntimeGuestFeatureHost(sessionManager, runtime, fileManager),
             events = MutableSharedFlow(),
@@ -205,81 +213,121 @@ class WorkspaceFileManagerImplTest {
         assertTrue(failure.message.contains("Is a directory"))
     }
 
-    // ── writeFile ───────────────────────────────────────────────────────────
+    // ── writeFile (guest route) ─────────────────────────────────────────────
+    //
+    // These run the generated script in the host's own `sh`, so they assert
+    // what lands on disk rather than the spelling of the command.
 
-    @Test
-    fun writeUsesAQuotedHeredocSoContentIsNotExpanded() = runBlocking {
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        subject.writeFile(binder(runtime), "ws1", "/tmp/f", "\$HOME `id` \\n")
-        val command = runtime.commands.single()
-        // A QUOTED delimiter is what makes the body literal. `echo`/an unquoted
-        // heredoc would expand $HOME, run `id`, and interpret \n.
-        assertTrue("command was: $command", command.contains("<<'LINEXA_EOF'"))
-        assertTrue(command.contains("\$HOME `id` \\n"))
-        assertTrue(command.startsWith("cat > '/tmp/f'"))
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private fun hostShell(command: String): CommandResult {
+        val process = ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        return CommandResult(process.waitFor(), output)
+    }
+
+    private fun writeThroughShell(target: File, content: String): ScriptedRuntime {
+        val runtime = ScriptedRuntime(::hostShell)
+        val result = runBlocking {
+            subject.writeFile(binder(runtime), "ws1", target.absolutePath, content)
+        }
+        assertEquals(FileOpResult.Ok(Unit), result)
+        return runtime
     }
 
     @Test
-    fun writeAlwaysTerminatesTheHeredocOnItsOwnLine() = runBlocking {
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        subject.writeFile(binder(runtime), "ws1", "/tmp/f", "no trailing newline")
-        val command = runtime.commands.single()
-        assertTrue("command was: $command", command.endsWith("\nLINEXA_EOF\n"))
-    }
-
-    @Test
-    fun writeDoesNotDoubleTheTrailingNewline() = runBlocking {
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        subject.writeFile(binder(runtime), "ws1", "/tmp/f", "already\n")
-        assertTrue(runtime.commands.single().contains("already\nLINEXA_EOF"))
-    }
-
-    @Test
-    fun writeOfEmptyContentStaysAnEmptyFile() = runBlocking {
-        // An empty buffer used to become a one-`\n` file: the heredoc body was
-        // unconditionally newline-terminated. Empty must mean an empty heredoc
-        // body — `cat` then writes zero bytes.
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        subject.writeFile(binder(runtime), "ws1", "/tmp/f", "")
-        assertEquals(
-            "command was: ${runtime.commands.single()}",
-            "cat > '/tmp/f' <<'LINEXA_EOF'\nLINEXA_EOF\n",
-            runtime.commands.single()
+    fun writeIsByteExactAndNeverAddsANewline() {
+        val cases = listOf(
+            "",
+            "abc",
+            "already\n",
+            "a\n\n",
+            "crlf\r\nline",
+            "\$HOME `id` \\n '\"",
+            "a\nLINEXA_EOF\nLINEXA_EOF_2\nLINEXA_EOF_3_9f2c1b\nb"
         )
+        cases.forEachIndexed { index, content ->
+            val target = File(tmp.root, "f$index")
+            writeThroughShell(target, content)
+            assertArrayEquals("case $index", content.toByteArray(), target.readBytes())
+        }
     }
 
     @Test
-    fun writeOfBlankLinesOnlyRoundTripsBodyVerbatim() = runBlocking {
-        // Content made of trailing blank lines ends in "\n", so it is written
-        // verbatim — combined with the base64 read, save→reopen must restore
-        // it exactly.
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        subject.writeFile(binder(runtime), "ws1", "/tmp/f", "a\n\n")
-        val command = runtime.commands.single()
-        assertTrue("command was: $command", command.contains("\na\n\nLINEXA_EOF\n"))
-        // ... and the delimiter is not doubled:
-        assertTrue("command was: $command", command.endsWith("\nLINEXA_EOF\n"))
+    fun writeHandlesContentAboveTheKernelArgumentLimit() {
+        // LIN-AUD-001: one argument is capped at 128 KiB.
+        listOf(127, 128, 200, 512).forEach { kib ->
+            val content = "x".repeat(kib * 1024)
+            val target = File(tmp.root, "big$kib")
+            val runtime = writeThroughShell(target, content)
+            assertEquals(content, target.readText())
+            assertTrue(runtime.commands.all { it.toByteArray().size < 128 * 1024 })
+        }
+        val persian = "سلام دنیا\n".repeat(20_000)
+        val target = File(tmp.root, "persian")
+        writeThroughShell(target, persian)
+        assertEquals(persian, target.readText())
     }
 
     @Test
-    fun writePicksADifferentDelimiterWhenTheContentContainsIt() = runBlocking {
-        // Content that contains the delimiter on its own line would end the
-        // heredoc early, truncating the file and executing the rest as shell.
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        subject.writeFile(binder(runtime), "ws1", "/tmp/f", "a\nLINEXA_EOF\nb")
-        val command = runtime.commands.single()
-        assertTrue("command was: $command", command.contains("<<'LINEXA_EOF_2'"))
-        assertTrue(command.endsWith("\nLINEXA_EOF_2\n"))
+    fun aSaveIsNeverClassifiedAsAPackageOperation() {
+        // LIN-AUD-004: neither the content nor the path may reach the classifier.
+        val target = File(tmp.root, "my apt notes")
+        val runtime = writeThroughShell(target, "apt-get install x\napk add y\npacman -S z\n")
+        assertTrue(runtime.commands.none { PackageOperationClassifier.isPackageOperation(it) })
     }
 
     @Test
-    fun writeRefusesContentThatContainsEveryDelimiter() = runBlocking {
-        val runtime = ScriptedRuntime { CommandResult(0, "") }
-        val content = "LINEXA_EOF\nLINEXA_EOF_2\nLINEXA_EOF_3_9f2c1b\n"
-        val result = subject.writeFile(binder(runtime), "ws1", "/tmp/f", content)
+    fun writeKeepsTheModeAndFollowsASymlink() {
+        val real = File(tmp.root, "script.sh").apply { writeText("old") }
+        Files.setPosixFilePermissions(real.toPath(), PosixFilePermissions.fromString("rwxr-x---"))
+        val link = File(tmp.root, "link")
+        Files.createSymbolicLink(link.toPath(), real.toPath())
+
+        writeThroughShell(link, "new")
+
+        assertTrue(Files.isSymbolicLink(link.toPath()))
+        assertEquals("new", real.readText())
+        assertEquals(
+            "rwxr-x---",
+            PosixFilePermissions.toString(Files.getPosixFilePermissions(real.toPath()))
+        )
+        assertEquals(setOf("script.sh", "link"), tmp.root.list()!!.toSet())
+    }
+
+    @Test
+    fun aFailedChunkLeavesTheOriginalUntouched() = runBlocking {
+        val target = File(tmp.root, "keep").apply { writeText("original") }
+        var calls = 0
+        val runtime = ScriptedRuntime { command ->
+            if (++calls == 2) CommandResult(1, "No space left on device") else hostShell(command)
+        }
+        val result = subject.writeFile(binder(runtime), "ws1", target.absolutePath, "y".repeat(200_000))
+
+        assertTrue((result as FileOpResult.Failure).message.contains("No space left"))
+        assertEquals("original", target.readText())
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun writingOverADirectoryFails() = runBlocking {
+        val runtime = ScriptedRuntime(::hostShell)
+        val result = subject.writeFile(binder(runtime), "ws1", tmp.root.absolutePath, "x")
         assertTrue(result is FileOpResult.Failure)
-        // Refusing must not have run anything.
-        assertTrue(runtime.commands.isEmpty())
+    }
+
+    @Test
+    fun editingRefusesBytesThatAreNotUtf8ButPreviewStillReads() = runBlocking {
+        // LIN-AUD-003: 0xE9 alone is Latin-1, not UTF-8.
+        val latin1 = java.util.Base64.getEncoder()
+            .encodeToString(byteArrayOf('c'.code.toByte(), 0xE9.toByte()))
+        val runtime = ScriptedRuntime { CommandResult(0, latin1) }
+        val b = binder(runtime)
+
+        val edit = subject.readTextForEditing(b, "ws1", "/p") as FileOpResult.Failure
+        assertEquals(FileManager.EXIT_NOT_UTF8, edit.exitCode)
+        assertEquals("c\uFFFD", (subject.readFile(b, "ws1", "/p") as FileOpResult.Ok).value)
     }
 
     // ── createDirectory ─────────────────────────────────────────────────────
@@ -302,7 +350,7 @@ class WorkspaceFileManagerImplTest {
 
     @Test
     fun deleteChecksExistenceFirstBecauseRmMinusFExitsZeroOnAMissingPath() = runBlocking {
-        // The §1.115 listing bug made every path wrong, and `rm -rf` on a wrong
+        // The listing bug made every path wrong, and `rm -rf` on a wrong
         // path exits 0 — so the UI reported "Deleted" while nothing happened.
         val runtime = ScriptedRuntime { command ->
             if (command.startsWith("test ")) CommandResult(1, "") else CommandResult(0, "")
@@ -417,7 +465,7 @@ class WorkspaceFileManagerImplTest {
         subject.createDirectory(b, "ws1", "/p")
         subject.copy(b, "ws1", "/p", "/q")
         subject.rename(b, "ws1", "/p", "/q")
-        val pathCommands = runtime.commands.filter { !it.startsWith("test ") && !it.startsWith("cat > ") }
+        val pathCommands = runtime.commands.filter { !it.startsWith("test ") }
         assertTrue("commands: $pathCommands", pathCommands.isNotEmpty())
         assertTrue(
             "every path-bearing command must pass -- : $pathCommands",

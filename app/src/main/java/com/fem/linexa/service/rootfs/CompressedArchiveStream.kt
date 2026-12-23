@@ -10,7 +10,7 @@ import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream
 
 /**
- * §1.118 — the container a rootfs archive actually uses, determined from the
+ * the container a rootfs archive actually uses, determined from the
  * stream's magic bytes.
  *
  * Detection is by content, never by file name or by the archive's own
@@ -62,7 +62,7 @@ enum class RootFsArchiveFormat(
 }
 
 /**
- * §1.118 — shared magic-byte sniffing + decompressor selection for rootfs
+ * shared magic-byte sniffing + decompressor selection for rootfs
  * archives.
  *
  * Detection covers every container Linexa accepts: plain tar, gzip, bzip2, xz,

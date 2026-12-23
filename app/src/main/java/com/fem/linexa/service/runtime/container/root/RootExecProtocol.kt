@@ -71,7 +71,7 @@ object RootExecProtocol {
     const val STATUS_FILE = "status"
 
     /**
-     * F-035: the per-bridge token the guest copies from the marker into every
+     * the per-bridge token the guest copies from the marker into every
      * request. A request directory without the current token is rejected.
      *
      * This is a replay/stranger guard, not an authorization boundary against

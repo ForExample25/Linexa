@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §24 — the attribute key under which the Package Manager screen's detection
+ * the attribute key under which the Package Manager screen's detection
  * probe persists a workspace's detected package-manager key
  * ([PackageManagerDetector] vocabulary: `apt`, `pacman`, `apk`, `dnf`,
  * `zypper`).

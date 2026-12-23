@@ -25,7 +25,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.147 — the audit's real-archive gate.
+ * the audit's real-archive gate.
  *
  * This is not a synthetic fixture test: it runs Pass 1 (`analyze`) over the
  * archives actually present on the device, through the same installer object

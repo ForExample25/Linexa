@@ -1,10 +1,10 @@
 package com.fem.linexa.core.logging
 
 /**
- * UI/UX Phase 7 — the process-wide switch that decides whether Linexa **captures**
+ * UI/UX — the process-wide switch that decides whether Linexa **captures**
  * anything at all.
  *
- * Before Phase 7 the "Enable debug info" toggle only decided whether a panel was
+ * Before the "Enable debug info" toggle only decided whether a panel was
  * *rendered*. Capture ran unconditionally: [FileLogSink] appended every
  * `Logger.*` call to a rotating ~2 MB file set, and
  * [com.fem.linexa.service.runtime.RuntimeTrace] kept a 400-line ring per
@@ -21,7 +21,7 @@ package com.fem.linexa.core.logging
  *    nowhere to receive one. Introducing a flag for the sink *and* a separate
  *    flag for the trace would create the state where half the app is capturing —
  *    exactly the "turning the UI off must actually disable the underlying
- *    collection logic" failure Phase 7 exists to fix. One flag, read by both.
+ *  collection logic" failure exists to fix. One flag, read by both.
  *  * **The default is `false` (fail-closed).** A fresh process captures nothing
  *    until something explicitly enables it. If the wiring that mirrors the
  *    persisted setting into here were ever removed, the app would under-collect

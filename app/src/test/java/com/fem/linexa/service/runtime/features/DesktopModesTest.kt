@@ -154,4 +154,58 @@ class DesktopModesTest {
         // nothing. Pinned here because a rename in either place is silent.
         assertEquals("desktop", FEATURE_DESKTOP)
     }
+
+    // ── DesktopScale (smooth mode, 2026-12) ────────────────────────────
+
+    @Test
+    fun smoothScaleIdsPercentagesAndDefaultAreStable() {
+        assertEquals(100, DesktopScale.P100.percent)
+        assertEquals(75, DesktopScale.P75.percent)
+        assertEquals(67, DesktopScale.P67.percent)
+        assertEquals("100", DesktopScale.P100.id)
+        assertEquals("75", DesktopScale.P75.id)
+        assertEquals("67", DesktopScale.P67.id)
+        assertEquals(DesktopScale.P100, DesktopScale.DEFAULT)
+    }
+
+    @Test
+    fun smoothScaleIdsParseFailOpen() {
+        assertEquals(DesktopScale.P75, DesktopScale.fromId("75"))
+        assertEquals(DesktopScale.P67, DesktopScale.fromId(" 67 "))
+        assertEquals(DesktopScale.P100, DesktopScale.fromId("100"))
+        assertEquals(DesktopScale.P100, DesktopScale.fromId(null))
+        assertEquals(DesktopScale.P100, DesktopScale.fromId(""))
+        assertEquals(DesktopScale.P100, DesktopScale.fromId("50"))
+    }
+
+    @Test
+    fun smoothModeSettingsDefaultsAreUnchangedAndRoundTrip() {
+        val defaults = FeatureSettings()
+        assertEquals(DesktopScale.P100, defaults.desktopScale)
+        assertFalse(defaults.desktopVncRgb565)
+
+        val chosen = FeatureSettings(
+            desktopScale = DesktopScale.P75,
+            desktopVncRgb565 = true
+        )
+        val attrs = chosen.toAttributes()
+        assertTrue(attrs.containsKey(FeatureSettings.KEY_DESKTOP_SCALE))
+        assertTrue(attrs.containsKey(FeatureSettings.KEY_DESKTOP_VNC_RGB565))
+        val decoded = FeatureSettings.from(attrs)
+        assertEquals(DesktopScale.P75, decoded.desktopScale)
+        assertTrue(decoded.desktopVncRgb565)
+    }
+
+    @Test
+    fun smoothModeCorruptPersistedValuesFailOpen() {
+        val decoded = FeatureSettings.from(
+            mapOf(
+                FeatureSettings.KEY_DESKTOP_SCALE to "150",
+                FeatureSettings.KEY_DESKTOP_VNC_RGB565 to "1"
+            )
+        )
+        assertEquals(DesktopScale.P100, decoded.desktopScale)
+        // Like the ZRLE flag, only the literal "true" enables RGB565.
+        assertFalse(decoded.desktopVncRgb565)
+    }
 }

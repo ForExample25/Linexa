@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * § finding 022 — the exact shape of the export credential filter.
+ * the exact shape of the export credential filter.
  *
  * The filter is intentionally path-name based and scoped to the credential
  * directories, so a harmless user file that merely contains "passwd" or lives

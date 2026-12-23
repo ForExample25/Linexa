@@ -69,7 +69,7 @@ class RootExecBridge(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     /**
      * Cadence used for a short burst after a request was accepted (and at the
-     * start of a session). LINEXA-PERF-016: the previous fixed 100 ms poll ran
+     * start of a session).: the previous fixed 100 ms poll ran
      * ten wake-ups per second for the whole session, including while the app
      * was backgrounded and the root shell could not be interacted with.
      * [idlePollIntervalMs] is now the steady state; a detected request
@@ -86,7 +86,7 @@ class RootExecBridge(
     private var lastHeartbeatAt = 0L
 
     /**
-     * F-035: regenerated on every [start]. Requests must echo it from the
+     * regenerated on every [start]. Requests must echo it from the
      * marker; a request left over from an earlier bridge session is rejected.
      */
     @Volatile
@@ -112,6 +112,18 @@ class RootExecBridge(
             if (pollJob?.isActive == true) return
             try {
                 val control = controlDir
+                // never write the liveness marker through a guest
+                // symlink placed at run/linexa-root (or at run/ itself).
+                val expectedParent = runCatching { File(rootfsPath, "run").canonicalFile }.getOrNull()
+                val actual = runCatching { control.canonicalFile }.getOrNull()
+                if (
+                    Files.isSymbolicLink(control.toPath()) ||
+                    expectedParent == null ||
+                    actual?.parentFile != expectedParent
+                ) {
+                    log("root-exec bridge start refused: control directory is not real under run/")
+                    return
+                }
                 if (!control.isDirectory && !control.mkdirs() && !control.isDirectory) {
                     log("root-exec bridge start failed: cannot create ${control.absolutePath}")
                     return
@@ -168,7 +180,7 @@ class RootExecBridge(
                 }
                 val now = nowMs()
                 if (accepted) lastAcceptedAt = now
-                // LINEXA-PERF-016: fast polling only while a request was just
+                // fast polling only while a request was just
                 // served (a `sudo` run typically issues a few in a row); the
                 // steady state is the cheap idle cadence.
                 val burst = accepted || (lastAcceptedAt != 0L && now - lastAcceptedAt < BURST_WINDOW_MS)
@@ -236,7 +248,7 @@ class RootExecBridge(
                     return@forEach
                 }
                 if (size <= 0L) return@forEach
-                // F-035: a request must echo the current session's token.
+                // a request must echo the current session's token.
                 val suppliedToken = readToken(File(dir, RootExecProtocol.TOKEN_FILE))
                 if (suppliedToken == null || suppliedToken != sessionToken) {
                     if (File(dir, RootExecProtocol.CLAIMED_FILE).createNewFile()) {
@@ -337,7 +349,7 @@ class RootExecBridge(
         }
     }
 
-    /** F-035: reads a bounded, non-symlink token file; null when invalid. */
+    /** reads a bounded, non-symlink token file; null when invalid. */
     private fun readToken(file: File): String? = try {
         if (!file.isFile || Files.isSymbolicLink(file.toPath())) {
             null
@@ -351,7 +363,7 @@ class RootExecBridge(
     }
 
     /**
-     * F-035: the control directory holds the liveness marker and heartbeat.
+     * the control directory holds the liveness marker and heartbeat.
      * Tightening it to 0700 (and the files to 0600) is defence in depth: the
      * guest runs as the same uid, so this is not a hard boundary, but it
      * keeps the mailbox out of group/other reach and documents intent.
@@ -377,7 +389,25 @@ class RootExecBridge(
         }
     }
 
-    private fun readCommand(file: File): String {        val bytes = Files.readAllBytes(file.toPath())
+    private fun readCommand(file: File): String {
+        // scanOnce checked the command before claiming the
+        // request. Re-check at the moment of use: a same-uid guest can swap
+        // the path for a symlink between validation and execution.
+        if (!file.isFile || Files.isSymbolicLink(file.toPath())) {
+            throw IOException("command file is not a regular file")
+        }
+        val tmp = runCatching { tmpDir.canonicalFile }.getOrNull()
+        val canonical = runCatching { file.canonicalFile }.getOrNull()
+        val parent = canonical?.parentFile
+        if (
+            tmp == null ||
+            parent == null ||
+            !RootExecProtocol.isRequestName(parent.name) ||
+            parent.parentFile != tmp
+        ) {
+            throw IOException("command file left its request directory")
+        }
+        val bytes = Files.readAllBytes(canonical.toPath())
         if (bytes.size > RootExecProtocol.MAX_COMMAND_BYTES) {
             throw IOException("command exceeds ${RootExecProtocol.MAX_COMMAND_BYTES} bytes")
         }
@@ -484,11 +514,11 @@ class RootExecBridge(
     }
 
     companion object {
-        /** LINEXA-PERF-016: fast cadence right after a request was served. */
+        /** fast cadence right after a request was served. */
         private const val ACTIVE_POLL_INTERVAL_MS = 100L
 
         /**
-         * F-025: steady-state cadence. 500 ms is the audit's recommended upper
+         * steady-state cadence. 500 ms is the audit's recommended upper
          * bound: a `sudo` request is still picked up promptly, while an idle
          * workspace session costs two wake-ups per second instead of the
          * audited ten.

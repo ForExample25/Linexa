@@ -26,6 +26,31 @@ data class DistroManifest(
     /** Shown in the picker so a choice made from real information, not a guess at what "minimal" means for five different build systems. */
     val approxDownloadSizeLabel: String,
     /**
+     * Catalog entry id (`entry_id`) when this entry came from the Linexa RootFS
+     * catalog. It identifies **one selectable row**: Debian 12 and Debian 13
+     * are two entries that share the canonical family in [id] but differ here.
+     *
+     * Null for the bundled entries, whose [id] is already unique.
+     */
+    val catalogId: String? = null,
+    /** One-line description from the catalog, shown before download. */
+    val description: String? = null,
+    /** Distribution release verbatim (`12`, `13`); [version] is the display form. */
+    val releaseVersion: String? = null,
+    val codename: String? = null,
+    /** LRS artifact architecture (`arm64`), not the Android ABI. */
+    val architecture: String = "arm64",
+    /** Exact catalog byte size; null for bundled entries that publish none. */
+    val downloadSizeBytes: Long? = null,
+    val buildId: String? = null,
+    val publisher: String? = null,
+    val product: String? = null,
+    val rootfsStandard: String? = null,
+    val compatibility: String? = null,
+    val compatibilityNotes: String? = null,
+    /** Release notes from the catalog entry. */
+    val releaseNotes: String? = null,
+    /**
      * 2026-09-01 product gate: only Debian and Ubuntu were open for install;
      * every other catalog entry stayed visible but LOCKED in the UI (dimmed,
      * non-clickable, "locked" badge) and was rejected by the
@@ -38,7 +63,72 @@ data class DistroManifest(
      * one-flag change here.
      */
     val enabled: Boolean = true
-)
+) {
+    /**
+     * The unique key a picker row, a navigation argument, or a saved-state
+     * value must use: [catalogId] when the entry came from the catalog, [id]
+     * otherwise.
+     *
+     * Keeping [id] as the canonical family (`debian`) preserves what already
+     * depends on it — workspace `distroId` attributes, icon mapping, retry —
+     * while letting two releases of one family be selected independently.
+     */
+    val selectionId: String get() = catalogId ?: id
+}
+
+/**
+ * The one-line label a picker row shows for a catalog entry: release,
+ * architecture and download size — the same shape as a bundled row's
+ * `version · size` label, so the list stays scannable. Null for a bundled
+ * entry, which already has that label.
+ *
+ * The build id, description, compatibility text, attribution, and release
+ * notes are the detail surface's job: see [catalogSubtitle].
+ */
+fun DistroManifest.catalogListSubtitle(): String? {
+    if (catalogId == null) return null
+    return listOfNotNull(
+        version.takeIf { it.isNotBlank() },
+        architecture.takeIf { it.isNotBlank() },
+        approxDownloadSizeLabel.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
+}
+
+/**
+ * The catalog-driven text a picker row shows for a RootFS entry, or null for a
+ * bundled entry (which shows its existing one-line version/size label).
+ *
+ * Everything here comes from the published record: distribution release,
+ * codename, architecture, exact download size, build id, description,
+ * compatibility with its notes, the publisher attribution, and the release
+ * notes. Nothing is invented for an entry that does not declare it.
+ */
+fun DistroManifest.catalogSubtitle(): String? {
+    if (catalogId == null) return null
+    val lines = ArrayList<String>()
+    lines += listOfNotNull(
+        version.takeIf { it.isNotBlank() },
+        architecture.takeIf { it.isNotBlank() },
+        approxDownloadSizeLabel.takeIf { it.isNotBlank() },
+        buildId?.let { "build $it" }
+    ).joinToString(" · ")
+
+    description?.takeIf { it.isNotBlank() }?.let { lines += it }
+
+    val verification = listOfNotNull(
+        compatibility?.takeIf { it.isNotBlank() },
+        compatibilityNotes?.takeIf { it.isNotBlank() }
+    ).joinToString(" — ")
+    if (verification.isNotEmpty()) lines += verification
+
+    val attribution = publisher?.let { issuer ->
+        product?.let { "Built by $issuer for $it." }
+    }
+    if (attribution != null) lines += attribution
+
+    releaseNotes?.takeIf { it.isNotBlank() }?.let { lines += it }
+    return lines.joinToString("\n")
+}
 
 sealed interface DistroSource {
     /** A URL that's already the real, ready-to-download archive — no extra HTTP round trip needed to find it. */
@@ -59,6 +149,86 @@ sealed interface DistroSource {
         val release: String,
         val arch: String = "arm64"
     ) : DistroSource
+
+    /**
+     * An artifact from the Linexa RootFS Standard catalog. The catalog carries
+     * the SHA-256 inline, so verification never depends on a second request
+     * that can fail independently of the download. LRS publishes `arm64`;
+     * the Android ABI boundary (`arm64-v8a`) is applied by the download
+     * pipeline, not baked into the artifact.
+     */
+    data class LrsArtifact(
+        val downloadUrl: String,
+        val sha256: String,
+        val sizeBytes: Long,
+        val artifactId: String
+    ) : DistroSource
+}
+
+/**
+ * Provenance keys persisted in `WorkspaceMetadata.attributes` for an install
+ * that came from the Linexa RootFS catalog.
+ *
+ * They are ordinary workspace attributes, so no schema migration is needed and
+ * existing consumers keep working. Nothing reads them to decide whether an
+ * install may proceed: the catalog, the inline SHA-256, and the archive
+ * analysis own that. These only record *what was installed*, so a workspace
+ * can state its own origin after the catalog moves on.
+ */
+object LrsProvenance {
+    const val ATTR_ENTRY_ID = "lrs.entryId"
+    const val ATTR_FAMILY_ID = "lrs.familyId"
+    const val ATTR_ARTIFACT_ID = "lrs.artifactId"
+    const val ATTR_BUILD_ID = "lrs.buildId"
+    const val ATTR_RELEASE = "lrs.release"
+    const val ATTR_CODENAME = "lrs.codename"
+    const val ATTR_ROOTFS_STANDARD = "lrs.rootfsStandard"
+    const val ATTR_COMPATIBILITY = "lrs.compatibility"
+    const val ATTR_PUBLISHER = "lrs.publisher"
+    const val ATTR_PRODUCT = "lrs.product"
+    const val ATTR_SOURCE_REPO = "lrs.sourceRepo"
+    const val ATTR_CATALOG_SHA256 = "lrs.catalogSha256"
+
+    /** `github.com/owner/repo` for a release-asset URL, or null for another host. */
+    fun sourceRepoFor(url: String): String? {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        if (host != "github.com" && host != "www.github.com") return null
+        val segments = uri.path.orEmpty().trim('/').split('/')
+        if (segments.size < 2) return null
+        val owner = segments[0]
+        val repo = segments[1]
+        if (owner.isBlank() || repo.isBlank()) return null
+        return "github.com/$owner/$repo"
+    }
+
+    /**
+     * Catalog provenance for [manifest], plus [sha256] once the installed
+     * bytes have been verified. Bundled entries produce an empty map: they
+     * have no catalog record to cite, and inventing one would be a false
+     * provenance claim.
+     */
+    fun attributesFor(manifest: DistroManifest, sha256: String? = null): Map<String, String> {
+        if (manifest.catalogId == null) return emptyMap()
+        val source = manifest.source as? DistroSource.LrsArtifact
+        return buildMap {
+            put(ATTR_ENTRY_ID, manifest.catalogId)
+            put(ATTR_FAMILY_ID, manifest.id)
+            source?.artifactId?.let { put(ATTR_ARTIFACT_ID, it) }
+            manifest.buildId?.takeIf { it.isNotBlank() }?.let { put(ATTR_BUILD_ID, it) }
+            manifest.releaseVersion?.takeIf { it.isNotBlank() }?.let { put(ATTR_RELEASE, it) }
+            manifest.codename?.takeIf { it.isNotBlank() }?.let { put(ATTR_CODENAME, it) }
+            manifest.rootfsStandard?.takeIf { it.isNotBlank() }?.let { put(ATTR_ROOTFS_STANDARD, it) }
+            manifest.compatibility?.takeIf { it.isNotBlank() }?.let { put(ATTR_COMPATIBILITY, it) }
+            manifest.publisher?.takeIf { it.isNotBlank() }?.let { put(ATTR_PUBLISHER, it) }
+            manifest.product?.takeIf { it.isNotBlank() }?.let { put(ATTR_PRODUCT, it) }
+            source?.let { artifact ->
+                sourceRepoFor(artifact.downloadUrl)?.let { put(ATTR_SOURCE_REPO, it) }
+                put(ATTR_CATALOG_SHA256, artifact.sha256.lowercase())
+            }
+            sha256?.takeIf { it.isNotBlank() }?.lowercase()?.let { put("sha256", it) }
+        }
+    }
 }
 
 /** How to turn a checksum sidecar file's contents into the one hex digest that matters for this download. */
@@ -137,7 +307,7 @@ object DistroCatalog {
             // 2026-09-04 (user request): UNLOCKED — see the alpine entry.
             enabled = true,
             source = DistroSource.Direct(
-                // Phase 0 hardening: the primary os.archlinuxarm.org endpoint
+                //  hardening: the primary os.archlinuxarm.org endpoint
                 // serves plain HTTP only (302 → http:// mirror, no TLS), so a
                 // ~500 MB archive downloaded through it could be tampered with
                 // in transit. The fl.us mirror is an official ALARM mirror that
@@ -152,7 +322,7 @@ object DistroCatalog {
                 // out of scope here — TLS integrity at rest+in-transit is the
                 // mitigation for now, tracked as a known gap rather than
                 // silently claiming a verification that isn't happening.
-                // Phase 06 (OPT-SEC-006): that gap is now EXPLICIT — "archlinux"
+                // that gap is now EXPLICIT — "archlinux"
                 // is the sole member of DistroCatalog.CHECKSUM_WAIVED, and
                 // checksumPolicyViolations() (pinned by test) fails any new
                 // checksumless Direct entry that isn't waived the same way.
@@ -206,7 +376,7 @@ object DistroCatalog {
     )
 
     /**
-     * Phase 06 (OPT-SEC-006): the no-checksum policy for [DistroCatalog.all].
+     * the no-checksum policy for [DistroCatalog.all].
      *
      * Every [DistroSource.Direct] entry must carry a usable SHA-256 sidecar
      * (`checksumUrl != null` **and** `checksumFormat != NONE`). Resolved
@@ -254,11 +424,47 @@ object DistroCatalog {
     val installable: List<DistroManifest> = all.filter { it.enabled }
 }
 
-/** Result of [DistroSourceResolver.resolve]: a [DistroSource.Resolved] turned into something as concrete as a [DistroSource.Direct]. */
+/**
+ * The concrete download for a source that needs no lookup. Returns null for
+ * [DistroSource.Resolved], whose URL only exists after its resolver runs.
+ *
+ * This is the single place that maps [DistroSource.LrsArtifact]'s inline
+ * SHA-256 into [ResolvedDownload]; both the install coordinator and the
+ * download service use it instead of duplicating the mapping.
+ */
+fun DistroSource.staticDownload(): ResolvedDownload? = when (this) {
+    is DistroSource.Direct -> ResolvedDownload(downloadUrl, checksumUrl, checksumFormat)
+    is DistroSource.LrsArtifact -> ResolvedDownload(
+        downloadUrl = downloadUrl,
+        checksumUrl = null,
+        checksumFormat = ChecksumFormat.NONE,
+        sha256 = sha256,
+        sizeBytes = sizeBytes
+    )
+    is DistroSource.Resolved -> null
+}
+
+/**
+ * Result of [DistroSourceResolver.resolve]: a [DistroSource.Resolved] turned
+ * into something as concrete as a [DistroSource.Direct].
+ *
+ * [sha256] is the inline expected digest when the source publishes one
+ * (currently [DistroSource.LrsArtifact]); it takes precedence over the
+ * [checksumUrl] sidecar. Both null/`NONE` still means "honestly unverified"
+ * for legacy sources, never a fabricated value.
+ *
+ * [sizeBytes] is the exact artifact size the catalog publishes. It is null for
+ * sources that publish no size, and when present the download is expected to
+ * match it exactly — a mirror serving different bytes may still pass a digest
+ * check only if it serves the *same* bytes, so size and digest are two
+ * independent statements about one file.
+ */
 data class ResolvedDownload(
     val downloadUrl: String,
     val checksumUrl: String?,
-    val checksumFormat: ChecksumFormat
+    val checksumFormat: ChecksumFormat,
+    val sha256: String? = null,
+    val sizeBytes: Long? = null
 )
 
 /**

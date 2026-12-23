@@ -1,12 +1,12 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * UI/UX Phase 8 (§1.138) — the deterministic touch → RFB pointer state machine
+ * UI/UX — the deterministic touch → RFB pointer state machine
  * for the embedded VNC client.
  *
  * ## Why this replaces `VncPointer.classify`
  *
- * The §1.125 model was a pure function of *(elapsed, travel)* returning
+ * The model was a pure function of *(elapsed, travel)* returning
  * `PENDING` / `DRAG` / `LONG_PRESS`. It produced two behaviours that make a
  * remote desktop unusable, neither of which can surface as an error:
  *
@@ -18,7 +18,7 @@ package com.fem.linexa.ui.screens.desktop
  *  * **A slow drag became a right click.** Press-and-hold-then-move *is* how a
  *    touchscreen expresses "press the button and drag", and it is also how a
  *    careful drag begins. With hold → right click, a hesitant drag popped a
- *    context menu. §1.125 raised the timeout to 600 ms to compensate, which is
+ *  context menu. raised the timeout to 600 ms to compensate, which is
  *    the fix the phase brief explicitly rejects ("do not simply increase the
  *    timeout without analyzing the gesture conflict") — and correctly, because
  *    the two gestures were the *same input*, so no threshold separates them.
@@ -33,7 +33,7 @@ package com.fem.linexa.ui.screens.desktop
  * | Two-finger tap                       | Right click where the cursor already is |
  * | Two-finger drag                      | Wheel scroll                            |
  *
- * §1.139: every result above happens at the **cursor's** position, never the
+ * every result above happens at the **cursor's** position, never the
  * finger's. Pointing is relative (touchpad-style), because RFB has no relative
  * pointer message and forwarding the touch position teleported the remote cursor
  * under the fingertip covering the target. This machine therefore emits no
@@ -108,7 +108,7 @@ internal class VncTouchGesture : VncGestureMachine {
     var state: State = State.IDLE
         private set
 
-    // Finger positions, in view pixels. §1.139: these are the machine's own
+    // Finger positions, in view pixels.: these are the machine's own
     // bookkeeping — how far the finger has travelled from contact, and whether it
     // has moved since the last message — and are never put on the wire. The
     // pointer's position is the cursor's, which the view owns.
@@ -325,7 +325,7 @@ internal class VncTouchGesture : VncGestureMachine {
      * The dedupe compares **finger** positions, which the machine tracks purely to
      * answer "has anything changed?" — one RFB message per change, since a
      * stationary stream of MOVE samples is common and would otherwise flood the
-     * socket. The message itself carries no position (§1.139): the cursor's
+     * socket. The message itself carries no position: the cursor's
      * position is the view's, because touch input is relative.
      */
     private fun send(x: Float, y: Float, mask: Int): List<VncPointerAction> {
@@ -394,10 +394,10 @@ internal sealed interface VncPointerAction {
     /**
      * Send an RFB pointer event with this button mask, at wherever the cursor
      * currently is. Movement, press and release are all this one message on the
-     * wire (RFB 3.8 §7.5.5), so they are one action here rather than three that
+     * wire (RFB 3.8), so they are one action here rather than three that
      * could disagree.
      *
-     * §1.139: deliberately carries **no coordinates**. Touch input is relative, so
+     * deliberately carries **no coordinates**. Touch input is relative, so
      * the position on the wire is the cursor's own — synthesised by the view from
      * accumulated finger deltas ([VncRelativeCursor]) — and a finger position
      * here would be a second, wrong answer to "where does this click land?" that
@@ -415,7 +415,7 @@ internal sealed interface VncPointerAction {
      * Emitted only by the direct-touch machine ([VncDirectGesture]), whose
      * answer to "where does this click mean?" is the finger's own position
      * rather than the integrated cursor's. The relative machine deliberately
-     * never emits this (§1.139 above): its cursor position is the view's, and a
+     * never emits this (above): its cursor position is the view's, and a
      * machine-supplied position there would be the teleport defect all over
      * again.
      */

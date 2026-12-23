@@ -22,7 +22,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Phase 0 — end-to-end regression tests for the process-ownership fix
+ * end-to-end regression tests for the process-ownership fix
  * (audit findings 002, 003, 004, 017).
  *
  * The REAL [PRootContainerRuntime] runs against [FakeProot], whose

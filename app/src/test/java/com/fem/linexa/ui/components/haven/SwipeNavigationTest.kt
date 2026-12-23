@@ -176,15 +176,15 @@ class SwipeNavigationTest {
     fun nestedTabGroupsUseTheSameEngine() {
         val workspace = source("ui/screens/workspace/WorkspaceScreen.kt")
         assertTrue(
-            "workspace segments swipe through the shared engine",
-            workspace.contains(".swipeNavigation(") &&
+            "workspace segments swipe through the shared reading-order engine",
+            workspace.contains(".forwardBackwardSwipe(") &&
                 workspace.contains("selectedSegment += 1") &&
                 workspace.contains("selectedSegment -= 1")
         )
         val packages = source("ui/screens/packagemanager/PackageManagerScreen.kt")
         assertTrue(
-            "package manager tabs swipe through the shared engine",
-            packages.contains(".swipeNavigation(") &&
+            "package manager tabs swipe through the shared reading-order engine",
+            packages.contains(".forwardBackwardSwipe(") &&
                 packages.contains("if (tab < 1) tab = 1") &&
                 packages.contains("if (tab > 0) tab = 0")
         )

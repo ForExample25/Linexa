@@ -9,10 +9,10 @@ import org.junit.Test
 import java.io.File
 
 /**
- * §1.146 — the scan-pass collector, driven with the entry names of the real test
+ * the scan-pass collector, driven with the entry names of the real test
  * images.
  *
- * These are the assertions the pre-§1.146 design could not make at all: the
+ * These are the assertions the pre- design could not make at all: the
  * knowledge of which paths mattered lived inside the installer's tar loop, so
  * "does an Alpine archive get detected" was only answerable by running an
  * install. The collector is a plain JVM object, so the answer is a unit test.
@@ -43,7 +43,7 @@ class ArchiveSignalCollectorTest {
     @Test
     fun aDotSlashPackedMarkerIsRecognizedJustLikeABarePackedOne() {
         // Alpine and Arch pack every entry with "./"; Debian and Ubuntu pack
-        // bare. Before §1.146 only the second group matched anything.
+        // bare. Before only the second group matched anything.
         val prefixed = collector()
         assertEquals(
             ArchiveSignalCollector.Action.CAPTURE_TEXT,

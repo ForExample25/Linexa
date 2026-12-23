@@ -4,7 +4,7 @@ import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.core.logging.Logger
 
 /**
- * §1.153 — the desktop render path's measurement, and nothing else.
+ * the desktop render path's measurement, and nothing else.
  *
  * ## Why this exists
  *
@@ -21,18 +21,18 @@ import com.fem.linexa.core.logging.Logger
  * metrics facility:
  *
  *  - **Inter-update interval** ([recordServerUpdate]) — how often the server
- *    actually delivers a FramebufferUpdate. This is what the §1.153 dispatcher
+ *  actually delivers a FramebufferUpdate. This is what the dispatcher
  *    change is predicted to improve, and it is measured on the receive loop, before
  *    the publish, so it reports the *wire* rate and not the consumer's pace.
  *  - **Uploaded area as a fraction of the framebuffer** ([recordUpload]) — whether
- *    the scoped upload (§1.147) is actually scoped in practice. The audit's
+ *  the scoped upload is actually scoped in practice. The audit's
  *    ghosting mechanism predicts this drifting towards 1.0 under load, because a
- *    dirty union that is never cleared grows to full-screen. §1.154 made the release
+ *  dirty union that is never cleared grows to full-screen. made the release
  *    subtractive, so this is now also the number that says whether that worked: if
  *    the mechanism was real, the fraction stops drifting.
- *  - **Unproductive-acknowledgement rate** ([recordAcknowledge]) — under §1.147 this
+ *  - **Unproductive-acknowledgement rate** ([recordAcknowledge]) — under this
  *    was the *cause* of that drift, because an acknowledgement that lost the race to
- *    a newer publish released nothing at all. §1.154 retires everything the
+ *  a newer publish released nothing at all. retires everything the
  *    acknowledged generation covers, so a miss here now means only "that generation
  *    was already retired", which is benign. The counter is kept precisely because it
  *    was the evidence: a rate that stays high while the uploaded fraction stays near
@@ -40,14 +40,14 @@ import com.fem.linexa.core.logging.Logger
  *
  * The last two are a pair on purpose. A high miss rate with a low uploaded
  * fraction is harmless bookkeeping noise; a high rate *with* a fraction near
- * 1.0 is the audit's §7.2 mechanism still firing after §1.154, and neither number
+ * 1.0 is the audit's mechanism still firing after, and neither number
  * alone can tell those apart.
  *
  * ## Why it is gated on [DebugCapture]
  *
- * Capture is off in a fresh process (UI/UX Phase 7's fail-closed default), so on a
+ * Capture is off in a fresh process (UI/UX 's fail-closed default), so on a
  * normal run every method here is a volatile read and a return. That is the same
- * precedent §1.99 set for the PRoot forensic dumps and Phase 7 set for
+ * precedent set for the PRoot forensic dumps and set for
  * `FileLogSink` and `RuntimeTrace`: instrumentation the user has not asked for does
  * not run. It matters more here than in either of those — this is the frame path,
  * and an ungated `Logger.d` per update would be a new instance of the very cost the
@@ -64,7 +64,7 @@ import com.fem.linexa.core.logging.Logger
  * counters accumulate and one line is emitted every [LOG_EVERY_UPDATES] updates,
  * plus one on [logSessionSummary] at disconnect so a short session still reports.
  *
- * ## §1.165 — why the counters are also readable, not only loggable
+ * ## — why the counters are also readable, not only loggable
  *
  * The device-verification pass these counters exist to serve could not run, for a
  * reason that had nothing to do with the counters being wrong: they are emitted
@@ -72,7 +72,7 @@ import com.fem.linexa.core.logging.Logger
  * restricts to the app's own UID) and `{filesDir}/logs/linexa.log` (which is
  * app-private). On an unrooted device with no adb — the configuration the app
  * actually ships into — the numbers were unobtainable. [snapshot] was already the
- * right shape for a reader; §1.165 adds the three things a *human* reader needs and
+ * right shape for a reader; adds the three things a *human* reader needs and
  * a log line did not have to carry:
  *
  *  - [resetAtNanos] and [Snapshot.elapsedMillis], so a reading states the window it
@@ -80,9 +80,9 @@ import com.fem.linexa.core.logging.Logger
  *    "cumulative counters make scenario analysis difficult" is precisely this;
  *  - [Snapshot.updatesPerSecond] and [Snapshot.fullFrameRate], derived from fields
  *    that already existed, because a rate is what the reported symptoms are about;
- *  - [Snapshot.releasedAcknowledgements], stating §1.154's semantics in the
+ *  - [Snapshot.releasedAcknowledgements], stating 's semantics in the
  *    direction they now matter, so a reader cannot accidentally interpret the
- *    stale counter under §1.147's meaning.
+ *  stale counter under 's meaning.
  *
  * None of these adds a measurement. No new counter is incremented on the frame
  * path, no field is written per update that was not written before, and the three
@@ -111,7 +111,7 @@ internal class VncRenderStats(
      *
      * The derivation is only correct while *every* recorded update also contributes a
      * timestamp, which is true today and is not a property this class can enforce.
-     * The number this divides is a mean the §16 recommendations are meant to be judged
+     * The number this divides is a mean the recommendations are meant to be judged
      * by, and a mean that silently divides by the wrong count is worse than no mean at
      * all — it would make a pessimisation look like an improvement with nothing on
      * screen to contradict it. One `Long` is a cheap way not to have that class of
@@ -145,7 +145,7 @@ internal class VncRenderStats(
     private var loggedUpdates = 0L
 
     /**
-     * §1.165 — when the counters below started accumulating.
+     * when the counters below started accumulating.
      *
      * Additive, and the reason is the device-verification pass that could not read
      * these numbers at all: every quantity here is a *total since reset*, so a
@@ -193,9 +193,9 @@ internal class VncRenderStats(
      * Records one acknowledgement and whether it actually released anything.
      *
      * @param applied false when the acknowledged generation was already retired, or
-     *   nothing was owed. Under §1.147 this was the audit's §7.2 miss — a late
+     *  nothing was owed. Under this was the audit's miss — a late
      *   acknowledgement released *nothing*, leaving the whole accumulated union in
-     *   place and turning a scoped upload into a full-framebuffer one. §1.154 made
+     *  place and turning a scoped upload into a full-framebuffer one. made
      *   the release per generation, so a late acknowledgement now retires the work it
      *   covers and this counter no longer measures that failure. It stays because it
      *   is the control: read against [recordUpload]'s fraction, a rate that did not
@@ -213,7 +213,7 @@ internal class VncRenderStats(
      *
      * Reported by [VncSurfaceView] through a callback rather than measured here,
      * because the region it copies is not the region the producer published — it is
-     * that union'd with the back buffer's outstanding debt (§1.150), and the cost
+     * that union'd with the back buffer's outstanding debt, and the cost
      * being measured is the copy that actually happened.
      */
     @Synchronized
@@ -221,7 +221,7 @@ internal class VncRenderStats(
         if (!DebugCapture.isEnabled()) return
         if (total <= 0L) return
         // Clamped: the copied region is bounded by the framebuffer in practice
-        // (§1.150 unions two rectangles that are both clipped to it), but a reported
+        // (unions two rectangles that are both clipped to it), but a reported
         // fraction above 1.0 would be nonsense to read and clamping is cheaper than
         // reasoning about whether it can happen.
         val copied = pixels.coerceIn(0L, total)
@@ -251,7 +251,7 @@ internal class VncRenderStats(
         fullFrameUploads = fullFrameUploads,
         acknowledgements = acknowledgements,
         staleAcknowledgements = staleAcknowledgements,
-        // §1.165 — deliberately *not* gated on DebugCapture, unlike every record
+        // deliberately *not* gated on DebugCapture, unlike every record
         // path. The elapsed time is a subtraction of two numbers this object already
         // holds; gating it would make the one field that says "over what window"
         // read zero in exactly the snapshot a reader is looking at.
@@ -290,7 +290,7 @@ internal class VncRenderStats(
         acknowledgements = 0L
         staleAcknowledgements = 0L
         loggedUpdates = 0L
-        // §1.165: the window starts now. Not gated on DebugCapture — a reset while
+        // the window starts now. Not gated on DebugCapture — a reset while
         // capture is off must still move the origin, or enabling capture later would
         // report a window that began before the counters did.
         resetAtNanos = nowNanos()
@@ -309,7 +309,7 @@ internal class VncRenderStats(
      * read out of `logcat` or the debug panel on a phone, and it is grepped.
      */
     private fun format(s: Snapshot): String = buildString {
-        // §1.165: the window first. Every number after it is a total over this
+        // the window first. Every number after it is a total over this
         // interval, and the previous format left a reader unable to tell a 2-second
         // sample from a 4-minute one.
         append("window=").append(oneDecimal(s.elapsedMillis / 1000.0)).append('s')
@@ -345,7 +345,7 @@ internal class VncRenderStats(
         val acknowledgements: Long,
         val staleAcknowledgements: Long,
         /**
-         * §1.165 — milliseconds since the counters were last reset.
+         * milliseconds since the counters were last reset.
          *
          * The field that makes the rest of this type a measurement rather than a
          * running total. Defaulted so the many existing call sites that construct a
@@ -353,7 +353,7 @@ internal class VncRenderStats(
          */
         val elapsedMillis: Double = 0.0,
         /**
-         * §1.165 — intervals actually measured, which is `max(0, updates - 1)`.
+         * intervals actually measured, which is `max(0, updates - 1)`.
          *
          * Surfaced because the panel shows a mean and a max, and a reader needs to
          * know how many samples they average — `updates=1` reports
@@ -366,7 +366,7 @@ internal class VncRenderStats(
             get() = if (updates > 0L) rectangles.toDouble() / updates.toDouble() else 0.0
 
         /**
-         * §1.165 — server updates per second over the window, or 0 without one.
+         * server updates per second over the window, or 0 without one.
          *
          * Derived here rather than counted: it is the reciprocal of the mean interval
          * expressed the way a reader thinks about frame rate, and deriving it keeps
@@ -379,10 +379,10 @@ internal class VncRenderStats(
             get() = if (elapsedMillis > 0.0) updates.toDouble() * 1000.0 / elapsedMillis else 0.0
 
         /**
-         * §1.165 — the share of uploads that copied the whole framebuffer.
+         * the share of uploads that copied the whole framebuffer.
          *
          * The companion to [meanUploadedFraction], and the sharper of the two for
-         * §16.2: a mean of 0.4 is consistent both with every upload copying 40% and
+         * a mean of 0.4 is consistent both with every upload copying 40% and
          * with two in five copying everything, and only the second is the ratchet the
          * audit predicted. [fullFrameUploads] alone could not say that, because it is
          * a count and the number of uploads varies with the scenario's length.
@@ -393,9 +393,9 @@ internal class VncRenderStats(
         /**
          * The fraction of acknowledgements that released nothing.
          *
-         * The audit's §7.2 mechanism predicted this being persistently non-zero under
+         * The audit's mechanism predicted this being persistently non-zero under
          * a sustained update stream, with [meanUploadedFraction] approaching 1.0 as a
-         * consequence. §1.154 broke that link — a late acknowledgement now retires its
+         * consequence. broke that link — a late acknowledgement now retires its
          * own generation — so the pair is read as a test of the fix rather than as the
          * fault itself. See the class kdoc.
          */
@@ -407,11 +407,11 @@ internal class VncRenderStats(
             }
 
         /**
-         * §1.165 — acknowledgements that actually released a dirty entry.
+         * acknowledgements that actually released a dirty entry.
          *
          * Stated as its own field because [staleAcknowledgements] counts the
-         * *complement*, and §1.154 inverted which of the two is the interesting one:
-         * under §1.147 the question was "how many releases were lost", now it is "are
+         * *complement*, and inverted which of the two is the interesting one:
+         * under the question was "how many releases were lost", now it is "are
          * releases happening at all". Reading that off a subtraction in a UI would
          * invite getting the direction wrong, which is the specific error the previous
          * verification report was warned against making.

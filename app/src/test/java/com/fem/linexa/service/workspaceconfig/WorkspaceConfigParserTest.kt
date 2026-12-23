@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.73 — Roadmap Item 7: schema tests for the `linexa.launch` block
+ * Roadmap Item 7: schema tests for the `linexa.launch` block
  * (shell/args/bindMounts) added to [WorkspaceConfigParser].
  *
  * Every test here encodes the structured-typed-argv discipline: malformed

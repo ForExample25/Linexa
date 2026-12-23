@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.111: [WorkspaceNotificationSupervisor] — the host half of the Notifications
+ * [WorkspaceNotificationSupervisor] — the host half of the Notifications
  * feature, driven against a real temp-folder spool and the fake guest/bridge
  * seams.
  *
@@ -78,7 +78,7 @@ class WorkspaceNotificationSupervisorTest {
 
     @Test
     fun enablingWithoutALiveSessionIsUnavailableNotAFailure() = runBlocking {
-        // The toggle stays on; §1.110's launch reconcile installs the shim once
+        // The toggle stays on; 's launch reconcile installs the shim once
         // a guest exists. Reporting Failed here would look broken.
         val guest = RecordingGuestFeatureHost(sessionAlive = false)
         val state = supervisor(guest).reconcileNotifications(ws, enabled = true)
@@ -196,6 +196,20 @@ class WorkspaceNotificationSupervisorTest {
     }
 
     @Test
+    fun aNonceBearingRecordNameIsPostedLikeAnyOther() {
+        val bridge = RecordingNotificationBridge()
+        val supervisor = supervisor(bridge = bridge)
+        // The shim names records "<counter>.<timestamp>.<nonce>.notify"; dots in
+        // the stem must not hide the record from the drain filter.
+        writeRecord("3.1699999999.abc123", "Ping")
+
+        supervisor.drainOnce(ws)
+
+        assertEquals(listOf("Ping"), bridge.summariesFor(ws))
+        assertTrue(records().isEmpty())
+    }
+
+    @Test
     fun anInFlightTempRecordIsNeverRead() {
         val bridge = RecordingNotificationBridge()
         val supervisor = supervisor(bridge = bridge)
@@ -285,7 +299,7 @@ class WorkspaceNotificationSupervisorTest {
         assertFalse("the remainder stays for the next tick", records().isEmpty())
     }
 
-    // ── host-state release (the §1.110 teardown path) ──
+    // ── host-state release (the teardown path) ──
 
     @Test
     fun releasingHostStateWithdrawsNotificationsWithoutTouchingTheGuest() {

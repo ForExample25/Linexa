@@ -1,20 +1,15 @@
 # Add project specific ProGuard rules here.
 #
-# §1.23: the previous contents of this file claimed "This is a UI-only demo app
-# with no reflection-heavy libraries, so no custom rules are required yet."
-# That is no longer true — the app now depends on JNI, annotation-processor
-# codegen, and name-based reflection in several places.
-#
-# These rules are currently LATENT: both build types set
-# isMinifyEnabled = false, so R8 does not shrink or obfuscate today. They are
-# added now because enabling minification without them would silently
-# reintroduce exactly the failure class that already shipped once — a
-# java.lang.UnsatisfiedLinkError from zstd-jni on the first .tar.zst import.
-# R8 does not touch .so files, but it does rename and strip the *Java* classes
-# that JNI binds to by exact name, which breaks the binding just as hard.
+# The release build enables R8 minification and resource shrinking. The app
+# depends on JNI, annotation-processor codegen and name-based reflection in
+# several places, so these keep rules are required: enabling minification
+# without them can reintroduce a java.lang.UnsatisfiedLinkError from zstd-jni
+# on the first .tar.zst import. R8 does not touch .so files, but it does
+# rename and strip the *Java* classes that JNI binds to by exact name, which
+# breaks the binding just as hard.
 
 # ---------------------------------------------------------------------------
-# zstd-jni (.tar.zst rootfs import — §1.20/§3.4)
+# zstd-jni (.tar.zst rootfs import)
 # ---------------------------------------------------------------------------
 # Native methods bind by fully-qualified class name + method name at runtime
 # (Java_com_github_luben_zstd_ZstdInputStreamNoFinalizer_decompressStream and
@@ -51,7 +46,7 @@
 # ---------------------------------------------------------------------------
 # snakeyaml (rootfs config.yaml / metadata parsing)
 # ---------------------------------------------------------------------------
-# LINEXA-PERF-012: R8's release pass reports missing `java.beans.*` classes
+# R8's release pass reports missing `java.beans.*` classes
 # referenced from snakeyaml's JavaBeans introspector path. android.jar has no
 # java.beans package, and Linexa uses snakeyaml's explicit node API (not POJO
 # bean mapping), so that path is unreachable. Silence the missing-class check
@@ -59,7 +54,7 @@
 -dontwarn java.beans.**
 
 # ---------------------------------------------------------------------------
-# terminal-lib / nhterm (real-PTY backend, libneoterm.so — §1.20)
+# terminal-lib / nhterm (real-PTY backend, libneoterm.so)
 # ---------------------------------------------------------------------------
 # Same JNI name-binding argument as zstd-jni. ExtraKeysView is additionally
 # inflated from res/layout/extra_keys_view.xml by fully-qualified name, so it

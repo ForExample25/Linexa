@@ -175,7 +175,7 @@ class GuestRootfsInitializerGuestGroupsTest {
     fun `membership falls back to numeric uid when the name is unusable`() {
         val group = plantGroupFile("root:x:0:")
         setLiveGroups("1077")
-        // §1.65: SELinux context text is not an account name — the fixup's
+        // SELinux context text is not an account name — the fixup's
         // fallback (numeric uid) must be replicated, not the raw token.
         setLiveUser("u:r:untrusted_app:s0:c512,c768,c1024,c2048")
         setLiveUid("10511")
@@ -274,7 +274,7 @@ class GuestRootfsInitializerGuestGroupsTest {
     fun `non-whitelisted tokens in id output never reach the file`() {
         val group = plantGroupFile("root:x:0:")
         // A diagnostic fragment in the -G output must be rejected by the
-        // §1.65 whitelist, not written into /etc/group.
+        //  whitelist, not written into /etc/group.
         setLiveGroups("1077 id: unknown user")
         setLiveUser("u0_a511")
         setLiveUid("10511")

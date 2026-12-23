@@ -42,7 +42,7 @@ package com.fem.linexa.domain.hostinfo
  * @property swap see [HostSwapInfo].
  * @property zram present/disksize where sysfs exposes it.
  * @property memoryClassMb this app's standard heap budget (`memoryClass`),
- *   included because §"memory class" asks for it; it describes the APP heap,
+ *  included because asks for it; it describes the APP heap,
  *   not device RAM, and must not be rendered beside totalMem without context.
  * @property largeMemoryClassMb heap budget under largeHeap manifests.
  */

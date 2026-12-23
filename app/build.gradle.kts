@@ -10,14 +10,14 @@ plugins {
 }
 
 /**
- * F-044 / R-04: a monotonic, reproducible `versionCode`.
+ * A monotonic, reproducible `versionCode`.
  *
- * The published 0.1.0-beta artifact used the literal `1`. 0.2.0 therefore
- * starts at 1002: strictly greater than every published build, and clear of
- * the historical low numbers. The value is pinned here (and can be overridden
- * for a CI hotfix with `LINEXA_VERSION_CODE` or `-Plinexa.versionCode=…`) so a
- * release artifact and the `ReleaseNotesCatalog` entry it ships with always
- * agree, regardless of how many commits the checkout contains.
+ * The published 0.1.0-beta artifact used the literal `1`. 0.2.0 used 1002 and
+ * 0.3.0 uses 1003: strictly greater than every published build. The value is
+ * pinned here (and can be overridden for a CI hotfix with
+ * `LINEXA_VERSION_CODE` or `-Plinexa.versionCode=…`) so a release artifact and
+ * the `ReleaseNotesCatalog` entry it ships with always agree, regardless of how
+ * many commits the checkout contains.
  *
  * Bump this once per release, together with `versionName` and the catalog.
  */
@@ -25,18 +25,18 @@ val linexaVersionCode: Int = providers.environmentVariable("LINEXA_VERSION_CODE"
     .orNull
     ?.toIntOrNull()
     ?: providers.gradleProperty("linexa.versionCode").orNull?.toIntOrNull()
-    ?: 1002
+    ?: 1003
 
 /**
- * Whether this artifact is a beta. 0.2.0's version name is exactly `0.2.0`, so the
- * update channel cannot infer beta-ness from a `-beta` suffix. This flag drives the
- * default pre-release channel and the in-app badge; flip it to `false` for a stable
- * release (`-Plinexa.isBeta=false`).
+ * Whether this artifact is a beta. Version names do not always carry a `-beta`
+ * suffix, so the update channel cannot infer beta-ness from the name alone. This
+ * flag drives the default pre-release channel and the in-app badge. 0.3.0 is the
+ * first stable release, so the default is `false`.
  */
 val linexaIsBeta: Boolean = providers.gradleProperty("linexa.isBeta")
     .orNull
     ?.toBoolean()
-    ?: true
+    ?: false
 
 android {
     namespace = "com.fem.linexa"
@@ -88,11 +88,11 @@ android {
         minSdk = 28
         targetSdk = 34
         versionCode = linexaVersionCode
-        versionName = "0.2.0"
+        versionName = "0.3.0"
         buildConfigField("boolean", "IS_BETA", linexaIsBeta.toString())
         vectorDrawables.useSupportLibrary = true
 
-        // 10B (OPT-TEST-002): instrumentation smoke suite runner.
+        // Instrumentation smoke suite runner.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
@@ -104,29 +104,35 @@ android {
         }
     }
 
-    // Post-remediation recovery acceptance (2026-11-26): a *test-only* release
-    // artifact with an isolated applicationId, so the verified workspace backup
-    // can be restored into its own data directory with `adb shell run-as` and
-    // exercised on hardware WITHOUT touching the production package
-    // `com.fem.linexa` or its data. Off by default: without
+    // Opt-in test-only release artifact with an isolated applicationId, so a
+    // workspace backup can be restored into its own data directory with
+    // `adb shell run-as` and exercised on hardware without touching the
+    // production package `com.fem.linexa` or its data. Off by default: without
     // `-Plinexa.recoveryTest=true` the release artifact is exactly the
     // production configuration (no suffix, not debuggable).
     //
     // `isDebuggable` stays false deliberately. AGP tells R8 not to obfuscate or
     // optimize a debuggable variant, which would make the artifact stop
-    // representing the production shrinker output (measured: 21.5 MB vs 13.5 MB,
-    // 324k vs 6.9k mapped classes). Instead the `src/recoveryTest` manifest
-    // overlay sets `android:debuggable="true"` in the merged manifest only, so
-    // `run-as` works while R8 still obfuscates and optimizes exactly as it does
-    // for production.
+    // representing the production shrinker output. Instead the `src/recoveryTest`
+    // manifest overlay sets `android:debuggable="true"` in the merged manifest
+    // only, so `run-as` works while R8 still obfuscates and optimizes exactly as
+    // it does for production.
     val recoveryTestArtifact =
         providers.gradleProperty("linexa.recoveryTest").orNull?.toBoolean() == true
 
+    // Opt-in side-by-side "Lab" identity for real runtime testing. Off by
+    // default, so a plain `assembleDebug` keeps the normal configuration. When
+    // enabled, the debug variant gets its own applicationId — and therefore its
+    // own Linux uid, private data dir, `files/workspaces/` tree, database,
+    // journal/lock namespace and `${applicationId}.docs` provider authority — so
+    // it can be installed alongside the Release app without addressing it. Debug
+    // signing cannot update the Release package.
+    val labArtifact =
+        providers.gradleProperty("linexa.lab").orNull?.toBoolean() == true
+
     buildTypes {
         release {
-            // LINEXA-PERF-012: the audited release variant shipped unshrunk and
-            // unoptimized (73 MB code / ~67 MB APK mmap in a debuggable
-            // artifact). R8 shrinking + resource shrinking is the production
+            // R8 shrinking + resource shrinking is the production
             // configuration; every JNI/reflection/serialization surface this
             // app actually uses is pinned in proguard-rules.pro, and the
             // shrinker's own consumer rules cover Hilt, Compose, Room and
@@ -149,6 +155,21 @@ android {
                 isDebuggable = false
             }
         }
+
+        // Lab artifact. Inert unless `-Plinexa.lab=true`; the normal
+        // debug build keeps `com.fem.linexa` and every existing workflow is
+        // unchanged. `namespace` stays `com.fem.linexa`, so R/BuildConfig and
+        // every `android:name` class reference are unaffected — only the
+        // installed package id and the derived authority move.
+        debug {
+            if (labArtifact) {
+                applicationIdSuffix = ".lab"
+                versionNameSuffix = "-lab"
+                // Unmistakable launcher label; build-type resources override
+                // the `main` source set for this variant only.
+                resValue("string", "app_name", "Linexa Lab")
+            }
+        }
     }
 
     if (recoveryTestArtifact) {
@@ -157,11 +178,10 @@ android {
         sourceSets.getByName("release").manifest.srcFile("src/recoveryTest/AndroidManifest.xml")
     }
 
-    // F-022: the default artifact stays the universal APK that every existing
-    // doc and release step names (`app-release.apk`), and the AAB already gives
-    // Play per-ABI delivery. For GitHub distribution a maintainer can opt into
-    // per-ABI APKs with `-Plinexa.abiSplits=true`; the universal fallback is
-    // still produced alongside them.
+    // The default artifact stays the universal APK (`app-release.apk`), and
+    // the AAB already gives Play per-ABI delivery. For GitHub distribution a
+    // maintainer can opt into per-ABI APKs with `-Plinexa.abiSplits=true`; the
+    // universal fallback is still produced alongside them.
     splits {
         abi {
             isEnable = providers.gradleProperty("linexa.abiSplits")
@@ -173,7 +193,7 @@ android {
         }
     }
 
-    // F-013: `lintDebug` is a CI gate and `lintRelease` runs before signing.
+    // `lintDebug` is a CI gate and `lintRelease` runs before signing.
     lint {
         // AGP 8.5's lint bundles a kotlinx-metadata reader that stops at Kotlin
         // metadata 2.0.0, while the project compiles with Kotlin 2.1.20. The
@@ -181,7 +201,7 @@ android {
         // every file that touches a StateFlow, a coroutine or a flow operator
         // (`[LintError]`), which would fail the gate for a tooling mismatch
         // rather than a defect. Disable those detectors until the AGP/Kotlin
-        // upgrade (F-032/R-09) brings a matching lint.
+        // upgrade of AGP/Kotlin brings a matching lint.
         disable += setOf(
             "StateFlowValueCalledInComposition",
             "CoroutineCreationDuringComposition",
@@ -193,10 +213,10 @@ android {
         unitTests {
             isIncludeAndroidResources = true
         }
-        // §1.147 audit hook: RealArchiveAnalysisTest is opt-in because it
-        // scans the device's multi-gigabyte archive folder. Forward the three
-        // switches to the test worker so `-Dlinexa.realArchives=true` on the
-        // Gradle command line actually reaches the test.
+        // RealArchiveAnalysisTest is opt-in because it scans the device's
+        // multi-gigabyte archive folder. Forward the three switches to the
+        // test worker so `-Dlinexa.realArchives=true` on the Gradle command
+        // line actually reaches the test.
         unitTests.all { test ->
             listOf(
                 "linexa.realArchives",
@@ -244,10 +264,9 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.animation:animation")
     implementation("androidx.compose.material3:material3")
-    // F-005 / R-02: only `Close` and `Share` come from the generated icon set;
-    // the five others Linexa renders are local vectors (ui/icons/LinexaIcons).
-    // The `-extended` artifact (≈11,400 generated classes for seven icons) is
-    // no longer a dependency.
+    // Only `Close` and `Share` come from the generated icon set; the other
+    // Linexa icons are local vectors (ui/icons/LinexaIcons). The `-extended`
+    // artifact is not a dependency.
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.navigation:navigation-compose:2.7.7")
 
@@ -270,6 +289,13 @@ dependencies {
     testImplementation("com.github.luben:zstd-jni:1.5.6-5")
 
     implementation("org.apache.commons:commons-compress:1.26.1")
+    // Security override: commons-compress 1.26.1 pulls commons-lang3 3.14.0,
+    // affected by GHSA-j288-q9x7-2f5v / CVE-2025-48924 (fixed in 3.18.0).
+    constraints {
+        implementation("org.apache.commons:commons-lang3:3.18.0") {
+            because("GHSA-j288-q9x7-2f5v / CVE-2025-48924 is fixed in 3.18.0")
+        }
+    }
     implementation("org.tukaani:xz:1.9")
 
     implementation(project(":terminal-emulator"))
@@ -292,10 +318,10 @@ dependencies {
 
     testImplementation("com.tngtech.archunit:archunit-junit4:1.3.0")
 
-    // 10B (OPT-TEST-002): instrumentation smoke suite — mirrors the existing
-    // testImplementation versions exactly (ext:junit 1.2.1, espresso 3.6.1,
-    // the 2024.06.00 BOM); androidx.test:runner arrives transitively via
-    // espresso-core. Nothing bumped, nothing production.
+    // Instrumentation smoke suite — mirrors the existing testImplementation
+    // versions exactly (ext:junit 1.2.1, espresso 3.6.1, the 2024.06.00 BOM);
+    // androidx.test:runner arrives transitively via espresso-core. Nothing
+    // bumped, nothing production.
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.06.00"))
@@ -304,16 +330,25 @@ dependencies {
 
 // ── Environment-only test exclusions ────────────────────────────────────────
 //
-// Four Robolectric classes cannot run on an aarch64 Linux host: the pinned
+// Seven Robolectric classes cannot run on an aarch64 Linux host: the pinned
 // Robolectric/Conscrypt stack has no `conscrypt_openjdk_jni-linux-aarch_64`
 // native, and every one of their failures is an UnsatisfiedLinkError at
 // class-load. They run on x86_64. The default task therefore excludes them
 // ONLY when `os.arch` is aarch64; a dedicated task can still run them by name.
+//
+// AppInstallSheetComposeTest, InstallWizardComposeTest and
+// DistroCatalogPaneComposeTest are the other three. They are ordinary
+// Robolectric Compose tests on x86_64; on this aarch64 host they are expected
+// red with the same UnsatisfiedLinkError and are documented as unexecuted here,
+// not as passing.
 val environmentOnlyClasses = listOf(
     "com.fem.linexa.data.room.RoomSchemaRuntimeHashTest",
     "com.fem.linexa.ui.screens.device.HostInfoScreensCrashReproTest",
     "com.fem.linexa.ui.screens.workspace.FeaturesTabCrashReproTest",
-    "com.fem.linexa.ui.screens.workspace.WorkspaceSegmentsCrashReproTest"
+    "com.fem.linexa.ui.screens.workspace.WorkspaceSegmentsCrashReproTest",
+    "com.fem.linexa.ui.screens.workspace.AppInstallSheetComposeTest",
+    "com.fem.linexa.ui.screens.install.InstallWizardComposeTest",
+    "com.fem.linexa.ui.screens.home.DistroCatalogPaneComposeTest"
 )
 
 afterEvaluate {
@@ -330,7 +365,7 @@ afterEvaluate {
     tasks.register<org.gradle.api.tasks.testing.Test>("testDebugUnitTestEnvironmentOnly") {
         group = "verification"
         description =
-            "Runs the four Conscrypt-native tests that the default task excludes on aarch64 " +
+            "Runs the environment-only tests that the default task excludes on aarch64 " +
             "Linux hosts. On x86_64 CI these are ordinary default-task tests; on this host " +
             "they are expected red here and documented as environment-only."
         val standardTask = tasks.named<org.gradle.api.tasks.testing.Test>("testDebugUnitTest").get()

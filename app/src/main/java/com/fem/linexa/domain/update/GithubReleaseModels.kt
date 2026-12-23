@@ -43,13 +43,14 @@ data class GithubReleaseAsset(
     val name: String,
     /** GitHub's own download URL (`browser_download_url`); always https. */
     val downloadUrl: String,
-    /** Declared size in bytes; null when GitHub omitted it. */
+    /** Declared size in bytes; null when GitHub omitted it. The updater rejects an asset without a positive declared size. */
     val sizeBytes: Long? = null,
     val contentType: String? = null,
     /**
      * The GitHub-provided SHA-256 of the asset content, lowercase hex with no
      * `sha256:` prefix; null when GitHub did not publish one (the digest field
-     * is newer than some historic assets).
+     * is newer than some historic assets). The updater fails closed and rejects
+     * an asset without a well-formed 64-hex digest.
      */
     val sha256Hex: String? = null
 )

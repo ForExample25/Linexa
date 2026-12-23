@@ -13,7 +13,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.146 — extracts the single rootfs layer blob out of an OCI image layout so
+ * extracts the single rootfs layer blob out of an OCI image layout so
  * the native tar pass has an ordinary rootfs archive to work with.
  *
  * ## Why a separate pass instead of extracting the layer during the scan
@@ -84,7 +84,7 @@ import javax.inject.Singleton
 @Singleton
 class OciLayerUnwrapper @Inject constructor(
     /**
-     * §1.148: the same validator [StagedRootFsInstaller] uses for the outer
+     * the same validator [StagedRootFsInstaller] uses for the outer
      * archive's entries, applied here to the layer's *internal* entries. Hilt
      * binds [com.fem.linexa.core.security.RealArchiveValidator] for this
      * interface, exactly as it does for [StagedRootFsInstaller].
@@ -112,7 +112,7 @@ class OciLayerUnwrapper @Inject constructor(
         workDir: File,
         layerPath: String,
         /**
-         * §1.147: leading components the outer archive wraps the whole image
+         * leading components the outer archive wraps the whole image
          * layout in (`image/oci-layout`, `image/blobs/...`). Matched after
          * normalization so the resolved layer path — which is always relative
          * to the layout root — still names the same member.
@@ -145,7 +145,7 @@ class OciLayerUnwrapper @Inject constructor(
                                     "§1.146 unwrapped OCI layer '$layerPath' -> " +
                                         "${target.absolutePath} (${target.length()} bytes)"
                                 )
-                                // §1.148: the copy pass is done; the layer is only
+                                // the copy pass is done; the layer is only
                                 // accepted once its own entries pass the validator.
                                 // A read error inside the validate pass is caught
                                 // by this function's own catch, which deletes the
@@ -179,7 +179,7 @@ class OciLayerUnwrapper @Inject constructor(
      * instead of at the malformed image.
      */
     /**
-     * §1.147: drops exactly [components] leading path segments, or returns
+     * drops exactly [components] leading path segments, or returns
      * [path] unchanged when it is shorter than that. The layout root is known
      * to be a single wrapper directory when the caller passes 1, so a member
      * outside it simply never matches — no heuristics here.
@@ -203,7 +203,7 @@ class OciLayerUnwrapper @Inject constructor(
     }
 
     /**
-     * §1.148 validate pass — walks the copied layer as its own tar stream and
+     *  validate pass — walks the copied layer as its own tar stream and
      * runs every entry through [ArchiveValidator.checkEntry], the same call
      * [StagedRootFsInstaller.scanEntries] makes for a plain rootfs tarball.
      * Returns null when every entry is safe, or the [Result.Failure] to return

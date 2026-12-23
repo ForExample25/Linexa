@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.screens.settings
 
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,7 +35,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import com.fem.linexa.R
 import com.fem.linexa.domain.settings.TerminalShortcut
 import com.fem.linexa.domain.settings.TerminalToolbarConfig
@@ -51,6 +51,8 @@ import com.fem.linexa.ui.components.haven.HSegmented
 import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import com.fem.linexa.ui.components.haven.HavenExtraKeys
 import com.fem.linexa.ui.components.haven.HavenTerminalModifiers
+import com.fem.linexa.ui.settings.AppSettingsState
+import com.fem.linexa.ui.settings.rememberAppSettingsState
 import com.fem.linexa.ui.theme.haven.HavenDim
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
@@ -72,10 +74,10 @@ import com.fem.linexa.ui.theme.haven.HavenType
 @Composable
 fun TerminalToolbarSettingsScreen(
     onBack: () -> Unit,
-    viewModel: GlobalSettingsViewModel = hiltViewModel()
+    appSettings: AppSettingsState = rememberAppSettingsState()
 ) {
     val h = HavenTheme.colors
-    val settings by viewModel.terminalToolbar.collectAsState()
+    val settings by appSettings.terminalToolbar.collectAsState()
     val config = settings.config
     val previewModifiers = remember { HavenTerminalModifiers() }
     var addTargetRow by rememberSaveable { mutableIntStateOf(0) }
@@ -96,11 +98,11 @@ fun TerminalToolbarSettingsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp)))
                         .border(
                             width = 1.dp,
                             color = h.border,
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp))
                         )
                 ) {
                     HavenExtraKeys(
@@ -127,7 +129,7 @@ fun TerminalToolbarSettingsScreen(
                         rowMode = TerminalToolbarRowMode.SINGLE,
                         row2 = emptyList()
                     ),
-                    onSelect = { viewModel.selectToolbarPreset(preset) }
+                    onSelect = { appSettings.selectToolbarPreset(preset) }
                 )
                 if (index != presets.lastIndex) {
                     HHairline(modifier = Modifier.padding(horizontal = 20.dp))
@@ -148,7 +150,7 @@ fun TerminalToolbarSettingsScreen(
                 options = TerminalToolbarRowMode.entries.map { toolbarRowModeLabel(it) },
                 selected = TerminalToolbarRowMode.entries.indexOf(settings.rowMode),
                 onSelect = { index ->
-                    viewModel.setToolbarRowMode(TerminalToolbarRowMode.entries[index])
+                    appSettings.setToolbarRowMode(TerminalToolbarRowMode.entries[index])
                 }
             )
             if (settings.rowMode == TerminalToolbarRowMode.SINGLE) {
@@ -167,22 +169,22 @@ fun TerminalToolbarSettingsScreen(
             rowIndex = 0,
             row = config.row1,
             otherRowSize = config.row2.size,
-            onMove = { index, delta -> viewModel.moveToolbarShortcut(0, index, delta) },
+            onMove = { index, delta -> appSettings.moveToolbarShortcut(0, index, delta) },
             onMoveToOtherRow = { shortcut ->
-                viewModel.moveToolbarShortcutToOtherRow(0, shortcut)
+                appSettings.moveToolbarShortcutToOtherRow(0, shortcut)
             },
-            onRemove = { shortcut -> viewModel.removeToolbarShortcut(0, shortcut) }
+            onRemove = { shortcut -> appSettings.removeToolbarShortcut(0, shortcut) }
         )
         Spacer(modifier = Modifier.height(HavenDim.cardGap))
         ShortcutRowEditor(
             rowIndex = 1,
             row = config.row2,
             otherRowSize = config.row1.size,
-            onMove = { index, delta -> viewModel.moveToolbarShortcut(1, index, delta) },
+            onMove = { index, delta -> appSettings.moveToolbarShortcut(1, index, delta) },
             onMoveToOtherRow = { shortcut ->
-                viewModel.moveToolbarShortcutToOtherRow(1, shortcut)
+                appSettings.moveToolbarShortcutToOtherRow(1, shortcut)
             },
-            onRemove = { shortcut -> viewModel.removeToolbarShortcut(1, shortcut) }
+            onRemove = { shortcut -> appSettings.removeToolbarShortcut(1, shortcut) }
         )
         Text(
             text = stringResource(R.string.terminal_toolbar_custom_hint),
@@ -228,7 +230,7 @@ fun TerminalToolbarSettingsScreen(
                                 selected = false,
                                 enabled = !targetFull,
                                 onClick = {
-                                    viewModel.addToolbarShortcut(addTargetRow, shortcut)
+                                    appSettings.addToolbarShortcut(addTargetRow, shortcut)
                                 }
                             )
                         }
@@ -248,7 +250,7 @@ fun TerminalToolbarSettingsScreen(
         // ── Restore ─────────────────────────────────────────────────────
         HButton(
             label = stringResource(R.string.terminal_toolbar_restore),
-            onClick = viewModel::restoreToolbarDefaults,
+            onClick = appSettings::restoreToolbarDefaults,
             variant = HavenButtonVariant.SECONDARY,
             block = true,
             modifier = Modifier.padding(top = 22.dp),
@@ -307,11 +309,11 @@ private fun PresetRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 8.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 10.dp)))
                 .border(
                     width = 1.dp,
                     color = if (selected) h.primary.copy(alpha = 0.45f) else h.border,
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 10.dp))
                 )
         ) {
             HavenExtraKeys(

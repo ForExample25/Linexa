@@ -7,12 +7,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 8 (§1.138) — JVM tests for [VncTouchGesture] and the masks in
+ * UI/UX — JVM tests for [VncTouchGesture] and the masks in
  * [VncPointer].
  *
  * This is the whole reason the state machine is a stateful-but-Android-free class
  * rather than six fields inside `VncSurfaceView`: touch behaviour is otherwise
- * checkable only by hand, one device at a time, and the two defects Phase 8 fixes
+ * checkable only by hand, one device at a time, and the two defects fixes
  * (movement pressing the left button; a hold becoming a right click) were both
  * *implemented as intended* — they were design errors that compiled, ran, and
  * quietly made the desktop unusable.
@@ -31,7 +31,7 @@ class VncTouchGestureTest {
 
     private fun List<VncPointerAction>.masks(): List<Int> = pointers().map { it.buttonMask }
 
-    // ── button masks (unchanged from §1.125, still asserted) ─────────────
+    // ── button masks (unchanged from, still asserted) ─────────────
 
     @Test
     fun `the three primary buttons are distinct single bits`() {
@@ -46,7 +46,7 @@ class VncTouchGestureTest {
 
     @Test
     fun `button masks match the RFB spec`() {
-        // RFB 3.8 §7.5.5: bit 0 = left, bit 1 = middle, bit 2 = right.
+        // RFB 3.8: bit 0 = left, bit 1 = middle, bit 2 = right.
         assertEquals(0x00, VncPointer.BUTTON_MASK_NONE)
         assertEquals(0x01, VncPointer.BUTTON_MASK_LEFT)
         assertEquals(0x02, VncPointer.BUTTON_MASK_MIDDLE)
@@ -55,7 +55,7 @@ class VncTouchGestureTest {
 
     @Test
     fun `no primary button collides with the wheel bits`() {
-        // §1.114's bug was button *numbers* 4/5 written into a *mask*. The wheel
+        // 's bug was button *numbers* 4/5 written into a *mask*. The wheel
         // occupies bits 3 and 4, so a primary button must never set those.
         val wheelBits = 0x08 or 0x10
         listOf(
@@ -90,7 +90,7 @@ class VncTouchGestureTest {
 
     @Test
     fun `moving a finger moves the pointer with no button held`() {
-        // The headline Phase 8 fix. Pre-§1.138 this pressed the left button at the
+        // The headline fix. Pre- this pressed the left button at the
         // origin and dragged all the way, so simply moving the pointer selected
         // text and moved windows.
         val g = gesture()
@@ -166,10 +166,10 @@ class VncTouchGestureTest {
 
     @Test
     fun `a pointer action carries no coordinates`() {
-        // §1.139: pointing is relative, so the position on the wire is the
+        // pointing is relative, so the position on the wire is the
         // cursor's — synthesised by the view from finger deltas. A coordinate here
         // would be a second, wrong answer to "where does this click land?", which
-        // is exactly the teleport §1.139 removes.
+        // is exactly the teleport removes.
         val g = gesture()
         g.onTouch(VncTouch.Down(100f, 100f, 0L))
         val press = g.onTouch(VncTouch.Up(101f, 100f, 60L)).pointers().first()
@@ -203,7 +203,7 @@ class VncTouchGestureTest {
         val actions = g.onTouch(VncTouch.HoldElapsed(VncPointer.LONG_PRESS_MS))
         assertEquals(VncTouchGesture.State.DRAGGING, g.state)
         assertEquals(listOf(VncPointer.BUTTON_MASK_LEFT), actions.masks())
-        // §1.139: the grab happens wherever the *cursor* is, which is where the user
+        // the grab happens wherever the *cursor* is, which is where the user
         // aimed it — not under the finger, which is covering that spot.
         assertEquals(
             VncPointerAction.Pointer(VncPointer.BUTTON_MASK_LEFT),
@@ -281,7 +281,7 @@ class VncTouchGestureTest {
 
     @Test
     fun `a two-finger tap is a right click`() {
-        // Phase 8's gesture-model change: long press is the same input as the start
+        // 's gesture-model change: long press is the same input as the start
         // of a drag, so the finger *count* discriminates instead of a duration.
         val g = gesture()
         g.onTouch(VncTouch.Down(80f, 90f, 0L))
@@ -296,7 +296,7 @@ class VncTouchGestureTest {
 
     @Test
     fun `a right click does not move the cursor first`() {
-        // §1.139: the two fingers land wherever they land; the click must happen at
+        // the two fingers land wherever they land; the click must happen at
         // the cursor, so the machine emits no position and the view sends the
         // cursor's. The wobble between the two fingers' samples must not leak out as
         // movement either.
@@ -324,7 +324,7 @@ class VncTouchGestureTest {
 
     @Test
     fun `a long press is NOT a right click`() {
-        // The gesture conflict Phase 8 resolves. Holding must produce a left-button
+        // The gesture conflict resolves. Holding must produce a left-button
         // drag; a right click must be unreachable from one finger.
         val g = gesture()
         g.onTouch(VncTouch.Down(80f, 90f, 0L))
@@ -568,7 +568,7 @@ class VncTouchGestureTest {
     @Test
     fun `the hold delay is the platform long-press interval`() {
         // Free to be short now that it is the *drag* delay rather than the
-        // right-click delay: §1.125 had to inflate it to 600 ms precisely because
+        // right-click delay: had to inflate it to 600 ms precisely because
         // the two gestures were competing.
         assertEquals(500L, VncPointer.LONG_PRESS_MS)
     }

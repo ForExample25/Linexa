@@ -1,6 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 import com.fem.linexa.domain.runtime.CommandExecutor
+import com.fem.linexa.domain.runtime.CommandOutcome
 import com.fem.linexa.domain.runtime.CommandResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -11,9 +12,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.92 — Fedora/RHEL/CentOS family provider, backed by dnf.
+ * Fedora/RHEL/CentOS family provider, backed by dnf.
  *
- * §1.146 — rebuilt against real dnf5 (Fedora 44, dnf5 5.4.2.1) after the
+ * rebuilt against real dnf5 (Fedora 44, dnf5 5.4.2.1) after the
  * dnf4-era commands were verified to return **nothing** on dnf5:
  *
  * - Installed: `dnf repoquery --installed --queryformat …` is the primary
@@ -21,7 +22,7 @@ import javax.inject.Singleton
  *   installed size (bytes), and it works on dnf4 and dnf5 alike. When
  *   repoquery is unavailable the provider degrades to `dnf list --installed`
  *   (option form — dnf5 rejects the positional `installed`) and finally to
- *   `rpm -qa --queryformat`, which needs no repo metadata at all. §1.147: the
+ *  `rpm -qa --queryformat`, which needs no repo metadata at all.: the
  *   queryformat also carries rpm's `%{group}` as the card's category, and two
  *   extra queries supply the per-package update state
  *   (`dnf repoquery --upgrades`) and the protected set (`/etc/dnf/protected.d`).
@@ -93,7 +94,7 @@ class DnfProvider @Inject constructor() : PackageProvider {
                 "--queryformat '${DnfOutputParser.AVAILABLE_QUERYFORMAT}' '*$query*'"
         )
         if (repoquery.exitCode == 0) {
-            // F-038 / R-27: page while parsing.
+            // page while parsing.
             val parsed = DnfOutputParser.parseAvailablePage(repoquery.output, offset, limit)
             if (parsed.total > 0) {
                 return PackageSearchPage(total = parsed.total, packages = parsed.packages)
@@ -163,7 +164,7 @@ class DnfProvider @Inject constructor() : PackageProvider {
     // ── helpers ─────────────────────────────────────────────────────────────
 
     /**
-     * §1.147 — attach the two per-package UI facts dnf reports separately.
+     * attach the two per-package UI facts dnf reports separately.
      *
      * - Updates come from `dnf repoquery --upgrades`, dnf's own answer to
      *   "what would `dnf upgrade` change", falling back to `dnf check-update`
@@ -213,10 +214,14 @@ class DnfProvider @Inject constructor() : PackageProvider {
         val result = runtimeBinder.execCommandStreaming(workspaceId, command) { line ->
             trySend(OperationEvent.Progress(line))
         }
-        if (result.exitCode == 0) {
-            send(OperationEvent.Success(result.output))
-        } else {
-            send(OperationEvent.Failure(messageFor(result, operation), result.output))
+        when (result.outcome) {
+            CommandOutcome.CANCELLED -> send(OperationEvent.Cancelled(result.output))
+            CommandOutcome.TIMED_OUT -> send(OperationEvent.TimedOut(result.output))
+            CommandOutcome.COMPLETED -> if (result.exitCode == 0) {
+                send(OperationEvent.Success(result.output))
+            } else {
+                send(OperationEvent.Failure(messageFor(result, operation), result.output))
+            }
         }
         close()
     }.flowOn(Dispatchers.IO)

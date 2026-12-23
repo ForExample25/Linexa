@@ -27,7 +27,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.168 — the defect at the level a user experiences it: one
+ * the defect at the level a user experiences it: one
  * [StagedRootFsInstaller.install] call over a hardlink-bearing archive must
  * produce a live rootfs whose emulated hardlinks resolve.
  *
@@ -35,7 +35,7 @@ import org.mockito.Mockito
  *
  * [L2sLinkRewriterTest] proves the pass is correct. It cannot prove the pass is
  * *wired* — and an unwired repair is indistinguishable from no repair, which is
- * exactly the failure mode this project has hit repeatedly (§1.19). So this test
+ * exactly the failure mode this project has hit repeatedly. So this test
  * drives the real `install()`: the real ordering (extract → rewrite → validate →
  * steps → activate), the real [WorkspaceFileManager] rename, the real
  * [L2sLinkRewriter], and the real fail-closed handling in `install()` itself.
@@ -99,16 +99,29 @@ class L2sInstallLifecycleTest {
 
         fileManager = WorkspaceFileManager(application)
         // Default answer rather than per-call stubbing — see [stubExtraction].
-        // `extract` writes the staging tree and returns null (its success value);
-        // every other member of the mock keeps Mockito's usual default.
+        // the installer now calls the typed
+        // `extractWithOutcome`, which writes the staging tree and reports a
+        // proven containment. `extract` is kept for any caller that still uses
+        // the compatibility wrapper. Every other member keeps Mockito's
+        // default.
         extractor = Mockito.mock(RootfsExtractor::class.java) { invocation ->
-            if (invocation.method.name == "extract") {
-                val staging = invocation.getArgument<File>(1)
-                staging.mkdirs()
-                extractionWriter(staging)
-                null
-            } else {
-                Mockito.RETURNS_DEFAULTS.answer(invocation)
+            when (invocation.method.name) {
+                "extractWithOutcome" -> {
+                    val staging = invocation.getArgument<File>(1)
+                    staging.mkdirs()
+                    extractionWriter(staging)
+                    RootfsExtractor.ExtractionResult(
+                        failure = null,
+                        cleanupAllowed = true
+                    )
+                }
+                "extract" -> {
+                    val staging = invocation.getArgument<File>(1)
+                    staging.mkdirs()
+                    extractionWriter(staging)
+                    null
+                }
+                else -> Mockito.RETURNS_DEFAULTS.answer(invocation)
             }
         }
         runtimeVerifier = Mockito.mock(RootfsRuntimeVerifier::class.java)
@@ -125,14 +138,14 @@ class L2sInstallLifecycleTest {
             rootfsExtractor = extractor,
             // The class under test's collaborator — real, not mocked.
             l2sLinkRewriter = L2sLinkRewriter(DiagnosticLogManager(application)),
-            // RFS-03 runs for real too: extraction-written links must pass the
+            // runs for real too: extraction-written links must pass the
             // post-extraction boundary audit before fixup/activation.
             archiveBoundaryAuditor = ArchiveBoundaryAuditor(DiagnosticLogManager(application)),
             // Pass 3 is not this test's subject; both are no-ops that report success.
             rootfsFixupService = Mockito.mock(RootfsFixupService::class.java),
             guestRootfsInitializer = guestRootfsInitializer,
             ociLayerUnwrapper = Mockito.mock(OciLayerUnwrapper::class.java),
-            // §1.147: extraction is the subject here; the smoke test's own
+            // extraction is the subject here; the smoke test's own
             // argv/behaviour is covered by RootfsRuntimeVerifierTest.
             runtimeVerifier = verifier,
             profileCatalog = FixedCatalog(emptyList())
@@ -151,16 +164,18 @@ class L2sInstallLifecycleTest {
         }
 
     /**
-     * Stubs [RootfsExtractor.extract] so that instead of merely reporting success
-     * it *populates* the staging directory it was handed — [write] receives that
-     * directory. A stub that wrote nothing would let a broken pipeline pass.
+     * Stubs [RootfsExtractor.extractWithOutcome] so that instead of merely
+     * reporting success it *populates* the staging directory it was handed —
+     * [write] receives that directory. A stub that wrote nothing would let a
+     * broken pipeline pass.
      *
      * Installed as the mock's **default answer** rather than through
-     * `when(...)`/argument matchers: `extract` is a suspend function, so its
-     * compiled signature carries an extra `Continuation` parameter that is passed
-     * as a real value while every other argument would be a matcher — a mix
-     * Mockito rejects (`InvalidUseOfMatchersException`). Dispatching on the method
-     * name sidesteps matchers entirely and keeps the stub honest about which call
+     * `when(...)`/argument matchers: `extractWithOutcome` is a suspend
+     * function, so its compiled signature carries an extra `Continuation`
+     * parameter that is passed as a real value while every other argument
+     * would be a matcher — a mix Mockito rejects
+     * (`InvalidUseOfMatchersException`). Dispatching on the method name
+     * sidesteps matchers entirely and keeps the stub honest about which call
      * it is answering.
      */
     private fun stubExtraction(write: (File) -> Unit) {
@@ -241,7 +256,7 @@ class L2sInstallLifecycleTest {
             assertEquals("$member must expose the payload", "gunzip-payload", file.readText())
         }
 
-        // The import cache is discarded on success, exactly as before §1.168.
+        // The import cache is discarded on success, exactly as before
         assertFalse(
             "the import cache must be cleaned up",
             File(fileManager.getWorkspaceBasePath(workspaceId), ".import-cache").exists()
@@ -295,7 +310,7 @@ class L2sInstallLifecycleTest {
     }
 
     /**
-     * §1.147 — the smoke test's whole reason for existing: a staged tree that
+     * the smoke test's whole reason for existing: a staged tree that
      * does not boot must never replace a rootfs that does.
      *
      * This drives the real `install()` through extraction, link repair, the
@@ -380,21 +395,22 @@ class L2sInstallLifecycleTest {
      * Structural guard for the *next* extraction path, not this one.
      *
      * The behavioural tests above prove the wiring is right for the single
-     * `extract()` call site that exists today. They cannot prove it for one
-     * added later — and an extraction that skips the rewrite reproduces the whole
-     * defect while every test here still passes. So the source is asserted to
-     * contain exactly one extraction call, one rewrite call, and one activation,
-     * in that order. Same idiom as [com.fem.linexa.core.logging.DebugInfoWiringSourceTest].
+     * `extractWithOutcome()` call site that exists today. They cannot prove it
+     * for one added later — and an extraction that skips the rewrite reproduces
+     * the whole defect while every test here still passes. So the source is
+     * asserted to contain exactly one extraction call, one rewrite call, and
+     * one activation, in that order. Same idiom as
+     * [com.fem.linexa.core.logging.DebugInfoWiringSourceTest].
      */
     @Test
     fun theInstallerRewritesBetweenExtractionAndActivation() {
         val source = installerSource()
 
-        val extractAt = source.indexOf("rootfsExtractor.extract(")
+        val extractAt = source.indexOf("rootfsExtractor.extractWithOutcome(")
         val rewriteAt = source.indexOf("l2sLinkRewriter.rewrite(")
         val activateAt = source.indexOf("fileManager.activateStagedRootfs(")
 
-        assertTrue("the installer must call rootfsExtractor.extract()", extractAt >= 0)
+        assertTrue("the installer must call rootfsExtractor.extractWithOutcome()", extractAt >= 0)
         assertTrue("the installer must call l2sLinkRewriter.rewrite()", rewriteAt >= 0)
         assertTrue("the installer must call activateStagedRootfs()", activateAt >= 0)
         assertTrue("the rewrite must follow extraction", rewriteAt > extractAt)
@@ -403,7 +419,7 @@ class L2sInstallLifecycleTest {
         assertEquals(
             "a second extraction path must be given its own rewrite — see this test's kdoc",
             1,
-            occurrences(source, "rootfsExtractor.extract(")
+            occurrences(source, "rootfsExtractor.extractWithOutcome(")
         )
         assertEquals(
             "a second activation must be preceded by a rewrite — see this test's kdoc",

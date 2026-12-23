@@ -1,13 +1,13 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Pure parsers for apt/dpkg command output (JVM-testable).
+ * Pure parsers for apt/dpkg command output (JVM-testable).
  *
  * Mirrors the `XvncProvisioner`/`FileSizeFormatter` pure-object convention:
  * no Android/Application dependency, so every parse rule can be asserted in
  * a plain JUnit test against real captured output shapes.
  *
- * §1.146 — verified against real output from Debian bookworm arm64
+ * verified against real output from Debian bookworm arm64
  * (apt 2.6.1, dpkg-query with the `-f` format below). [parseInstalled] and
  * [parsePolicy] matched the live shapes as written; [parseShow] is new and
  * closes the one real gap — `apt-cache show` carries `Size` (download,
@@ -23,7 +23,7 @@ internal object AptOutputParser {
      * Installed-Size is KiB (dpkg's documented unit) → bytes. Only
      * fully-installed (`install ok installed`) packages are returned.
      *
-     * §1.147 — the trailing `Essential`/`Priority` columns decide
+     * the trailing `Essential`/`Priority` columns decide
      * [InstalledPkg.removable]: dpkg marks the packages that must not be
      * removed with `Essential: yes` (bash, coreutils, dpkg, …) or
      * `Priority: required` (apt, libc6, …). Both come straight from the local
@@ -93,7 +93,7 @@ internal object AptOutputParser {
         }
 
     /**
-     * F-038 / R-27: parse only the requested page, while still counting the
+     * parse only the requested page, while still counting the
      * full result set.
      *
      * A one-letter query can return thousands of `name - description` lines.
@@ -122,7 +122,7 @@ internal object AptOutputParser {
         return SearchPage(total = total, packages = page)
     }
 
-    /** One page of search results plus the full count (F-038). */
+    /** One page of search results plus the full count. */
     data class SearchPage(
         val total: Int,
         val packages: List<Pair<String, String>>
@@ -223,7 +223,7 @@ internal object AptOutputParser {
                     info.installedSizeBytes = value.toLongOrNull()?.takeIf { it > 0 }?.let { it * 1024L }
                 }
                 "Section" -> if (info.section == null) info.section = value.takeIf { it.isNotEmpty() }
-                // §1.147: the upstream project page, used by the Store card's
+                // the upstream project page, used by the Store card's
                 // OPEN action. Absent for many Debian packages, in which case
                 // the action is simply not rendered.
                 "Homepage" -> if (info.homepageUrl == null) info.homepageUrl = value.takeIf { it.isNotEmpty() }

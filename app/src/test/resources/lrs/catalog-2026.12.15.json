@@ -1,0 +1,139 @@
+{
+  "artifacts": [
+    {
+      "architecture": "arm64",
+      "artifact": {
+        "archive_root": "./",
+        "file_name": "debian-12-bookworm-arm64.tar.xz",
+        "format": "tar.xz",
+        "sha256": "8bdd9fb0937e7b0dc8f79b4a83e035119c14d802ad22ae2843036a41e17e6dd5",
+        "size_bytes": 36888720,
+        "strip_components": 0,
+        "uncompressed_size_bytes": 178124800,
+        "url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-12-bookworm-arm64.tar.xz"
+      },
+      "artifact_id": "debian-12-bookworm-arm64-20261211-debian12-repro-6",
+      "channel": "experimental",
+      "compatibility": "linexa-compatible",
+      "compatibility_notes": "Build-validated Linexa RootFS: archive structure, .linexa.yaml metadata, ELF machine type, dpkg database, and host PRoot smoke checks all pass with zero errors and zero warnings. No Android device acceptance run has been recorded, so this entry is not device-verified.",
+      "deprecated": false,
+      "description": "Debian 12 (bookworm) ARM64 base system built by Linexa for Linexa Linux Workspace.",
+      "distro": {
+        "family": "debian",
+        "id": "debian",
+        "name": "Debian GNU/Linux"
+      },
+      "draft": false,
+      "entry_id": "debian-12-bookworm",
+      "linexa": {
+        "checksum_required": true,
+        "compatibility_report_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-12-bookworm-arm64.archive-verify.json",
+        "metadata_path": ".linexa.yaml",
+        "min_app_version": "0.2.0"
+      },
+      "notes": "Initial public Linexa RootFS release. Reproducible build: two independent builds of the same recipe and mirror state produced byte-identical archives.",
+      "product": "Linexa Linux Workspace",
+      "provenance": {
+        "build_id": "20261211-debian12-repro-6",
+        "build_report_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-12-bookworm-arm64.build-report.json",
+        "builder": "linexa-rootfs-local",
+        "built_at": "2026-12-11T01:30:06Z",
+        "licenses_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-12-bookworm-arm64.licenses.tar.xz",
+        "package_count": 98,
+        "package_inventory_sha256": "1651b911998c3742a2c062fc37a54dfc373cab7d15ffcdf1139a41be84746a0c",
+        "recipe": "recipes/debian/bookworm/recipe.yaml",
+        "recipe_sha256": "dda39698e0765f2b5565d7c34b20605d71131f19f58d1daa96682dc34497f15b",
+        "sbom_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-12-bookworm-arm64.sbom.spdx.json",
+        "source_date_epoch": 1767225600
+      },
+      "published_at": "2026-12-15T00:00:00Z",
+      "publisher": "Linexa",
+      "release": {
+        "codename": "bookworm",
+        "rolling": false,
+        "version": "12"
+      },
+      "rootfs_standard": "LRS 1.0",
+      "source": {
+        "kind": "built-from-source",
+        "notes": "Built by Linexa from official Debian archive sources with debootstrap; Linexa is the packager, not the upstream publisher of Debian.",
+        "urls": [
+          "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2023.3+deb12u2_all.deb",
+          "https://deb.debian.org/debian/pool/main/d/debootstrap/debootstrap_1.0.145.tar.gz"
+        ]
+      },
+      "supersedes": [],
+      "verified_devices": []
+    },
+    {
+      "architecture": "arm64",
+      "artifact": {
+        "archive_root": "./",
+        "file_name": "debian-13-trixie-arm64.tar.xz",
+        "format": "tar.xz",
+        "sha256": "6d7e93f24d45fde0e74d0b7e0bc850a4de7079b1e8feef918d5c16e46a11e52a",
+        "size_bytes": 36655644,
+        "strip_components": 0,
+        "uncompressed_size_bytes": 175523840,
+        "url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-13-trixie-arm64.tar.xz"
+      },
+      "artifact_id": "debian-13-trixie-arm64-20261211-debian13-repro-10",
+      "channel": "experimental",
+      "compatibility": "linexa-compatible",
+      "compatibility_notes": "Build-validated Linexa RootFS: archive structure, .linexa.yaml metadata, ELF machine type, dpkg database, and host PRoot smoke checks all pass with zero errors and zero warnings. No Android device acceptance run has been recorded, so this entry is not device-verified.",
+      "deprecated": false,
+      "description": "Debian 13 (trixie) ARM64 base system built by Linexa for Linexa Linux Workspace.",
+      "distro": {
+        "family": "debian",
+        "id": "debian",
+        "name": "Debian GNU/Linux"
+      },
+      "draft": false,
+      "entry_id": "debian-13-trixie",
+      "linexa": {
+        "checksum_required": true,
+        "compatibility_report_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-13-trixie-arm64.archive-verify.json",
+        "metadata_path": ".linexa.yaml",
+        "min_app_version": "0.2.0"
+      },
+      "notes": "Initial public Linexa RootFS release. Reproducible build: two independent builds of the same recipe and mirror state produced byte-identical archives.",
+      "product": "Linexa Linux Workspace",
+      "provenance": {
+        "build_id": "20261211-debian13-repro-10",
+        "build_report_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-13-trixie-arm64.build-report.json",
+        "builder": "linexa-rootfs-local",
+        "built_at": "2026-12-11T01:53:40Z",
+        "licenses_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-13-trixie-arm64.licenses.tar.xz",
+        "package_count": 88,
+        "package_inventory_sha256": "4b20e6e30d3d10a7a70b4580240a5af7f4adfffd7c72cbf93754d79c0b5b25ce",
+        "recipe": "recipes/debian/trixie/recipe.yaml",
+        "recipe_sha256": "84f495b2540de8670f16a095351fb4bc6051352ad66f3c293d3861ae4015ef59",
+        "sbom_url": "https://github.com/ForExample25/linexa-rootfs/releases/download/lrs-2026.12.15/debian-13-trixie-arm64.sbom.spdx.json",
+        "source_date_epoch": 1767225600
+      },
+      "published_at": "2026-12-15T00:00:00Z",
+      "publisher": "Linexa",
+      "release": {
+        "codename": "trixie",
+        "rolling": false,
+        "version": "13"
+      },
+      "rootfs_standard": "LRS 1.0",
+      "source": {
+        "kind": "built-from-source",
+        "notes": "Built by Linexa from official Debian archive sources with debootstrap; Linexa is the packager, not the upstream publisher of Debian.",
+        "urls": [
+          "https://deb.debian.org/debian/pool/main/d/debian-archive-keyring/debian-archive-keyring_2025.1_all.deb",
+          "https://deb.debian.org/debian/pool/main/d/debootstrap/debootstrap_1.0.145.tar.gz"
+        ]
+      },
+      "supersedes": [],
+      "verified_devices": []
+    }
+  ],
+  "catalog_version": "1.0.0",
+  "generated_at": "2026-12-15T00:00:00Z",
+  "notes": "Published Linexa RootFS catalog. Entries are generated from dist/<entry-id>/artifact.json by scripts/generate_catalog.py. Every artifact URL points at an immutable GitHub Release asset; every SHA-256 is the digest of that exact asset. Draft entries are not installable.",
+  "schema_version": "lrs-catalog/1",
+  "spec_version": "1.0.0"
+}

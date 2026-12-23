@@ -128,7 +128,7 @@ class DesktopVncAuthProvisionerTest {
         assertTrue(draws.size > 1)
     }
 
-    // ── Phase 07 (OPT-SEC-004) + finding 007: no-auth refusal (Step B2) ──
+    // ── + finding 007: no-auth refusal (Step B2) ──
 
     @Test
     fun aNoPasswordStartIsBlockedWithoutExplicitConsent() {
@@ -216,7 +216,7 @@ class DesktopVncAuthProvisionerTest {
         )
     }
 
-    // ── Phase 07 (OPT-SEC-004): bind-address verification (Step B3) ──────
+    // bind-address verification (Step B3) ──────
 
     @Test
     fun theBindProbeFeatureDetectsItsToolsAndNeverFailsTheCommand() {

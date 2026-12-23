@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -47,10 +48,15 @@ import com.fem.linexa.R
 import com.fem.linexa.data.Feature
 import com.fem.linexa.data.Workspace
 import com.fem.linexa.domain.commands.CustomCommand
+import com.fem.linexa.domain.launcher.LauncherCompatibility
 import com.fem.linexa.domain.runtime.RuntimeState
+import com.fem.linexa.domain.runtime.degradations
 import com.fem.linexa.domain.workspace.NetworkSettings
+import com.fem.linexa.domain.workspace.access.ProfileResolutionResult
+import com.fem.linexa.domain.workspace.access.WorkspaceCapability
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.features.FeatureSettings
+import com.fem.linexa.service.runtime.graphics.VirglHostServer
 import com.fem.linexa.ui.components.TerminalOverlay
 import com.fem.linexa.ui.components.DistroIdentity
 import com.fem.linexa.ui.components.haven.HavenScreen
@@ -60,7 +66,7 @@ import com.fem.linexa.ui.components.haven.HIconCircle
 import com.fem.linexa.ui.components.haven.HSegmented
 import com.fem.linexa.ui.components.haven.HDot
 import com.fem.linexa.ui.components.haven.LocalHavenMotions
-import com.fem.linexa.ui.components.haven.swipeNavigation
+import com.fem.linexa.ui.components.haven.forwardBackwardSwipe
 import com.fem.linexa.ui.components.haven.workspaceStatusPresentation
 import com.fem.linexa.ui.screens.terminal.TerminalSelectionSource
 import com.fem.linexa.ui.screens.terminal.TerminalsViewModel
@@ -81,10 +87,10 @@ import com.fem.linexa.ui.theme.haven.HavenType
  * 2026-11 motion pass: the four segment bodies are an [AnimatedContent] that
  * quarter-slides directionally with a quiet fade under the FIXED
  * header + selector, and the graph's sub-destination pushes (Packages /
- * Files / Desktop / Task Manager) carry the shared motion tokens of
+ * Files / Desktop / app details) carry the shared motion tokens of
  * [LocalHavenMotions] (see `Motion.kt` and WorkspaceNavGraph).
  *
- * The terminal stays an overlay (§1.133) rendered as a SIBLING of the
+ * The terminal stays an overlay rendered as a SIBLING of the
  * workspace content inside the Haven content region — never a window takeover.
  * The app bar and the segment body stay composed at a stable size while the
  * overlay slides over them (the bar fades out and stops accepting input), so
@@ -107,11 +113,15 @@ fun WorkspaceScreen(
     features: List<Feature>,
     featureToggles: Map<String, Boolean>,
     featureSettings: FeatureSettings,
+    /** typed access resolution used by the Permissions & Integrations section. */
+    accessResolution: ProfileResolutionResult? = null,
+    featureToggleError: FeatureToggleError? = null,
+    restartRequired: Set<WorkspaceCapability> = emptySet(),
+    onClearFeatureToggleError: () -> Unit = {},
+    onNotificationPermissionChanged: () -> Unit = {},
     runtimeState: RuntimeState,
     runtimeTraceText: String,
     desktopEnabled: Boolean,
-    /** 2026-09-02: the desktop-enable refusal notice, rendered on the Desktop row. */
-    desktopToggleBlocked: Boolean = false,
     debugEnabled: Boolean,
     binder: RuntimeBinder?,
     terminalOpen: Boolean,
@@ -123,7 +133,7 @@ fun WorkspaceScreen(
     // so the hoisted id can no longer feed a stale focus request back into the
     // desktop.
     terminalRequestVersion: Long = 0,
-    // 2026-08-31 (Phase 5/7): the session-list visibility is hoisted to
+    // 2026-08-31 (/7): the session-list visibility is hoisted to
     // WorkspaceNavGraph so the notification deep-link/bus retarget can close
     // the list deterministically — a tap that arrives while the overview is
     // up must surface the retargeted terminal, not leave it hidden under the
@@ -138,7 +148,6 @@ fun WorkspaceScreen(
     onOpenDesktop: () -> Unit,
     onOpenPackageManager: () -> Unit,
     onOpenFileManager: () -> Unit,
-    onOpenTaskManager: () -> Unit,
     onFeatureToggle: (featureId: String, enabled: Boolean) -> Unit,
     onFeatureSettingsChange: (FeatureSettings) -> Unit,
     networkSettings: NetworkSettings,
@@ -150,18 +159,28 @@ fun WorkspaceScreen(
     onAddCustomCommand: (name: String, command: String) -> Unit,
     onUpdateCustomCommand: (id: String, name: String, command: String) -> Unit,
     onDeleteCustomCommand: (id: String) -> Unit,
-    // Hoisted for the crash-repro harness (Robolectric has no Hilt graph);
-    // production resolves them exactly as before through the defaults.
-    shortcutsViewModel: ShortcutsViewModel = hiltViewModel(),
-    pinsViewModel: ShortcutPinsViewModel = hiltViewModel(),
-    featuresViewModel: FeaturesViewModel = hiltViewModel(),
+    // segment ViewModels are resolved by the segment that actually
+    // renders them, not at workspace entry. Every one of them is still scoped
+    // to the same NavBackStackEntry (so leaving the graph still clears it);
+    // what changes is WHEN the graph-scoped constructor runs. Entering a
+    // workspace used to build the launcher, install tracker, sessions and
+    // features VMs — and start their collectors/attach work — even when the
+    // user only looked at Settings and left.
+    //
+    // `null` means "resolve with Hilt inside the segment". The crash-repro
+    // harness passes real instances because Robolectric has no Hilt graph.
+    pinsViewModel: ShortcutPinsViewModel? = null,
+    featuresViewModel: FeaturesViewModel? = null,
     // App Launcher redesign: the Apps tab's VMs (install tracking + launching).
-    launcherViewModel: AppLauncherViewModel = hiltViewModel(),
-    installTracker: AppInstallTracker = hiltViewModel(),
+    launcherViewModel: AppLauncherViewModel? = null,
+    installTracker: AppInstallTracker? = null,
     // Sessions segment: real sessions + the task-manager resource/process view.
-    sessionsViewModel: SessionsViewModel = hiltViewModel(),
-    // Pre-attached here (same nav-entry scope as the panel's instance) so the
-    // terminal desktop is populated before the overlay first composes.
+    sessionsViewModel: SessionsViewModel? = null,
+    // NOT lazy: the terminal desktop is shared by the overlay and by the
+    // external deep-link path below, and its `attachBinder` has to populate
+    // the desktop before the overlay first composes. It is one VM, and it
+    // does no preview work until the overview is visible and the screen is
+    // active (gating in TerminalsViewModel).
     terminalsViewModel: TerminalsViewModel = hiltViewModel()
 ) {
     val h = HavenTheme.colors
@@ -202,33 +221,6 @@ fun WorkspaceScreen(
             terminalOpen -> onTerminalOpenChange(false)
             else -> onRequestExit()
         }
-    }
-
-    // App Launcher redesign: attach the launcher's VMs to the same binder the
-    // rest of the workspace surfaces use, resolve the catalog branch for THIS
-    // workspace's distro identity (the same QuickDistroKeys the Commands
-    // assembler uses), and publish the app corpus to the install tracker so
-    // it can batch-probe install states.
-    LaunchedEffect(workspace.id, binder) {
-        if (binder != null) {
-            launcherViewModel.attach(workspace.id, binder)
-            installTracker.attach(workspace.id, binder)
-            installTracker.observeJobs()
-            val distroKey = com.fem.linexa.service.commands.QuickDistroKeys.distroKey(
-                declaredDistroId = workspace.distroCode,
-                catalogId = workspace.distroId,
-                probedName = workspace.distroName
-            )
-            val versionKey = com.fem.linexa.service.commands.QuickDistroKeys.versionKey(
-                declaredVersion = workspace.distroVersion,
-                persistedVersion = workspace.distroVersion
-            )
-            launcherViewModel.setDistro(distroKey, versionKey)
-        }
-    }
-    val launcherApps by launcherViewModel.state.collectAsState()
-    LaunchedEffect(launcherApps.apps) {
-        installTracker.setApps(launcherApps.apps.map { it.app })
     }
 
     // Root Terminal stability: the panel is no longer the first caller of
@@ -312,7 +304,7 @@ fun WorkspaceScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer { alpha = appBarAlpha }
-                        .padding(start = HavenDim.hdrH, end = HavenDim.hdrH, top = HavenDim.hdrV, bottom = 6.dp),
+                        .padding(start = HavenDim.hdrH, end = HavenDim.hdrH, top = HavenDim.hdrV, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HIconCircle(
@@ -331,7 +323,16 @@ fun WorkspaceScreen(
                         HIconCircle(
                             iconRes = R.drawable.ic_haven_terminal,
                             contentDescription = stringResource(R.string.haven_open_terminal),
-                            onClick = { onTerminalOpenChange(!terminalOpen) },
+                            onClick = {
+                                // Direct entry: restore a live window or create
+                                // one through the ViewModel's guarded path.
+                                // Recent Sessions is a session-management layer
+                                // reached from the Recents control, never the
+                                // entry gate for the Terminal action.
+                                terminalsViewModel.openTerminalOrCreate()
+                                onShowOverviewChange(false)
+                                onTerminalOpenChange(true)
+                            },
                             enabled = !terminalOpen
                         )
                         if (desktopEnabled) {
@@ -357,13 +358,14 @@ fun WorkspaceScreen(
                     WorkspaceIdentityHeader(
                         workspace = workspace,
                         runtimeState = runtimeState,
-                        modifier = Modifier.padding(top = 8.dp)
+                        modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
                     )
 
                     // The four-way selector is FIXED chrome: it never
                     // slides with its content, and its bottom spacing is
                     // constant so the slide's landing spot does not jump
-                    // as segments trade places.
+                    // as segments trade places. Concept `.seg` margin: 6dp
+                    // above, 14dp below.
                     HSegmented(
                         options = listOf(
                             stringResource(R.string.launcher_segment_apps),
@@ -373,31 +375,33 @@ fun WorkspaceScreen(
                         ),
                         selected = selectedSegment,
                         onSelect = { selectedSegment = it },
-                        modifier = Modifier.padding(top = 16.dp, bottom = 12.dp)
+                        modifier = Modifier.padding(top = 6.dp, bottom = 14.dp)
                     )
 
-                    // ── The four-way segment body (2026-11 motion pass) ──
-                    // A directional quarter-slide: a forward tap carries
-                    // the incoming page in from the trailing edge while
-                    // the outgoing is pushed ahead; a backward tap
-                    // reverses it. The fade tokens keep the swap quiet
-                    // where the pages overlap, the slide tokens carry the
-                    // direction, and the reduced-motion path (animator
-                    // scale 0) collapses the whole spec to an instant
-                    // swap. The container fills the region below the
-                    // selector, so no segment ever changes the sheet's
-                    // own height mid-transition.
+                    // ── The four-way segment body (2026-12 concept pass) ──
+                    // The concept's page frames (`vf`/`vb`) travel 28dp, not a
+                    // quarter of the screen, and fade up over the page band.
+                    // A forward tap carries the incoming page in from the
+                    // trailing edge while the outgoing one leaves ahead; a
+                    // backward tap reverses it. In RTL the trailing edge is
+                    // the left, so the sign flips with LocalLayoutDirection.
+                    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
+                        androidx.compose.ui.unit.LayoutDirection.Rtl
+                    val segmentEdge = with(
+                        androidx.compose.ui.platform.LocalDensity.current
+                    ) { 28.dp.roundToPx() }
                     AnimatedContent(
                         targetState = selectedSegment,
                         transitionSpec = {
                             val forward = targetState > initialState
-                            (fadeIn(animationSpec = motions.fade) +
+                            val sign = if (isRtl) -1 else 1
+                            (fadeIn(animationSpec = motions.pushSpec()) +
                                 slideInHorizontally(animationSpec = motions.segment) {
-                                    if (forward) it / 4 else -it / 4
+                                    if (forward) segmentEdge * sign else -segmentEdge * sign
                                 }) togetherWith
                                 (fadeOut(animationSpec = motions.fade) +
                                     slideOutHorizontally(animationSpec = motions.segment) {
-                                        if (forward) -it / 4 else it / 4
+                                        if (forward) -segmentEdge * sign else segmentEdge * sign
                                     })
                         },
                         label = "workspace-segment",
@@ -407,11 +411,13 @@ fun WorkspaceScreen(
                             // Sibling tabs share the app-wide horizontal
                             // swipe contract: vertical scrolling and any
                             // child horizontal surface keep their gesture.
-                            .swipeNavigation(
-                                onSwipeLeft = {
+                            // Forward/backward is reading order, not physical
+                            // left/right, so it flips in RTL.
+                            .forwardBackwardSwipe(
+                                onForward = {
                                     if (selectedSegment < 3) selectedSegment += 1
                                 },
-                                onSwipeRight = {
+                                onBackward = {
                                     if (selectedSegment > 0) selectedSegment -= 1
                                 }
                             )
@@ -423,11 +429,12 @@ fun WorkspaceScreen(
                             // scrollable Column; its own container IS the
                             // region (the grid scrolls itself, with the
                             // hoisted grid state above).
-                            0 -> AppLauncherSegment(
-                                workspaceId = workspace.id,
-                                launcherViewModel = launcherViewModel,
-                                installTracker = installTracker,
-                                pinsViewModel = pinsViewModel,
+                            0 -> AppsSegmentHost(
+                                workspace = workspace,
+                                binder = binder,
+                                launcherViewModel = launcherViewModel ?: hiltViewModel<AppLauncherViewModel>(),
+                                installTracker = installTracker ?: hiltViewModel<AppInstallTracker>(),
+                                pinsViewModel = pinsViewModel ?: hiltViewModel<ShortcutPinsViewModel>(),
                                 onOpenTerminal = { terminalId, source ->
                                     if (terminalsViewModel.requestActiveTerminal(terminalId, source)) {
                                         onActiveTerminalIdChange(terminalId)
@@ -437,9 +444,14 @@ fun WorkspaceScreen(
                                 onAddCustomCommand = onAddCustomCommand,
                                 onOpenPackageManager = onOpenPackageManager,
                                 onOpenFileManager = onOpenFileManager,
+                                // "Turn off shared storage" in an
+                                // agent's warning opens the Features tab.
+                                onOpenFeatures = { selectedSegment = 2 },
                                 gridState = appsGridState,
                                 staggerReveal = !appsRevealPlayed,
                                 onStaggerConsumed = { appsRevealPlayed = true },
+                                desktopEnabled = desktopEnabled,
+                                featureToggles = featureToggles,
                                 modifier = Modifier.fillMaxSize()
                             )
                             // Every other segment is a plain scrolling
@@ -461,8 +473,7 @@ fun WorkspaceScreen(
                                             onTerminalOpenChange(true)
                                         }
                                     },
-                                    viewModel = sessionsViewModel,
-                                    onOpenTaskManager = onOpenTaskManager
+                                    viewModel = sessionsViewModel ?: hiltViewModel<SessionsViewModel>()
                                 )
                             }
                             2 -> SegmentScrollPage(scrollState = featuresScroll) {
@@ -474,8 +485,25 @@ fun WorkspaceScreen(
                                     onSettingsChange = onFeatureSettingsChange,
                                     workspaceId = workspace.id,
                                     binder = binder,
-                                    desktopToggleBlocked = desktopToggleBlocked,
-                                    viewModel = featuresViewModel
+                                    webDesktopEnabled = desktopEnabled,
+                                    gpuDegradedReason = runtimeState.degradations()
+                                        .firstOrNull {
+                                            it.component == VirglHostServer.HEALTH_COMPONENT
+                                        }
+                                        ?.detail,
+                                    resolution = accessResolution,
+                                    runtimeRunning = runtimeState is RuntimeState.Running,
+                                    featureToggleError = featureToggleError,
+                                    restartRequired = restartRequired,
+                                    launchPolicyDegraded = runtimeState.degradations()
+                                        .firstOrNull {
+                                            it.component ==
+                                                com.fem.linexa.service.runtime.WorkspaceHealthRegistry.COMPONENT_LAUNCH_POLICY
+                                        }
+                                        ?.detail,
+                                    onClearFeatureToggleError = onClearFeatureToggleError,
+                                    onNotificationPermissionChanged = onNotificationPermissionChanged,
+                                    viewModel = featuresViewModel ?: hiltViewModel<FeaturesViewModel>()
                                 )
                             }
                             else -> SegmentScrollPage(scrollState = settingsScroll) {
@@ -499,12 +527,26 @@ fun WorkspaceScreen(
                 visible = terminalOpen,
                 modifier = Modifier.fillMaxSize()
             ) {
-                // The terminal desktop owns its own chrome: a thin title bar
-                // (workspace identity + Recent Sessions + New Terminal) and
-                // one title bar per window. The panel draws its own always-dark
-                // terminal surface and applies IME padding to the terminal
-                // column only — the Sessions overview is a sibling and
-                // therefore never resizes with the keyboard.
+                // Root shell is opened from Recent Sessions' terminal menu and
+                // focused by this surface — never by the Apps segment, which
+                // may not be composed while the terminal is open.
+                val rootLauncher = launcherViewModel ?: hiltViewModel<AppLauncherViewModel>()
+                val rootShellState by rootLauncher.rootShellState.collectAsState()
+                val rootShellTitle = stringResource(R.string.haven_root_shell)
+                LaunchedEffect(rootShellState) {
+                    val launched = rootShellState as? AppLaunchState.Launched
+                        ?: return@LaunchedEffect
+                    if (terminalsViewModel.requestActiveTerminal(
+                            launched.terminalId,
+                            TerminalSelectionSource.RootShellLaunch
+                        )
+                    ) {
+                        onActiveTerminalIdChange(launched.terminalId)
+                        rootLauncher.consumeLaunchedTerminal()
+                        rootLauncher.consumeRootShellState()
+                        onShowOverviewChange(false)
+                    }
+                }
                 WorkspaceTerminalPanel(
                     workspaceId = workspace.id,
                     workspaceName = workspace.name,
@@ -520,6 +562,9 @@ fun WorkspaceScreen(
                         onShowOverviewChange(false)
                         onTerminalOpenChange(false)
                     },
+                    onRootShell = { rootLauncher.launchRootShell(rootShellTitle) },
+                    rootShellError = (rootShellState as? AppLaunchState.Failed)?.reason,
+                    onDismissRootShellError = rootLauncher::dismissRootShellError,
                     modifier = Modifier.fillMaxSize(),
                     // Finding 011: the terminal error card's Diagnostics
                     // action shows the workspace trace, scoped by the
@@ -529,6 +574,100 @@ fun WorkspaceScreen(
             }
         }
     }
+}
+
+/**
+ * the Apps segment's OWN host.
+ *
+ * The launcher/tracker attach work used to run at workspace entry, so entering
+ * a workspace built two launcher ViewModels and started the install-state
+ * machinery even when the user never looked at Apps. The attach effects and
+ * the app-corpus publication live here now, so they run the first time this
+ * segment is composed and re-run (idempotently — `attach`/`setApps` dedupe)
+ * when it is entered again.
+ *
+ * Nothing here owns runtime state: `attach` only observes the existing binder,
+ * and leaving the segment stops nothing but this UI's own work.
+ */
+@Composable
+private fun AppsSegmentHost(
+    workspace: Workspace,
+    binder: RuntimeBinder?,
+    launcherViewModel: AppLauncherViewModel,
+    installTracker: AppInstallTracker,
+    pinsViewModel: ShortcutPinsViewModel,
+    onOpenTerminal: (String, TerminalSelectionSource) -> Unit,
+    onAddCustomCommand: (name: String, command: String) -> Unit,
+    onOpenPackageManager: () -> Unit,
+    onOpenFileManager: () -> Unit,
+    onOpenFeatures: () -> Unit = {},
+    gridState: LazyGridState,
+    staggerReveal: Boolean,
+    onStaggerConsumed: () -> Unit,
+    desktopEnabled: Boolean,
+    featureToggles: Map<String, Boolean>,
+    modifier: Modifier = Modifier
+) {
+    // App Launcher redesign: attach the launcher's VMs to the same binder the
+    // rest of the workspace surfaces use, resolve the catalog branch for THIS
+    // workspace's distro identity (the same QuickDistroKeys the Commands
+    // assembler uses), and publish the app corpus to the install tracker so
+    // it can batch-probe install states.
+    LaunchedEffect(workspace.id, binder) {
+        // Pin persistence does not depend on the runtime being attached yet:
+        // the context menu must still load and save the workspace's pins when
+        // the user opens Apps before the guest runtime is up.
+        pinsViewModel.attach(workspace.id)
+        if (binder != null) {
+            launcherViewModel.attachWorkspace(workspace, binder)
+            installTracker.attach(workspace.id, binder)
+            installTracker.observeJobs()
+        }
+    }
+    val launcherApps by launcherViewModel.state.collectAsState()
+    LaunchedEffect(launcherApps.apps) {
+        installTracker.setApps(launcherApps.apps.map { it.app })
+    }
+
+    // build the catalog metadata's comparison facts from THIS
+    // workspace. libc comes from the resolved distro branch; desktop/GPU/
+    // shared-storage availability comes from the same resolved toggles the
+    // Features UI renders. Unknown stays null (no warning, no fake claim).
+    val launcherEnvironment = remember(
+        workspace.id,
+        workspace.distroId,
+        workspace.distroCode,
+        workspace.distroName,
+        desktopEnabled,
+        featureToggles
+    ) {
+        LauncherCompatibility.environmentFor(
+            distroKey = com.fem.linexa.service.commands.QuickDistroKeys.distroKey(
+                declaredDistroId = workspace.distroCode,
+                catalogId = workspace.distroId,
+                probedName = workspace.distroName
+            ),
+            featureToggles = featureToggles,
+            desktopAvailable = desktopEnabled
+        )
+    }
+
+    AppLauncherSegment(
+        workspaceId = workspace.id,
+        launcherViewModel = launcherViewModel,
+        installTracker = installTracker,
+        pinsViewModel = pinsViewModel,
+        onOpenTerminal = onOpenTerminal,
+        onAddCustomCommand = onAddCustomCommand,
+        onOpenPackageManager = onOpenPackageManager,
+        onOpenFileManager = onOpenFileManager,
+        onOpenFeatures = onOpenFeatures,
+        gridState = gridState,
+        staggerReveal = staggerReveal,
+        onStaggerConsumed = onStaggerConsumed,
+        appEnvironment = launcherEnvironment,
+        modifier = modifier
+    )
 }
 
 /**

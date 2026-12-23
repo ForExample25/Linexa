@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §17.1 (terminal audit) — the launch shell is the workspace's property, not
+ *  (terminal audit) — the launch shell is the workspace's property, not
  * the caller's.
  *
  * [ContainerRuntime.openTerminal] used to declare `shellPath: String =
@@ -97,16 +97,31 @@ class ContainerRuntimeShellOwnershipTest {
             val declared = method.parameterTypes.filterNot { Continuation::class.java == it }
             // Issue #1 (2026-09-03): the fourth parameter is the Boolean
             // `asRoot` elevation flag — still NOT a shell selection. The ban
-            // this pin guards is a caller-supplied SHELL (§17.1): no String
-            // fourth parameter may exist, and the shell remains
+            // this pin guards is a caller-supplied SHELL: no String
+            // may appear after the third parameter, and the shell remains
             // workspace-resolved (launch.shell → environment.shell → probe).
+            assertTrue(
+                "openTerminal must not take a STRING after terminalId — that would be " +
+                    "§17.1's ignored `shellPath` coming back. The shell is resolved from " +
+                    "the workspace; a caller that needs to choose sets launch.shell",
+                declared.drop(3).none { it == String::class.java }
+            )
+            //  appended an optional Boolean `persistenceRequest`. Anything
+            // after the third String must stay Boolean so the shell can never
+            // travel as a caller parameter.
             assertEquals(
-                "openTerminal takes (workspaceId, rootfsPath, terminalId, asRoot) — a fourth " +
-                    "STRING parameter would be §17.1's ignored `shellPath` coming back. The " +
-                    "shell is resolved from the workspace; a caller that needs to choose sets " +
-                    "launch.shell",
+                "openTerminal takes (workspaceId, rootfsPath, terminalId, asRoot) or the " +
+                    "P5-05 five-argument form ending in a Boolean persistenceRequest",
                 listOf(String::class.java, String::class.java, String::class.java, Boolean::class.java),
-                declared
+                declared.take(4)
+            )
+            assertTrue(
+                "the optional parameters after asRoot must be Booleans, but were $declared",
+                declared.drop(4).all { it == Boolean::class.java }
+            )
+            assertTrue(
+                "openTerminal has an undocumented parameter list: $declared",
+                declared.size == 4 || declared.size == 5
             )
         }
     }
@@ -120,12 +135,14 @@ class ContainerRuntimeShellOwnershipTest {
         // implementation's default keeps the old callers compiling, but the
         // interface requires every caller to pass it explicitly — the same
         // no-silent-default discipline this pin has always enforced for the
-        // shell.)
+        // shell. 's persistenceRequest is likewise not defaulted on the
+        // interface.) A `DefaultImpls.openTerminal` body is not a bridge: only
+        // a default *value* generates the synthetic `openTerminal$default`.
         val bridges = ContainerRuntime::class.java.declaredClasses
             .flatMap { it.declaredMethods.toList() }
-            .filter { it.name.startsWith("openTerminal") }
+            .filter { it.name == "openTerminal\$default" }
         assertTrue(
-            "no openTerminal default-argument bridge should exist: ${bridges.map { it.name }}",
+            "no openTerminal\$default bridge should exist: ${bridges.map { it.name }}",
             bridges.isEmpty()
         )
     }
@@ -160,7 +177,7 @@ class ContainerRuntimeShellOwnershipTest {
 
     @Test
     fun twoWorkspacesOpenedTheSameWayCanStillLandOnDifferentShells() {
-        // The end-to-end statement of §17.1: identical call sites, no shell
+        // The end-to-end statement of: identical call sites, no shell
         // argument anywhere, and the two sessions still launch the shell each
         // image actually has.
         openSession("ws-a", rootfsWith("/bin/sh"))

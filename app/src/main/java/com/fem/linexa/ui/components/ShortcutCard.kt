@@ -1,5 +1,10 @@
 package com.fem.linexa.ui.components
 
+import com.fem.linexa.ui.components.haven.havenStrokeOver
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenStyle
+import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -12,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.fem.linexa.ui.i18n.mirrorInRtl
 import com.fem.linexa.ui.icons.LinexaIcons
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,7 +34,7 @@ import com.fem.linexa.ui.theme.LinexaColors
 import com.fem.linexa.ui.theme.Spacing
 
 /**
- * One command card in the workspace Commands list (UI/UX Phase 5C).
+ * One command card in the workspace Commands list (UI/UX).
  *
  * The plan's four content slots map to parameters here — [iconRes], [title],
  * [description] and [distribution] — so a card renders exactly what the image's
@@ -55,12 +61,23 @@ fun ShortcutCard(
     /** Optional supporting content rendered under the description. */
     supporting: (@Composable () -> Unit)? = null
 ) {
+    val skin = HavenStyle.tokens
+    val shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp))
+    val h = HavenTheme.colors
     Card(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = modifier
+            .fillMaxWidth()
+            .havenStrokeOver(skin.strokes.card, shape, h.border),
+        shape = shape,
+        colors = CardDefaults.cardColors(
+            containerColor = if (skin.strokes.transparentSurfaces) {
+                androidx.compose.ui.graphics.Color.Transparent
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
@@ -74,7 +91,7 @@ fun ShortcutCard(
                     .size(46.dp)
                     .background(
                         MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 0.12f else 0.06f),
-                        RoundedCornerShape(16.dp)
+                        RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 16.dp))
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -125,7 +142,8 @@ fun ShortcutCard(
                 Icon(
                     imageVector = LinexaIcons.ChevronRight,
                     contentDescription = null,
-                    tint = LinexaColors.TextMuted
+                    tint = LinexaColors.TextMuted,
+                    modifier = Modifier.mirrorInRtl()
                 )
             }
         }

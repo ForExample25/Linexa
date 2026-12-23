@@ -12,16 +12,18 @@ import javax.inject.Singleton
  *
  * The heavy lifting is the project's own resumable
  * [HttpDistroDownloader] (Range+If-Range resume, SHA-256 of the streamed
- * bytes, connection-close detection) — this layer adds the two checks that
- * are specific to a security-sensitive INSTALLABLE file:
+ * bytes, connection-close detection) — this layer adds the checks that are
+ * specific to a security-sensitive INSTALLABLE file:
  *
- *   * the downloaded length must match the asset's declared size (GitHub
- *     publishes `size` per asset);
- *   * the downloaded content's SHA-256 must match the GitHub-provided asset
- *     digest when one exists (`digest: "sha256:…"`).
+ *   * the asset must declare a positive size AND a well-formed 64-hex
+ *     SHA-256 digest BEFORE any bytes are fetched (missing metadata fails
+ *     closed instead of skipping verification);
+ *   * the downloaded length must match the asset's declared size;
+ *   * the downloaded content's SHA-256 must match the declared digest.
  *
- * A mismatch DELETES the file before returning: a failed verification never
- * leaves an installable-looking artifact behind.
+ * Any precheck failure removes a stale file and performs no network request.
+ * A mismatch after download DELETES the file before returning: a failed
+ * verification never leaves an installable-looking artifact behind.
  */
 interface ApkUpdateDownloader {
 
@@ -84,6 +86,22 @@ class HttpApkUpdateDownloader @Inject constructor(
                     "${UpdateServerConfig.REPO_NAME} GitHub download URL"
             )
         }
+        val expectedSize = asset.sizeBytes?.takeIf { it > 0L }
+        if (expectedSize == null) {
+            destination.delete()
+            return ApkUpdateDownloader.Outcome.Failure(
+                ApkUpdateDownloader.FailureKind.VERIFY,
+                "Release asset has no positive declared size (${asset.sizeBytes})"
+            )
+        }
+        val expectedDigest = ApkDigest.normalizeSha256Hex(asset.sha256Hex)
+        if (expectedDigest == null) {
+            destination.delete()
+            return ApkUpdateDownloader.Outcome.Failure(
+                ApkUpdateDownloader.FailureKind.VERIFY,
+                "Release asset has no valid SHA-256 digest"
+            )
+        }
         val result = downloader.download(asset.downloadUrl, destination, onProgress)
         return when (result) {
             is DownloadResult.Failure ->
@@ -92,14 +110,14 @@ class HttpApkUpdateDownloader @Inject constructor(
                     result.reason
                 )
             is DownloadResult.Success -> {
-                if (!verifySize(asset, destination)) {
+                if (destination.length() != expectedSize) {
                     destination.delete()
                     return ApkUpdateDownloader.Outcome.Failure(
                         ApkUpdateDownloader.FailureKind.VERIFY,
-                        "Downloaded ${destination.length()} bytes, release declared ${asset.sizeBytes}"
+                        "Downloaded ${destination.length()} bytes, release declared $expectedSize"
                     )
                 }
-                if (!verifyDigest(asset, result.sha256)) {
+                if (!result.sha256.equals(expectedDigest, ignoreCase = true)) {
                     destination.delete()
                     return ApkUpdateDownloader.Outcome.Failure(
                         ApkUpdateDownloader.FailureKind.VERIFY,
@@ -109,15 +127,5 @@ class HttpApkUpdateDownloader @Inject constructor(
                 ApkUpdateDownloader.Outcome.Success(destination, result.sha256)
             }
         }
-    }
-
-    private fun verifySize(asset: GithubReleaseAsset, file: File): Boolean {
-        val expected = asset.sizeBytes ?: return true
-        return file.length() == expected
-    }
-
-    private fun verifyDigest(asset: GithubReleaseAsset, computedSha256: String): Boolean {
-        val expected = asset.sha256Hex ?: return true
-        return computedSha256.equals(expected, ignoreCase = true)
     }
 }

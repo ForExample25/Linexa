@@ -6,14 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.113: [AudioBridgeProvisioner] — the pure half of the Workspace Audio
+ * [AudioBridgeProvisioner] — the pure half of the Workspace Audio
  * feature.
  *
  * What these tests are really protecting is a class of bug that does **not**
  * announce itself: an audio format mismatch between the guest config and the
  * Android sink does not fail, it plays noise at the wrong pitch and speed. So the
  * format is pinned from both directions, and the guest/host views of the FIFO path
- * are pinned equal (the §1.112 rule).
+ * are pinned equal (the rule).
  */
 class AudioBridgeProvisionerTest {
 
@@ -46,7 +46,7 @@ class AudioBridgeProvisionerTest {
 
     @Test
     fun theBridgeLivesWhereTheOtherFileBasedBridgesDo() {
-        // §1.111/§1.112 both use /var/spool; keeping audio there is what makes
+        //  both use /var/spool; keeping audio there is what makes
         // "the guest talks to files in one place" visible rather than asserted.
         assertTrue(AudioBridgeProvisioner.BRIDGE_GUEST_DIR.startsWith("/var/spool/"))
     }
@@ -133,7 +133,7 @@ class AudioBridgeProvisionerTest {
         // The whole command is &&-chained, so a refused mkfifo yields a non-zero
         // rc — which is what lets the supervisor report Failed instead of
         // installing a bridge that leads nowhere. mkfifo on app-private storage
-        // is §1.113's explicitly unverified assumption.
+        // is 's explicitly unverified assumption.
         val command = AudioBridgeProvisioner.prepareCommand()
         assertTrue(command.contains("&&"))
         assertFalse("a ';' would swallow the failure", command.contains("; chmod"))
@@ -177,7 +177,7 @@ class AudioBridgeProvisionerTest {
 
     @Test
     fun theMarkerIsPlainAsciiSoGrepIsPortable() {
-        // §1.112's rule: a non-ASCII byte in a grep pattern inside a generated
+        // 's rule: a non-ASCII byte in a grep pattern inside a generated
         // shell command is a portability risk across guest shells.
         assertTrue(AudioBridgeProvisioner.MARKER.all { it.code in 32..126 })
     }
@@ -186,7 +186,7 @@ class AudioBridgeProvisionerTest {
 
     @Test
     fun installNeverOverwritesAnAlsaConfigTheUserWrote() {
-        // Same rule as §1.112's alias conditionality: a workspace whose owner
+        // Same rule as 's alias conditionality: a workspace whose owner
         // configured ALSA has a working setup, and replacing it would BREAK audio
         // rather than bridge it.
         val command = AudioBridgeProvisioner.installAlsaCommand()
@@ -212,7 +212,7 @@ class AudioBridgeProvisionerTest {
 
     @Test
     fun theInstallCommandInterpolatesNoUserSuppliedString() {
-        // §1.14: every byte comes from constants this object owns.
+        // every byte comes from constants this object owns.
         val command = AudioBridgeProvisioner.installAlsaCommand()
         assertFalse(
             "a null must never reach a generated guest command",
@@ -268,7 +268,7 @@ class AudioBridgeProvisionerTest {
 
     @Test
     fun nothingHereInstallsAPackage() {
-        // Unlike §1.109's sshd, the audio feature auto-installs nothing: the ALSA
+        // Unlike 's sshd, the audio feature auto-installs nothing: the ALSA
         // path already works, so pulling in pulse's dependency tree to duplicate
         // it would be a large, silent, unrequested change to the user's workspace.
         val commands = listOf(
@@ -325,7 +325,7 @@ class AudioBridgeProvisionerTest {
     @Test
     fun uninstallRemovesOnlyItsOwnAlsaConfig() {
         // Deleting a config the user wrote would be worse than never having
-        // installed the feature (§1.112's marker-guarded uninstall rule).
+        // installed the feature ('s marker-guarded uninstall rule).
         val command = AudioBridgeProvisioner.uninstallCommand()
         assertTrue(command.contains("grep -q '${AudioBridgeProvisioner.MARKER}'"))
         val guardAt = command.indexOf("grep -q")

@@ -2,7 +2,7 @@ package com.fem.linexa.core.security
 
 /**
  * Stateful companion to [ArchiveValidator.checkEntry] for the extraction
- * pre-scans (RF-001).
+ * pre-scans.
  *
  * `checkEntry` judges one entry in isolation. That is not enough for a tar
  * stream, for two reasons the audit identified:

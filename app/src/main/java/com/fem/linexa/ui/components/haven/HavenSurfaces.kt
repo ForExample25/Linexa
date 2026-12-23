@@ -1,10 +1,12 @@
 package com.fem.linexa.ui.components.haven
 
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,10 +43,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +64,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.Popup
+import kotlinx.coroutines.delay
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.scaleIn
@@ -62,7 +75,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import com.fem.linexa.ui.i18n.EmbeddedLinuxSurface
+import com.fem.linexa.ui.i18n.mirrorInRtl
+import com.fem.linexa.ui.i18n.rememberIsRtlLayout
 import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenStyle
 import com.fem.linexa.ui.theme.haven.HavenType
 import com.fem.linexa.ui.theme.haven.HavenTheme
 
@@ -82,14 +99,34 @@ fun HCard(
     modifier: Modifier = Modifier,
     tight: Boolean = false,
     color: Color? = null,
+    /** Grouped list card (rows + dividers): solid border in Prompt Native. */
+    grouped: Boolean = false,
+    /** Tint card: primary border + tint fill in Prompt Native. */
+    tint: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val h = HavenTheme.colors
+    val skin = HavenStyle.tokens
+    val shape = RoundedCornerShape(HavenDim.rCard)
+    // A card painted with the tint token IS a tint card, whichever way the
+    // caller said so; screens keep passing `color = h.tint` unchanged.
+    val isTint = tint || (color != null && color == h.tint)
+    val spec = when {
+        isTint -> skin.strokes.tint
+        grouped -> skin.strokes.grouped
+        else -> skin.strokes.card
+    }
+    val fill = color ?: when {
+        isTint -> h.tint
+        skin.strokes.transparentSurfaces -> Color.Transparent
+        else -> h.surface
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(HavenDim.rCard))
-            .background(color ?: h.surface)
+            .clip(shape)
+            .background(fill)
+            .havenStroke(spec, shape, if (isTint) h.primary else h.border)
             .then(if (tight) Modifier else Modifier.padding(HavenDim.cardPad)),
         content = content
     )
@@ -207,7 +244,11 @@ fun HRow(
 
 // description top margin is applied inline via Modifier.padding(top = 3.dp)
 
-/** `.chev` — the muted chevron used as a row affordance. */
+/** `.chev` — the muted chevron used as a row affordance.
+ *
+ *  Direction-bearing: in RTL it points to the trailing edge (left), because it
+ *  means "ahead in reading order". Expanded rotation stays a downward chevron.
+ */
 @Composable
 fun HChevron(modifier: Modifier = Modifier, expanded: Boolean = false) {
     Icon(
@@ -216,6 +257,7 @@ fun HChevron(modifier: Modifier = Modifier, expanded: Boolean = false) {
         tint = HavenTheme.colors.muted,
         modifier = modifier
             .size(16.dp)
+            .mirrorInRtl()
             .then(if (expanded) Modifier.rotate(90f) else Modifier)
     )
 }
@@ -266,14 +308,27 @@ fun HSheet(
         contentColor = h.text,
         shape = RoundedCornerShape(topStart = HavenDim.rSheet, topEnd = HavenDim.rSheet),
         dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 8.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(h.text2.copy(alpha = 0.28f))
-            )
+            // Prompt Native sheets carry a 1dp primary top border (`#sheet`);
+            // it is drawn as the first row of the handle slot, i.e. exactly on
+            // the sheet's top edge. Haven: the strip is skipped, handle as before.
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (HavenStyle.tokens.strokes.sheetTop.visible) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(HavenStyle.tokens.strokes.sheetTop.width)
+                            .background(h.primary)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(h.text2.copy(alpha = 0.28f))
+                )
+            }
         }
     ) {
         Column(
@@ -320,6 +375,45 @@ fun HSheet(
     }
 }
 
+/** return keyboard focus to the control that opened a dialog.
+ *
+ *  A Compose [Dialog] lives in its own window. Flipping the caller's
+ *  `showDialog` state to false starts an asynchronous window teardown, so a
+ *  `requestFocus()` issued in the same composition pass is dropped: the page
+ *  window does not own focus yet. On device this left the App details page
+ *  with **no** focused node after Back closed Uninstall/Reset, and `Enter`
+ *  activated whatever the framework picked next instead of reopening the
+ *  dialog.
+ *
+ *  Wait until the host view reports window focus again, give the dialog window
+ *  time to finish its dismiss animation, then request focus. The extra beat
+ *  matters: window focus can return before the dialog window is fully gone,
+ *  and the framework clears a grant made during that overlap. [onRestored]
+ *  runs last so the caller can clear its pending flag without cancelling the
+ *  effect through a recomposition keyed on that flag. */
+@Composable
+fun RestoreFocusAfterDialog(
+    focus: FocusRequester,
+    restore: Boolean,
+    onRestored: () -> Unit
+) {
+    val view = LocalView.current
+    LaunchedEffect(restore) {
+        if (!restore) return@LaunchedEffect
+        // Bounded: a user who leaves the app while the dialog closes must not
+        // leave a request pending forever. ~1 s at 60 Hz is far longer than a
+        // dialog window teardown.
+        var waited = 0
+        while (!view.hasWindowFocus() && waited < 60) {
+            delay(16)
+            waited++
+        }
+        delay(200)
+        runCatching { focus.requestFocus() }
+        onRestored()
+    }
+}
+
 /** `.dlg` — the centered 24px-radius dialog.
  *
  *  Call-site contract: `content` (dialog body) and `actions` (bottom-right
@@ -340,13 +434,33 @@ fun HDialog(
     actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
 ) {
     val h = HavenTheme.colors
+    // keyboard focus enters the dialog immediately (the Android dialog
+    // window already traps it there), Escape closes it through the same
+    // onDismiss callback as Back, and the pane title identifies the dialog to
+    // TalkBack. Focus return to the trigger is the caller's job.
+    val dialogFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { dialogFocus.requestFocus() }
+    }
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(HavenDim.rDialog))
                 .background(h.surface)
+                .havenStroke(HavenStyle.tokens.strokes.dialog, RoundedCornerShape(HavenDim.rDialog), h.primary)
                 .padding(start = 24.dp, end = 24.dp, top = 26.dp, bottom = 20.dp)
+                .onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyUp && event.key == Key.Escape) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .focusRequester(dialogFocus)
+                .focusable()
+                .semantics { paneTitle = title }
         ) {
             Text(
                 text = title,
@@ -419,10 +533,11 @@ fun HMenu(
             // One coherent transform: the menu fades while scaling out of the
             // anchor corner. The old version stacked opacity + scale + a
             // vertical slide, three competing signals for one small surface.
+            // Concept `mn{from{opacity:0;transform:scale(.85)}}`.
             enter = fadeIn(motions.enter) +
                 scaleIn(
                     animationSpec = motions.enterSpec(),
-                    initialScale = 0.92f,
+                    initialScale = 0.85f,
                     transformOrigin = TransformOrigin(if (alignEnd) 1f else 0f, 0f)
                 ),
             exit = fadeOut(motions.exit) +
@@ -437,6 +552,7 @@ fun HMenu(
                     .widthIn(min = 172.dp, max = 280.dp)
                     .clip(RoundedCornerShape(HavenDim.rMenu))
                     .background(h.surface2)
+                    .havenStroke(HavenStyle.tokens.strokes.menu, RoundedCornerShape(HavenDim.rMenu), h.border)
                     .padding(6.dp)
             ) {
                 items.forEach { item ->
@@ -444,8 +560,8 @@ fun HMenu(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .clickable {
+                            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 11.dp)))
+                            .clickable(enabled = item.enabled) {
                                 onDismiss()
                                 item.onClick()
                             }
@@ -456,18 +572,37 @@ fun HMenu(
                         Icon(
                             painter = painterResource(item.iconRes),
                             contentDescription = null,
-                            tint = if (item.danger) h.red else h.text2,
+                            tint = when {
+                                !item.enabled -> h.muted
+                                item.danger -> h.red
+                                else -> h.text2
+                            },
                             modifier = Modifier.size(18.dp)
                         )
-                        Text(
-                            text = item.label,
-                            style = HavenType.body.copy(
-                                fontWeight = FontWeight.Medium,
-                                fontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp)
-                            ),
-                            color = if (item.danger) h.red else h.text,
-                            maxLines = 2
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.label,
+                                style = HavenType.body.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp)
+                                ),
+                                color = when {
+                                    !item.enabled -> h.muted
+                                    item.danger -> h.red
+                                    else -> h.text
+                                },
+                                maxLines = 2
+                            )
+                            item.description?.let { description ->
+                                Text(
+                                    text = description,
+                                    style = HavenType.desc,
+                                    color = h.muted,
+                                    maxLines = 2,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -516,7 +651,15 @@ data class HMenuItem(
     val label: String,
     val iconRes: Int,
     val onClick: () -> Unit,
-    val danger: Boolean = false
+    val danger: Boolean = false,
+    /** Optional second line for actions whose consequence needs one sentence. */
+    val description: String? = null,
+    /**
+     * a visible-but-unavailable action (e.g. Uninstall while the app is
+     * running) stays in the menu with its reason in [description] instead of
+     * disappearing. The default keeps every existing menu actionable.
+     */
+    val enabled: Boolean = true
 )
 
 /** `.crumbs` — breadcrumb chips. */
@@ -539,26 +682,37 @@ fun HCrumbs(
                 Box(
                     modifier = Modifier
                         .height(30.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(havenShape(HavenStyle.tokens.shapes.chip))
                         .background(if (isOn) h.tint else h.surface2)
                         .clickable(enabled = !isOn) { onCrumbClick(index) }
                         .padding(horizontal = 13.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = crumbs[index],
-                        style = HavenType.small.copy(
-                            fontSize = androidx.compose.ui.unit.TextUnit(12.5f, androidx.compose.ui.unit.TextUnitType.Sp),
-                            fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Normal
-                        ),
-                        color = if (isOn) h.primary else h.text2,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // A crumb is a path segment, so it stays LTR inside the
+                    // chip even in a mirrored RTL breadcrumb. The chip order
+                    // still follows the app direction (root at the reading
+                    // start), which is why the container itself is not an LTR
+                    // island.
+                    EmbeddedLinuxSurface {
+                        Text(
+                            text = crumbs[index],
+                            style = HavenType.small.copy(
+                                fontSize = androidx.compose.ui.unit.TextUnit(12.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+                                fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Normal
+                            ),
+                            color = if (isOn) h.primary else h.text2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 if (index < crumbs.lastIndex) {
+                    // Reading-order separator: "›" points to the next crumb in
+                    // LTR, "‹" in RTL. It is a direction-bearing glyph, so it
+                    // mirrors with the breadcrumb rather than with its own
+                    // bidi character class.
                     Text(
-                        text = "›",
+                        text = if (rememberIsRtlLayout()) "‹" else "›",
                         style = HavenType.small,
                         color = h.muted,
                         modifier = Modifier.padding(start = 8.dp)
@@ -587,11 +741,16 @@ fun HGlyph(
         else -> 12f
     }
     val fontSize = if (letter.length > 1) baseSp * 0.72f else baseSp
+    val glyphShape = RoundedCornerShape(if (size >= HavenDim.glyph) HavenDim.rGlyph else if (size >= HavenDim.glyphSm) HavenDim.rGlyphSm else HavenDim.rGlyphXs)
+    // Prompt Native outlines the tile in the app colour (dashed) instead of
+    // filling it solid; the token, not the style, decides.
+    val outlined = HavenStyle.tokens.strokes.glyph.visible
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(if (size >= HavenDim.glyph) HavenDim.rGlyph else if (size >= HavenDim.glyphSm) HavenDim.rGlyphSm else HavenDim.rGlyphXs))
-            .background(color),
+            .clip(glyphShape)
+            .background(if (outlined) color.copy(alpha = 0.14f) else color)
+            .havenStroke(HavenStyle.tokens.strokes.glyph, glyphShape, color),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -601,13 +760,13 @@ fun HGlyph(
                 fontWeight = FontWeight.Bold,
                 letterSpacing = HavenType.tracking(-0.02f)
             ),
-            color = if (darkText) Color(0xFF1A1C1E) else Color.White,
+            color = if (outlined) color else if (darkText) Color(0xFF1A1C1E) else Color.White,
             maxLines = 1
         )
     }
 }
 
-/** `.banner` — the tinted What's New banner. */
+/** `.banner` — the tinted notice banner (kept as a shared Haven primitive). */
 @Composable
 fun HBanner(
     modifier: Modifier = Modifier,
@@ -620,6 +779,11 @@ fun HBanner(
             .fillMaxWidth()
             .clip(RoundedCornerShape(HavenDim.rCard))
             .background(color ?: h.tint)
+            .havenStroke(
+                HavenStyle.tokens.strokes.tint,
+                RoundedCornerShape(HavenDim.rCard),
+                if (color == null) h.primary else h.border
+            )
             .padding(start = 18.dp, end = 18.dp, top = 17.dp, bottom = 14.dp),
         content = content
     )

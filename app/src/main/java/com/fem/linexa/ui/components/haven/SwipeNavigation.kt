@@ -17,6 +17,8 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
@@ -88,7 +90,9 @@ fun Modifier.swipeNavigation(
     )
 }
 
-/** Primary-destination variant: swipes follow [HavenDestination.entries] order. */
+/** Primary-destination variant: swipes follow [HavenDestination.entries] order
+ *  in visual order. In RTL the bar is mirrored, so a right swipe advances and a
+ *  left swipe goes back; LTR keeps the original mapping. */
 @Composable
 fun Modifier.havenTabSwipe(
     current: HavenDestination,
@@ -98,14 +102,36 @@ fun Modifier.havenTabSwipe(
     // The tablet shell uses a persistent sidebar; a content swipe there would
     // compete with the two-pane navigation instead of complementing it.
     val isTablet = LocalConfiguration.current.screenWidthDp >= 840
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val next = current.ordinal + 1
+    val previous = current.ordinal - 1
     return swipeNavigation(
         enabled = enabled && !isTablet,
         onSwipeLeft = {
-            HavenDestination.entries.getOrNull(current.ordinal + 1)?.let(onSelectTab)
+            HavenDestination.entries.getOrNull(if (isRtl) previous else next)?.let(onSelectTab)
         },
         onSwipeRight = {
-            HavenDestination.entries.getOrNull(current.ordinal - 1)?.let(onSelectTab)
+            HavenDestination.entries.getOrNull(if (isRtl) next else previous)?.let(onSelectTab)
         }
+    )
+}
+
+/**
+ * A forward/backward sibling-tab swipe, expressed in reading order rather than
+ * physical left/right. Compose tabs and segmented controls lay out from the
+ * start edge, so the physical swipe that means "next" flips in RTL.
+ */
+@Composable
+fun Modifier.forwardBackwardSwipe(
+    enabled: Boolean = true,
+    onForward: () -> Unit,
+    onBackward: () -> Unit
+): Modifier {
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    return swipeNavigation(
+        enabled = enabled,
+        onSwipeLeft = { if (isRtl) onBackward() else onForward() },
+        onSwipeRight = { if (isRtl) onForward() else onBackward() }
     )
 }
 

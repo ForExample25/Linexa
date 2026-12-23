@@ -9,7 +9,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * §1.146 — resolution against the **real shipped profiles**, using signal sets
+ * resolution against the **real shipped profiles**, using signal sets
  * taken from the actual test images.
  *
  * Every fixture below mirrors a verified archive rather than an invented one,
@@ -158,7 +158,7 @@ class RootFsProfileResolverTest {
 
     @Test
     fun anUnknownArchiveGetsTheGenericPlanRatherThanDebiansHardcodedOne() {
-        // The substantive half of §1.146: before it, an undetected archive was
+        // The substantive half of: before it, an undetected archive was
         // still pushed through Debian-shaped requirements.
         val resolution = RootFsProfileResolver.resolve(
             ArchiveSignals(presentPaths = setOf("etc", "usr")),

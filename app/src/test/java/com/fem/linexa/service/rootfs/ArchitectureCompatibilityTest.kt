@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.147 — architecture gate.
+ * architecture gate.
  *
  * The gate exists to fail an install during analysis rather than after a
  * multi-minute extraction. Its dangerous edge is false rejection, so unknown

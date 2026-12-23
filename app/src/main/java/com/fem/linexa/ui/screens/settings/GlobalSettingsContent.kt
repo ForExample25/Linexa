@@ -5,10 +5,10 @@ import com.fem.linexa.domain.settings.ColorTheme
 import com.fem.linexa.domain.settings.ThemeMode
 
 /**
- * UI/UX Phase 4 — what the Global Settings rows *say*, as a pure Compose-free type.
+ * UI/UX — what the Global Settings rows *say*, as a pure Compose-free type.
  *
- * Same rationale as [com.fem.linexa.ui.components.WorkspaceCardContent] (§1.127(c))
- * and [com.fem.linexa.ui.screens.home.HomeChromeState] (§1.128(c)): the interesting
+ * Same rationale as [com.fem.linexa.ui.components.WorkspaceCardContent] ((c))
+ * and [com.fem.linexa.ui.screens.home.HomeChromeState] ((c)): the interesting
  * cases here are decided by data the developer's device happens to have, so stating
  * them in a composable means verifying them by looking at a screenshot of one
  * install. The cases that actually matter:

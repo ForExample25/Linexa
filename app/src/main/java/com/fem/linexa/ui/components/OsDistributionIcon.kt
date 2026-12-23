@@ -1,5 +1,7 @@
 package com.fem.linexa.ui.components
 
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -74,14 +76,14 @@ fun DistroGlyph(
  *
  * Every fallback is reachable at runtime and none is a failure path: a declared
  * preview that is missing, unreadable, outside the rootfs or not decodable
- * yields null (§1.121 is fail-open by contract) and this renders what it
- * rendered before §1.121. [previewFile] defaults to null so the pre-existing
+ * yields null (is fail-open by contract) and this renders what it
+ * rendered before [previewFile] defaults to null so the pre-existing
  * call sites — and every workspace with no declared preview — are unchanged.
  *
  * @param previewFile a preview **already resolved** for this workspace by
  *   [com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata.previewImage]. This
  *   composable never resolves a path itself: containment has to be re-verified
- *   against the live filesystem on every read (§1.121(b)), which is not
+ *  against the live filesystem on every read ((b)), which is not
  *   something to do inside composition, and taking a `File` rather than a
  *   `String` makes it impossible to pass an unvalidated author string here.
  */
@@ -105,7 +107,7 @@ fun DistroAvatar(
             contentDescription = null,
             modifier = Modifier
                 .size(size.dp)
-                .clip(RoundedCornerShape(16.dp)),
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.GLYPH, 16.dp))),
             contentScale = ContentScale.Crop
         )
     } else {

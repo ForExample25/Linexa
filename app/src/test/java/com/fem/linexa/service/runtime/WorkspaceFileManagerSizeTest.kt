@@ -13,7 +13,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * P0-2 / P0-3 (2026-11-23 performance remediation): real-tree measurements
+ *  / (2026-11-23 performance remediation): real-tree measurements
  * behind [WorkspaceFileManager].
  *
  *  - one workspace-base walk answers both totals (no second recursive walk),

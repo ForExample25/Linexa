@@ -1,7 +1,7 @@
 package com.fem.linexa.data.repository
 
 /**
- * Phase 9C (OPT-ARCH-003) — the workspace repository's secret vocabulary.
+ * the workspace repository's secret vocabulary.
  *
  * Carved out of `WorkspaceRepositoryImpl` next to [WorkspaceDiskStore] so
  * the repository's read/write paths name the (de)cryption step as a

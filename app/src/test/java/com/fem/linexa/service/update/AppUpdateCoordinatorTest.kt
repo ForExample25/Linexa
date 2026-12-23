@@ -20,6 +20,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
+
+private val UPDATE_PAYLOAD = ByteArray(4096)
+private val UPDATE_PAYLOAD_SHA256: String = MessageDigest.getInstance("SHA-256")
+    .digest(UPDATE_PAYLOAD)
+    .joinToString("") { "%02x".format(it) }
 
 /**
  * The coordinator's complete state machine, against fakes for every
@@ -50,18 +56,21 @@ class AppUpdateCoordinatorTest {
     private val asset = GithubReleaseAsset(
         name = "app-release.apk",
         downloadUrl = "https://github.com/ForExample25/Linexa/releases/download/v0.2.0/app-release.apk",
-        sizeBytes = 4096L
+        sizeBytes = UPDATE_PAYLOAD.size.toLong(),
+        sha256Hex = UPDATE_PAYLOAD_SHA256
     )
 
     private fun release(
         tag: String,
         prerelease: Boolean = false,
-        withApk: Boolean = true
+        withApk: Boolean = true,
+        declaredVersionCode: Int? = null
     ): GithubRelease = GithubRelease(
         tagName = tag,
         displayName = "Linexa $tag",
         isPrerelease = prerelease,
         publishedAtMs = 1_700_000_000_000L,
+        declaredVersionCode = declaredVersionCode,
         notes = "Notes for $tag",
         assets = if (withApk) listOf(asset) else emptyList()
     )
@@ -109,12 +118,12 @@ class AppUpdateCoordinatorTest {
 
     /** Scriptable download: progress hook, hang mode, outcome factory. */
     private class FakeDownloader : ApkUpdateDownloader {
-        // Writes the asset's DECLARED size by default — the coordinator's
-        // validator checks file length against `asset.sizeBytes`, so a
-        // undersized fake would (correctly) fail verification.
+        // Writes the real test payload by default — the coordinator's
+        // validator checks the file length and recomputed SHA-256 against the
+        // asset metadata, so a fake must match both.
         var factory: (File) -> ApkUpdateDownloader.Outcome = { file ->
-            file.writeBytes(ByteArray(4096))
-            ApkUpdateDownloader.Outcome.Success(file, "a".repeat(64))
+            file.writeBytes(UPDATE_PAYLOAD.copyOf())
+            ApkUpdateDownloader.Outcome.Success(file, UPDATE_PAYLOAD_SHA256)
         }
         var hang = false
         var started = 0
@@ -197,7 +206,6 @@ class AppUpdateCoordinatorTest {
             appVersionProvider = object : AppVersionProvider {
                 override val versionCode: Int = versionCode
                 override val versionName: String? = versionName
-                override val isFirstInstall: Boolean = false
             },
             updatesDir = dir,
             scope = scope
@@ -400,6 +408,59 @@ class AppUpdateCoordinatorTest {
         assertTrue(bundle.updatesDir.listFiles()!!.none { it.name.endsWith(".apk") })
     }
 
+    @Test
+    fun aDownloadWhoseBytesDoNotMatchTheDeclaredDigestIsRejectedAndDeleted() {
+        val bundle = newBundle()
+        offerUpdate(bundle)
+        val tampered = UPDATE_PAYLOAD.copyOf().also { it[0] = 1 }
+        bundle.downloader.factory = { file ->
+            file.writeBytes(tampered)
+            ApkUpdateDownloader.Outcome.Success(file, UPDATE_PAYLOAD_SHA256)
+        }
+        bundle.coordinator.startDownload()
+        val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
+        assertEquals(DownloadFailureKind.VERIFY, state.kind)
+        assertEquals("DIGEST_MISMATCH", state.detail)
+        assertTrue(bundle.updatesDir.listFiles()!!.none { it.name.endsWith(".apk") })
+    }
+
+    @Test
+    fun aDownloadWithMissingAssetDigestIsRejectedAndDeleted() {
+        // The fake downloader bypasses the downloader's own precheck, so the
+        // coordinator's pre-install validator is the last line of defence.
+        val noDigestAsset = asset.copy(sha256Hex = null)
+        val releaseNoDigest = release("v0.2.0").copy(assets = listOf(noDigestAsset))
+        val bundle = newBundle(releases = listOf(releaseNoDigest))
+        offerUpdate(bundle)
+        bundle.coordinator.startDownload()
+        val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
+        assertEquals(DownloadFailureKind.VERIFY, state.kind)
+        assertEquals("MISSING_DIGEST", state.detail)
+        assertTrue(bundle.updatesDir.listFiles()!!.none { it.name.endsWith(".apk") })
+    }
+
+    @Test
+    fun aDownloadForAWrongDeclaredVersionCodeIsRejected() {
+        val bundle = newBundle(releases = listOf(release("v0.3.0", declaredVersionCode = 3)))
+        offerUpdate(bundle)
+        bundle.coordinator.startDownload()
+        val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
+        assertEquals(DownloadFailureKind.VERIFY, state.kind)
+        assertEquals("VERSION_MISMATCH", state.detail)
+        assertTrue(bundle.updatesDir.listFiles()!!.none { it.name.endsWith(".apk") })
+    }
+
+    @Test
+    fun aDownloadForAWrongTagVersionWithoutMarkerIsRejected() {
+        val bundle = newBundle(releases = listOf(release("v0.3.0")))
+        offerUpdate(bundle)
+        bundle.coordinator.startDownload()
+        val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
+        assertEquals(DownloadFailureKind.VERIFY, state.kind)
+        assertEquals("VERSION_MISMATCH", state.detail)
+        assertTrue(bundle.updatesDir.listFiles()!!.none { it.name.endsWith(".apk") })
+    }
+
     // ── Install & the permission gate ──────────────────────────────────────
 
     @Test
@@ -437,6 +498,41 @@ class AppUpdateCoordinatorTest {
         bundle.coordinator.installUpdate()
         val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
         assertEquals(DownloadFailureKind.VERIFY, state.kind)
+    }
+
+    @Test
+    fun anInstallTimeTamperIsRejectedBeforeTheInstallerRuns() {
+        val bundle = newBundle()
+        offerUpdate(bundle)
+        download(bundle)
+        val file = (bundle.coordinator.state.value as AppUpdateUiState.Downloaded).file
+        val tampered = UPDATE_PAYLOAD.copyOf().also { it[100] = 9 }
+        file.writeBytes(tampered)
+
+        bundle.coordinator.installUpdate()
+
+        val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
+        assertEquals(DownloadFailureKind.VERIFY, state.kind)
+        assertEquals("DIGEST_MISMATCH", state.detail)
+        assertEquals(0, bundle.installer.installCalls)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun anInstallTimeTruncationIsRejectedBeforeTheInstallerRuns() {
+        val bundle = newBundle()
+        offerUpdate(bundle)
+        download(bundle)
+        val file = (bundle.coordinator.state.value as AppUpdateUiState.Downloaded).file
+        file.writeBytes(UPDATE_PAYLOAD.copyOf(100))
+
+        bundle.coordinator.installUpdate()
+
+        val state = bundle.coordinator.state.value as AppUpdateUiState.DownloadFailed
+        assertEquals(DownloadFailureKind.VERIFY, state.kind)
+        assertEquals("SIZE_MISMATCH", state.detail)
+        assertEquals(0, bundle.installer.installCalls)
+        assertFalse(file.exists())
     }
 
     @Test
@@ -500,6 +596,45 @@ class AppUpdateCoordinatorTest {
         assertEquals("v0.2.0", state.release.tagName)
         assertEquals(originalFile.absolutePath, state.file.absolutePath)
         assertEquals(0, second.api.calls)
+    }
+
+    @Test
+    fun aTamperedRestoredApkIsRejectedDeletedAndStaysAnOffer() {
+        val sharedPrefs = FakePrefs()
+        val sharedDir = tmp.newFolder("updates")
+        val first = newBundle(prefs = sharedPrefs, updatesDir = sharedDir)
+        offerUpdate(first)
+        download(first)
+        val downloaded = (first.coordinator.state.value as AppUpdateUiState.Downloaded).file
+        downloaded.writeBytes(UPDATE_PAYLOAD.copyOf().also { it[0] = 7 })
+
+        val second = newBundle(prefs = sharedPrefs, updatesDir = sharedDir)
+
+        assertTrue(
+            "expected UpdateAvailable after tampered restore but was ${second.coordinator.state.value::class.simpleName}",
+            second.coordinator.state.value is AppUpdateUiState.UpdateAvailable
+        )
+        assertEquals(0, second.api.calls)
+        assertFalse(downloaded.exists())
+    }
+
+    @Test
+    fun aRestoredRecordWithMissingDigestIsNotOfferedAndIsDeleted() {
+        val sharedPrefs = FakePrefs()
+        val sharedDir = tmp.newFolder("updates")
+        val first = newBundle(prefs = sharedPrefs, updatesDir = sharedDir)
+        offerUpdate(first)
+        download(first)
+        val downloaded = (first.coordinator.state.value as AppUpdateUiState.Downloaded).file
+        sharedPrefs.record = AppUpdateReleaseRecord(
+            release("v0.2.0"),
+            asset.copy(sha256Hex = null)
+        )
+
+        val second = newBundle(prefs = sharedPrefs, updatesDir = sharedDir)
+
+        assertTrue(second.coordinator.state.value is AppUpdateUiState.UpdateAvailable)
+        assertFalse(downloaded.exists())
     }
 
     @Test

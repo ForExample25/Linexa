@@ -1,11 +1,14 @@
 package com.fem.linexa.service.runtime.features
 
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import com.fem.linexa.core.logging.Logger
 import java.io.File
 import java.io.InputStream
 
 /**
- * §1.113 — the seam [WorkspaceAudioSupervisor] reads a workspace's PCM through.
+ * the seam [WorkspaceAudioSupervisor] reads a workspace's PCM through.
  *
  * Separate from [AudioSink] because the two ends fail differently and are faked
  * differently: the sink is Android (`AudioTrack`), while this is a **blocking
@@ -27,10 +30,16 @@ interface AudioSource {
 
     /** Block until a writer appears, then return its stream — see the kdoc. */
     fun open(): InputStream?
+
+    /**
+     * Wake an [open] that is still waiting for a writer. Cancelling the pump's
+     * coroutine cannot interrupt that wait. Harmless when nothing is waiting.
+     */
+    fun unblock() {}
 }
 
 /**
- * §1.113 — the real [AudioSource]: a FIFO in the workspace's rootfs.
+ * the real [AudioSource]: a FIFO in the workspace's rootfs.
  *
  * `FileInputStream` on a FIFO is exactly the blocking-open behavior the seam
  * documents, so this implementation is a thin wrapper — its whole job is to be
@@ -63,6 +72,17 @@ class FifoAudioSource(
         } catch (e: Exception) {
             Logger.d(TAG, "audio FIFO open failed (${fifo.path}): ${e.message}")
             null
+        }
+    }
+
+    override fun unblock() {
+        try {
+            // Opening the write end releases a reader parked in open(2). With
+            // O_NONBLOCK this fails with ENXIO instead of waiting when there is
+            // no reader.
+            Os.close(Os.open(fifo.path, OsConstants.O_WRONLY or OsConstants.O_NONBLOCK, 0))
+        } catch (e: ErrnoException) {
+            Logger.d(TAG, "audio FIFO unblock skipped (${fifo.path}): ${e.message}")
         }
     }
 

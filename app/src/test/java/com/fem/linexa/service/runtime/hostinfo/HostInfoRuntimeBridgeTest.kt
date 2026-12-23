@@ -39,8 +39,8 @@ import org.mockito.Mockito
  * emits variables for facts the provider cannot know.
  *
  * 2026-08-27 expansion adds coverage for: network telemetry files, the
- * `/run/linexa/hostinfo.conf` feed, read-only overlay modes (Phase 12) and
- * environment-tick-driven LIVE stats (Phase 5).
+ * `/run/linexa/hostinfo.conf` feed, read-only overlay modes and
+ * environment-tick-driven LIVE stats.
  */
 class HostInfoRuntimeBridgeTest {
 
@@ -152,7 +152,7 @@ class HostInfoRuntimeBridgeTest {
             File(procDir, ".loadavg").readText().trim()
         )
 
-        // Phase 12: every overlay lands OWNER-READ-ONLY (no write-through).
+        // every overlay lands OWNER-READ-ONLY (no write-through).
         for (name in listOf("stat", "uptime", "loadavg", "version", "vmstat")) {
             val perms = Files.getPosixFilePermissions(File(procDir, ".$name").toPath())
             assertFalse(".$name must not be writable",
@@ -329,7 +329,7 @@ class HostInfoRuntimeBridgeTest {
 
     @Test
     fun `overlay-only refresh skips the feed and still restores a deleted overlay`() = runBlocking {
-        // LINEXA-PERF-001: only feed ticks pay for the full host collection and
+        // only feed ticks pay for the full host collection and
         // the /run/linexa/hostinfo.conf rewrite.
         val bridge = bridgeOf(StubHostInfoSources(device, cpu))
         val feed = File(File(rootfs, "run"), "linexa/hostinfo.conf")

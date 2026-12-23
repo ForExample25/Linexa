@@ -1,6 +1,9 @@
 package com.fem.linexa.core.i18n
 
+import com.fem.linexa.domain.settings.AppLanguage
 import java.io.File
+import java.util.Locale
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -89,5 +92,49 @@ class AppLocaleContextSourceTest {
         assertTrue(locale.contains("while (current is ContextWrapper)"))
         assertTrue(locale.contains("current = current.baseContext"))
         assertTrue(locale.contains("return current as? Activity"))
+    }
+
+    @Test
+    fun everyLanguageResolvesToItsLocale() {
+        val expected = mapOf(
+            AppLanguage.ENGLISH to "en",
+            AppLanguage.PERSIAN to "fa",
+            AppLanguage.CHINESE to "zh",
+            AppLanguage.HINDI to "hi",
+            AppLanguage.RUSSIAN to "ru",
+            AppLanguage.ARABIC to "ar",
+            AppLanguage.GERMAN to "de",
+            AppLanguage.FRENCH to "fr",
+            AppLanguage.SPANISH to "es",
+            AppLanguage.PORTUGUESE to "pt",
+            AppLanguage.JAPANESE to "ja",
+            AppLanguage.SYSTEM to "en"
+        )
+        for ((language, tag) in expected) {
+            assertEquals(
+                "$language must resolve to locale $tag",
+                Locale(tag),
+                AppLocale.localeFor(language)
+            )
+        }
+    }
+
+    @Test
+    fun rtlLanguagesAreMappedOnlyByTheCentralResolver() {
+        assertEquals(AppLayoutDirection.RTL, AppLocale.layoutDirectionFor(AppLanguage.ARABIC))
+        assertEquals(AppLayoutDirection.RTL, AppLocale.layoutDirectionFor(AppLanguage.PERSIAN))
+        for (language in listOf(
+            AppLanguage.ENGLISH, AppLanguage.GERMAN, AppLanguage.FRENCH,
+            AppLanguage.SPANISH, AppLanguage.PORTUGUESE, AppLanguage.JAPANESE,
+            AppLanguage.CHINESE, AppLanguage.HINDI, AppLanguage.RUSSIAN
+        )) {
+            assertEquals(language.name, AppLayoutDirection.LTR, AppLocale.layoutDirectionFor(language))
+        }
+        assertTrue(
+            "the config direction must follow the selected locale",
+            Regex("setLayoutDirection\\(locale\\)").containsMatchIn(
+                source("core/i18n/AppLocale.kt")
+            )
+        )
     }
 }

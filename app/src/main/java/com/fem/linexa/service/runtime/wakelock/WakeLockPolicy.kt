@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.wakelock
 
 /**
- * §1.142 — the pure half of the Workspace-runtime wake lock (§1.100(5)).
+ * the pure half of the Workspace-runtime wake lock ((5)).
  *
  * Everything that decides *whether* a lock is taken, *whose* it is and *when it
  * must be gone* lives here, with no Android type in sight, because the whole
@@ -12,7 +12,7 @@ package com.fem.linexa.service.runtime.wakelock
  * Three rules, and all three are load-bearing:
  *
  * 1. **There is at most ONE holder, process-wide.** Not "one per workspace" —
- *    §3.2's settled policy is that exactly one workspace runs at a time, so a
+ *  's settled policy is that exactly one workspace runs at a time, so a
  *    second holder could only ever be a leak from a workspace that is already
  *    gone. A request naming a different workspace is therefore a [Decision.Replace]
  *    (release then acquire), never an addition.
@@ -25,7 +25,7 @@ package com.fem.linexa.service.runtime.wakelock
  *
  * The ceiling is deliberately not "until the workspace stops": a workspace
  * session is entered and left by hand and can legitimately stay Running for
- * hours (§1.100(5)), so binding the lock to the session's lifetime would be a
+ * hours ((5)), so binding the lock to the session's lifetime would be a
  * lock with no bound at all, which is the outcome this record exists to refuse.
  */
 object WakeLockPolicy {

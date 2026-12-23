@@ -7,17 +7,17 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.124 structural guard for the avatar's rendering precedence.
+ *  structural guard for the avatar's rendering precedence.
  *
  * Why a source test rather than a behavioural one: asserting that
  * [DistroAvatar] draws the declared preview needs Compose UI testing
  * (`ui-test-junit4`) or Robolectric, and neither is available in this repo —
  * `app/src/androidTest` does not exist and the offline module cache has no
  * `androidx.test`. The alternative to a source test is *no* coverage of the one
- * decision §1.124 exists to make, which is worse: the whole point of the change
+ * decision exists to make, which is worse: the whole point of the change
  * is that the image's own artwork outranks a glyph Linexa guessed from a catalog
  * id, and a well-meaning refactor reordering those branches would silently
- * restore the pre-§1.121 rendering with every other test still green.
+ * restore the pre- rendering with every other test still green.
  *
  * Same technique and rationale as `WorkspaceSettingsAccessSourceTest` and
  * `LifecycleConformanceSourceTest`.
@@ -47,7 +47,7 @@ class DistroAvatarPreviewSourceTest {
     /**
      * [DistroAvatar]'s own body.
      *
-     * §1.133 moved [DistroGlyph] into this file (the workspace app bar's leading
+     *  moved [DistroGlyph] into this file (the workspace app bar's leading
      * slot needs the same mark), so the file now declares two renderings and the
      * *branch-order* assertions below have to be scoped to the one whose contract
      * is an order — the glyph half deliberately has no preview branch at all,
@@ -76,13 +76,13 @@ class DistroAvatarPreviewSourceTest {
     @Test
     fun thePreviewParameterDefaultsToNullSoExistingCallSitesAreUnchanged() {
         // Every workspace without a declared preview, and the catalog sheet's
-        // avatar, must keep rendering exactly what they rendered before §1.121.
+        // avatar, must keep rendering exactly what they rendered before
         assertTrue(avatar.contains("previewFile: File? = null"))
     }
 
     @Test
     fun theDeclaredPreviewOutranksTheDistroGlyphAndTheLetter() {
-        // §1.121: the preview wins. The fallback below it is the DistroGlyph call,
+        // the preview wins. The fallback below it is the DistroGlyph call,
         // which itself renders branded-glyph-or-letter (see theSmallGlyphIsTheGlyphOrLetterHalfOnly).
         // (2026-08-29: the former inline `else if (iconRes != null)` branch was folded
         // into DistroGlyph; this test follows the current shape.)
@@ -97,7 +97,7 @@ class DistroAvatarPreviewSourceTest {
 
     @Test
     fun theSmallGlyphIsTheGlyphOrLetterHalfOnly() {
-        // §1.127/§1.133: DistroGlyph must NOT gain a preview branch. Its callers
+        // DistroGlyph must NOT gain a preview branch. Its callers
         // (the Home card's identity line, the workspace app bar) are places where
         // the preview is either already shown full-width or deliberately not shown
         // at all — rendering it again in a 32dp tile is the defect this separation
@@ -112,7 +112,7 @@ class DistroAvatarPreviewSourceTest {
 
     @Test
     fun bothFallbacksSurviveTheChange() {
-        // §1.121's contract is that a rejected preview is *no preview*, not an
+        // 's contract is that a rejected preview is *no preview*, not an
         // error — which is only true if both older renderings still exist.
         assertTrue(
             "the branded distro glyph must still be rendered (via DistroGlyph)",
@@ -127,7 +127,7 @@ class DistroAvatarPreviewSourceTest {
     @Test
     fun theAvatarNeverResolvesAPathItself() {
         // Resolution re-canonicalizes against the live filesystem on every read
-        // (§1.121(b)) and belongs on the ViewModel's IO dispatcher. Doing it in
+        // ((b)) and belongs on the ViewModel's IO dispatcher. Doing it in
         // composition would put a stat + canonicalize on the main thread and,
         // worse, invite a String overload.
         assertFalse(
@@ -160,7 +160,7 @@ class DistroAvatarPreviewSourceTest {
 
     @Test
     fun theLoaderIntroducesNoImageLoadingDependency() {
-        // §1.124(a): the build must resolve --offline, and the offline module
+        // (a): the build must resolve --offline, and the offline module
         // cache contains exactly the current graph. A new coordinate here does
         // not make the build slower, it makes it fail.
         val loader = source("src/main/java/com/fem/linexa/ui/components/RootFsPreviewLoader.kt")
@@ -174,7 +174,7 @@ class DistroAvatarPreviewSourceTest {
 
     @Test
     fun theHomePipelineDoesNotResolveAnUnrenderedPreview() {
-        // PERF-005 (performance remediation 2026-11-23): `Workspace.previewImage`
+        //  (performance remediation 2026-11-23): `Workspace.previewImage`
         // was populated on every enrichment pass but no composable ever read it —
         // `HavenWorkspaceCard` renders the distro glyph. One canonicalize +
         // `exists()` per workspace, on IO, on every Home visit, for a `File` that

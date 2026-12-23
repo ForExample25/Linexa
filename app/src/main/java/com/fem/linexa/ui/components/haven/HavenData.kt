@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -39,12 +40,15 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fem.linexa.ui.theme.haven.HavenColors
 import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenScript
+import com.fem.linexa.ui.theme.haven.HavenStyle
 import com.fem.linexa.ui.theme.haven.HavenType
 import com.fem.linexa.ui.theme.haven.HavenTheme
 
@@ -99,23 +103,37 @@ fun HPill(
     modifier: Modifier = Modifier,
     color: Color = HavenTheme.colors.muted,
     container: Color = HavenTheme.colors.surface2,
-    withDot: Boolean = true
+    withDot: Boolean = true,
+    /** 2 keeps long status pills readable; single-line headers pass 1. */
+    maxLines: Int = 2,
+    /** Tighter padding and dot for status pills that sit beside card content. */
+    compact: Boolean = false
 ) {
     Row(
         modifier = modifier
             .heightIn(min = HavenDim.pillH)
-            .clip(RoundedCornerShape(50))
-            .background(container)
-            .padding(horizontal = 12.dp, vertical = 5.dp),
+            .clip(havenShape(HavenStyle.tokens.shapes.status))
+            .background(if (HavenStyle.tokens.strokes.status.visible) Color.Transparent else container)
+            .havenStroke(
+                HavenStyle.tokens.strokes.status,
+                havenShape(HavenStyle.tokens.shapes.status),
+                // `.pl.g`: a "good" (primary-coloured) pill carries a primary border.
+                if (color == HavenTheme.colors.primary) HavenTheme.colors.primary else HavenTheme.colors.border
+            )
+            .padding(
+                horizontal = if (compact) 9.dp else 12.dp,
+                vertical = if (compact) 3.dp else 5.dp
+            ),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp)
     ) {
-        if (withDot) HDot(color = color, size = 6f)
+        if (withDot) HDot(color = color, size = if (compact) 5f else 6f)
         Text(
             text = text,
             style = HavenType.small.copy(fontWeight = FontWeight.SemiBold),
             color = color,
-            maxLines = 2
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -134,8 +152,9 @@ fun HChip(
     // selection token (Motion.kt) instead of snapping; reduced motion
     // collapses the tween to an instant switch.
     val motions = LocalHavenMotions.current
+    val bracketed = havenBracketedChips && !HavenScript.isArabicScript
     val bg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (selected) h.tint else h.surface2,
+        targetValue = if (HavenStyle.tokens.type.bracketedChips) Color.Transparent else if (selected) h.tint else h.surface2,
         animationSpec = motions.selection,
         label = "chip-bg"
     )
@@ -150,7 +169,7 @@ fun HChip(
         modifier = modifier
             .heightIn(min = HavenDim.chipH)
             .havenPressScale(interaction, enabled = enabled)
-            .clip(RoundedCornerShape(50))
+            .clip(havenShape(HavenStyle.tokens.shapes.chip))
             .background(bg)
             .clickable(
                 interactionSource = interaction,
@@ -158,9 +177,13 @@ fun HChip(
                 enabled = enabled,
                 onClick = onClick
             )
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = if (havenBracketedChips) 10.dp else 14.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // `[ label ]` is decoration only (D7): the brackets are separate text
+        // nodes cleared from semantics, so TalkBack and tests read just the
+        // label; they are omitted for Arabic-script text.
+        if (bracketed) ChipBracket("[ ", if (enabled) fg else fg.copy(alpha = 0.4f))
         Text(
             text = label,
             style = HavenType.desc.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
@@ -168,10 +191,23 @@ fun HChip(
             textAlign = TextAlign.Center,
             maxLines = 2
         )
+        if (bracketed) ChipBracket(" ]", if (enabled) fg else fg.copy(alpha = 0.4f))
     }
 }
 
 /** Category chip — the NEW/IMPROVED/FIXED/CHANGED/PERFORMANCE tags of What's New. */
+/** Visual-only chip bracket: never part of the accessibility tree. */
+@Composable
+private fun ChipBracket(text: String, color: Color) {
+    Text(
+        text = text,
+        style = HavenType.desc,
+        color = color,
+        maxLines = 1,
+        modifier = Modifier.clearAndSetSemantics { }
+    )
+}
+
 enum class HavenCatKind { NEW, IMPROVED, FIXED, CHANGED, PERFORMANCE }
 
 /** Maps a domain [com.fem.linexa.domain.whatsnew.ChangeCategory] onto the chip kinds. */
@@ -184,25 +220,39 @@ fun HCatKindOf(category: com.fem.linexa.domain.whatsnew.ChangeCategory): HavenCa
 }
 
 @Composable
-fun HCatChip(kind: HavenCatKind, modifier: Modifier = Modifier) {
+fun HCatChip(
+    kind: HavenCatKind,
+    modifier: Modifier = Modifier,
+    /**
+     * Overrides the fixed furniture label. Callers that already resolved a
+     * localized category string pass it here; default resolution below keeps
+     * every other call site localized too.
+     */
+    label: String? = null
+) {
     val h = HavenTheme.colors
-    val (bg, fg, label) = when (kind) {
-        HavenCatKind.NEW -> Triple(h.tint, h.primary, "NEW")
-        HavenCatKind.IMPROVED -> Triple(h.blueTint, h.blue, "IMPROVED")
-        HavenCatKind.FIXED -> Triple(h.amberTint, h.amber, "FIXED")
-        HavenCatKind.CHANGED -> Triple(if (h.isDark) Color.White.copy(alpha = 0.07f) else Color(0xFFECEAE5), h.text2, "CHANGED")
-        HavenCatKind.PERFORMANCE -> Triple(h.blueTint, h.blue, "PERFORMANCE")
+    val (bg, fg, defaultLabel) = when (kind) {
+        HavenCatKind.NEW -> Triple(h.tint, h.primary, stringResource(com.fem.linexa.R.string.whats_new_category_new))
+        HavenCatKind.IMPROVED -> Triple(h.blueTint, h.blue, stringResource(com.fem.linexa.R.string.whats_new_category_improved))
+        HavenCatKind.FIXED -> Triple(h.amberTint, h.amber, stringResource(com.fem.linexa.R.string.whats_new_category_fixed))
+        HavenCatKind.CHANGED -> Triple(
+            if (h.isDark) Color.White.copy(alpha = 0.07f) else Color(0xFFECEAE5),
+            h.text2,
+            stringResource(com.fem.linexa.R.string.whats_new_category_changed)
+        )
+        HavenCatKind.PERFORMANCE -> Triple(h.blueTint, h.blue, stringResource(com.fem.linexa.R.string.whats_new_category_performance))
     }
+    val text = label ?: defaultLabel
     Box(
         modifier = modifier
             .height(HavenDim.chipCatH)
-            .clip(RoundedCornerShape(50))
+            .clip(havenShape(HavenStyle.tokens.shapes.chip))
             .background(bg)
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
-            text = label,
+            text = if (HavenScript.isArabicScript) text else text.uppercase(),
             style = HavenType.small.copy(fontWeight = FontWeight.Bold, letterSpacing = HavenType.tracking(0.08f)),
             color = fg,
             fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp)
@@ -233,6 +283,7 @@ fun HBadge(
             .height(30.dp)
             .clip(RoundedCornerShape(HavenDim.rBadge))
             .background(if (enabled) bg else bg.copy(alpha = 0.32f))
+            .havenStroke(HavenStyle.tokens.strokes.status, RoundedCornerShape(HavenDim.rBadge), fg)
             .then(
                 if (onClick != null && enabled) {
                     Modifier.clickable(
@@ -290,20 +341,28 @@ fun HSectionHeader(
 @Composable
 fun HStorageBar(fraction: Float, modifier: Modifier = Modifier, color: Color = HavenTheme.colors.primary) {
     val h = HavenTheme.colors
+    val blocks = HavenStyle.tokens.controls.blockBars
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(HavenDim.storageBarH)
-            .clip(RoundedCornerShape(50))
-            .background(h.surface2)
+            .then(
+                if (blocks) {
+                    Modifier.blockSegmentedBar(fraction, h.surface3, color)
+                } else {
+                    Modifier.clip(havenShape(HavenStyle.tokens.shapes.rail)).background(h.surface2)
+                }
+            )
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                .height(HavenDim.storageBarH)
-                .clip(RoundedCornerShape(50))
-                .background(color)
-        )
+        if (!blocks) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(HavenDim.storageBarH)
+                    .clip(havenShape(HavenStyle.tokens.shapes.rail))
+                    .background(color)
+            )
+        }
     }
 }
 
@@ -325,21 +384,32 @@ fun HProgress(
         animationSpec = motions.progress,
         label = "haven-prog"
     ).value
+    val blocks = HavenStyle.tokens.controls.blockBars
+    val railShape = havenShape(HavenStyle.tokens.shapes.rail)
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
-            .clip(RoundedCornerShape(50))
-            .background(h.surface2)
+            .then(
+                if (blocks) {
+                    // Block-segmented rail (concept `.rl`): the track and the
+                    // determinate fill are drawn together, draw-phase only.
+                    Modifier.blockSegmentedBar(if (fraction != null) animated else 0f, h.surface3, color)
+                } else {
+                    Modifier.clip(railShape).background(h.surface2)
+                }
+            )
     ) {
         if (fraction != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(animated)
-                    .height(height)
-                    .clip(RoundedCornerShape(50))
-                    .background(color)
-            )
+            if (!blocks) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(animated)
+                        .height(height)
+                        .clip(railShape)
+                        .background(color)
+                )
+            }
         } else {
             // `.ind` — a ~38% segment sweeping the rail end to end. Reduced
             // motion renders the same segment at the rail's start, where its
@@ -362,8 +432,13 @@ fun HProgress(
                     .offset(x = androidx.compose.ui.unit.Dp(sweep * 240f))
                     .fillMaxWidth(0.38f)
                     .height(height)
-                    .clip(RoundedCornerShape(50))
-                    .background(color)
+                    .then(
+                        if (blocks) {
+                            Modifier.blockSegmentedBar(1f, Color.Transparent, color)
+                        } else {
+                            Modifier.clip(railShape).background(color)
+                        }
+                    )
             )
         }
     }
@@ -532,20 +607,28 @@ fun HCoreBar(label: String, fraction: Float, modifier: Modifier = Modifier) {
             color = h.muted,
             modifier = Modifier.width(22.dp)
         )
+        val blocks = HavenStyle.tokens.controls.blockBars
         Box(
             modifier = Modifier
                 .weight(1f)
                 .height(HavenDim.coreBarH)
-                .clip(RoundedCornerShape(50))
-                .background(h.surface2)
+                .then(
+                    if (blocks) {
+                        Modifier.blockSegmentedBar(fraction, h.surface3, h.primary.copy(alpha = 0.85f))
+                    } else {
+                        Modifier.clip(havenShape(HavenStyle.tokens.shapes.rail)).background(h.surface2)
+                    }
+                )
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                    .height(HavenDim.coreBarH)
-                    .clip(RoundedCornerShape(50))
-                    .background(h.primary.copy(alpha = 0.85f))
-            )
+            if (!blocks) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                        .height(HavenDim.coreBarH)
+                        .clip(havenShape(HavenStyle.tokens.shapes.rail))
+                        .background(h.primary.copy(alpha = 0.85f))
+                )
+            }
         }
         Text(
             text = "${(fraction * 100).toInt()}%",

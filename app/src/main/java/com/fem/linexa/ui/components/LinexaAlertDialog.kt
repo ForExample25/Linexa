@@ -1,19 +1,15 @@
 package com.fem.linexa.ui.components
 
-import androidx.compose.foundation.layout.BoxWithConstraints
+import com.fem.linexa.ui.components.haven.HButton
+import com.fem.linexa.ui.components.haven.HDialog
+import com.fem.linexa.ui.components.haven.HField
+import com.fem.linexa.ui.components.haven.HTextButton
+import com.fem.linexa.ui.components.haven.HavenButtonSize
+import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,7 +18,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -30,20 +25,24 @@ import androidx.compose.ui.unit.dp
 import com.fem.linexa.R
 
 /**
- * The shared confirmation dialog for Linexa: a filled primary confirm button
- * (error-filled when [destructive]) and a text dismiss button ([dismissLabel],
+ * The shared confirmation dialog for Linexa: a primary confirm button (the
+ * danger variant when [destructive]) and a text dismiss button ([dismissLabel],
  * defaulting to the standard Cancel). Used by Home (delete), SettingsTab
  * (delete), WorkspaceNavGraph (exit), the diagnostic viewer (delete) and the
  * file manager (delete) so every destructive/confirm prompt looks and behaves
  * identically.
  *
- * Transformation spec §9/§10: the workspace-exit caller passes an explicit
+ * D6: the host is the style-aware `HDialog`, so Prompt Native's 4dp hairline
+ * box and Haven's 24dp surface come from the active tokens rather than from
+ * Material 3 defaults.
+ *
+ * Transformation spec: the workspace-exit caller passes an explicit
  * [dismissLabel] ("Keep running") because its dismiss button is not a cancel
  * — it is a second, distinct outcome. Every other caller keeps the default
  * Cancel text and the original behaviour.
  *
- * Text-input dialogs (rename, create-folder, custom command) intentionally
- * keep their own [OutlinedTextField] layout and are not routed through this.
+ * Text-input dialogs (rename, create-folder, custom command) keep their own
+ * [LinexaInputDialog]/form layout and are not routed through this.
  */
 @Composable
 fun LinexaAlertDialog(
@@ -57,28 +56,25 @@ fun LinexaAlertDialog(
     confirmEnabled: Boolean = true,
     dismissLabel: String? = null
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    // D6: the dialog host is the style-aware HDialog, so Prompt Native's 4dp
+    // hairline box and Haven's 24dp surface are the token layer's decision.
+    HDialog(
+        title = title,
+        onDismiss = onDismiss,
         modifier = modifier,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = { ScrollableDialogMessage(message) },
-        confirmButton = {
-            Button(
+        body = message,
+        actions = {
+            HTextButton(
+                label = dismissLabel ?: stringResource(R.string.common_cancel),
+                onClick = onDismiss
+            )
+            HButton(
+                label = confirmLabel,
                 onClick = onConfirm,
                 enabled = confirmEnabled,
-                colors = if (destructive) {
-                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                } else {
-                    ButtonDefaults.buttonColors()
-                }
-            ) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(dismissLabel ?: stringResource(R.string.common_cancel))
-            }
+                variant = if (destructive) HavenButtonVariant.DANGER else HavenButtonVariant.PRIMARY,
+                size = HavenButtonSize.SMALL
+            )
         }
     )
 }
@@ -86,7 +82,7 @@ fun LinexaAlertDialog(
 /**
  * An **acknowledgement** dialog: title, message, one OK button.
  *
- * §1.117: deliberately not [LinexaAlertDialog]. That one always renders a
+ * deliberately not [LinexaAlertDialog]. That one always renders a
  * Cancel dismiss button, which is meaningless when there is nothing to cancel
  * — a refused delete already deleted nothing, so offering "OK / Cancel" would
  * imply the user is choosing between two outcomes when both just close the
@@ -100,15 +96,17 @@ fun LinexaMessageDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    HDialog(
+        title = title,
+        onDismiss = onDismiss,
         modifier = modifier,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = { ScrollableDialogMessage(message) },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text(stringResource(R.string.common_ok))
-            }
+        body = message,
+        actions = {
+            HButton(
+                label = stringResource(R.string.common_ok),
+                onClick = onDismiss,
+                size = HavenButtonSize.SMALL
+            )
         }
     )
 }
@@ -118,11 +116,14 @@ fun LinexaMessageDialog(
  *
  * The three previous callers (FileManager new-folder, FileManager rename,
  * Home rename-workspace, ShortcutsTab custom-command run) each opened a raw
- * `AlertDialog` and hand-wrote the same `OutlinedTextField` boilerplate with
- * the same focus/IME/capitalization conventions. Wrapping them here removes
- * ~30 lines of duplication per caller and ensures the styling stays consistent
- * with the rest of the dialog family (the [LinexaAlertDialog] titleMedium
- * title, the [common_cancel] dismiss button).
+ * `AlertDialog` and hand-wrote the same field boilerplate with the same
+ * focus/IME/capitalization conventions. Wrapping them here removes ~30 lines
+ * of duplication per caller and ensures the styling stays consistent with the
+ * rest of the dialog family (the [LinexaAlertDialog] title, the
+ * [common_cancel] dismiss button).
+ *
+ * D6: both the host (`HDialog`) and the field (`HField`) are the style-aware
+ * primitives, so the dialog follows Prompt Native/Haven without a branch here.
  *
  * The caller owns the *commit semantics* via [isValid]; the dialog owns the
  * text state itself. The confirm button is enabled iff `isValid(text)` is
@@ -170,18 +171,18 @@ fun LinexaInputDialog(
         runCatching { focusRequester.requestFocus() }
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    HDialog(
+        title = title,
+        onDismiss = onDismiss,
         modifier = modifier,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = {
-            OutlinedTextField(
+        content = {
+            HField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = placeholder?.let { { Text(it) } },
+                placeholder = placeholder.orEmpty(),
                 singleLine = true,
                 isError = isError,
-                supportingText = errorMessage?.let { { Text(it) } },
+                supportingText = errorMessage,
                 keyboardOptions = KeyboardOptions(
                     capitalization = capitalization,
                     imeAction = ImeAction.Done
@@ -194,53 +195,34 @@ fun LinexaInputDialog(
                         }
                     }
                 ),
+                focusRequester = focusRequester,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusRequester(focusRequester)
+                    .padding(top = 16.dp)
             )
         },
-        confirmButton = {
-            Button(
+        actions = {
+            HTextButton(
+                label = stringResource(R.string.common_cancel),
+                onClick = onDismiss
+            )
+            HButton(
+                label = confirmLabel,
                 onClick = {
                     if (canConfirm) {
                         onConfirm(trimmed)
                         onDismiss()
                     }
                 },
-                enabled = canConfirm
-            ) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
+                enabled = canConfirm,
+                size = HavenButtonSize.SMALL
+            )
         }
     )
 }
 
 /**
- * A dialog message that scrolls when the localized copy is taller than the
- * space the dialog can give it. The cap is a fraction of the slot's own
- * measured height (never a hard dp), so it adapts to the screen, the font
- * scale and the dialog's title: the action row always keeps room.
+ * The shared dialog family now routes through the style-aware `HDialog`, which
+ * scrolls an over-tall body while pinning its action row (see
+ * `HavenSurfaces.kt` and `AdaptiveLayoutSourceTest`).
  */
-@Composable
-private fun ScrollableDialogMessage(message: String) {
-    BoxWithConstraints {
-        // A dialog host always gives a bounded height, but guard the unbounded
-        // case (a test harness or a future popup host) so verticalScroll never
-        // receives an infinite constraint.
-        // Exactly the original `maxHeight.value.isFinite()`: finite → scale the
-        // cap; ±Inf or NaN (both non-finite) → fall back to 240.dp.
-        val cap = if (!maxHeight.value.isInfinite() && !maxHeight.value.isNaN()) maxHeight * 0.6f else 240.dp
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier
-                .heightIn(max = cap)
-                .verticalScroll(rememberScrollState())
-        )
-    }
-}

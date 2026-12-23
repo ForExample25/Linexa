@@ -5,7 +5,7 @@ import com.fem.linexa.core.perf.PerfCounters
 import com.fem.linexa.core.perf.PerfTrace
 import com.fem.linexa.domain.runtime.RuntimeState
 import com.fem.linexa.service.runtime.container.RecoverySweepReport
-import com.fem.linexa.service.runtime.pty.PtySession
+import com.fem.linexa.service.runtime.container.ShutdownIncompleteException
 import com.fem.linexa.service.runtime.wakelock.WorkspaceWakeLockManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,17 +21,17 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.97/W4 — service-side single-active-workspace enforcement.
+ * service-side single-active-workspace enforcement.
  *
  * Today the "at most ONE Workspace running at any time" invariant is only a
  * navigation property (pop A before push B, `NavGraph.kt`) plus
  * `RuntimeViewModel.onCleared` → `ACTION_STOP` — nothing in the service
- * refuses a second concurrent workspace (audit §8). This manager makes it a
+ * refuses a second concurrent workspace (audit). This manager makes it a
  * service contract: `ACTION_START` for workspace B while A is active first
- * runs A's full stop sequence (all terminals + runtime) and only then opens
- * B's first terminal. START/STOP/RESTART are serialized on a single mutex, so
+ * runs A's full stop sequence (all terminals + runtime) and only then begins
+ * B's runtime session (no terminal). START/STOP/RESTART are serialized on a single mutex, so
  * a `START(B)` racing an in-flight `STOP(A)` can never let B open while A is
- * still being torn down (audit §8.3: "the manager's mutex + a Stopping
+ * still being torn down (audit: "the manager's mutex + a Stopping
  * transition").
  *
  * The manager is deliberately pure (no Android dependencies) so the
@@ -45,20 +45,22 @@ import javax.inject.Singleton
  * workspace leave, restart, gate eviction) funnels through, so the "Stop"
  * notification action can never diverge from a programmatic stop.
  *
- * State discipline (§1.16 / audit §9.2): the workspace [RuntimeState] stays
+ * State discipline (/ audit): the workspace [RuntimeState] stays
  * in [SessionManager] and the per-terminal [com.fem.linexa.domain.runtime.TerminalState]
  * in [WorkspaceTerminalManager]. This class adds only the single-active
  * *reference* — which workspace owns the runtime right now — not a second
  * state machine.
  *
- * §1.165 (re-entrancy): [transitionMutex] serializes transitions but does not
+ *  (re-entrancy): [transitionMutex] serializes transitions but does not
  * make a *duplicate* one idempotent. Two starts for the SAME workspace used to
  * run the full start body twice in sequence — a second terminal for a workspace
  * that already had one (the reported phantom terminal), and a second launch
  * coroutine that could then run the destructive unwind against the first one's
  * live session (the reported SIGKILL). [requestStart] now short-circuits to
- * [StartOutcome.AlreadyStarted] when a live session already owns the workspace,
- * and every outcome carries the generation it belongs to so the caller never
+ * [StartOutcome.AlreadyStarted] when a live session already owns the workspace
+ * (Part 16.1: "live" is a runtime-level fact — the gate, the state, the session
+ * record and [WorkspaceTerminalManager.isWorkspaceSessionLive] — never the
+ * existence of a terminal), and every outcome carries the generation it belongs to so the caller never
  * re-reads it across a suspension boundary. Per-workspace keying comes for free:
  * the guard is a per-workspace predicate, so unrelated workspaces are unaffected
  * beyond the brief serialization the mutex already imposed.
@@ -70,12 +72,12 @@ class RuntimeLifecycleManager @Inject constructor(
     private val fileManager: WorkspaceFileManager,
     private val runtimeTrace: RuntimeTrace,
     /**
-     * §6: the component-health registry. Cleared on the ONE teardown path so
+     * the component-health registry. Cleared on the ONE teardown path so
      * a stopped workspace never reports degradations from its last run.
      */
     private val healthRegistry: WorkspaceHealthRegistry,
     /**
-     * §1.142: the Workspace-runtime wake lock. Injected here, and released from
+     * the Workspace-runtime wake lock. Injected here, and released from
      * [stopWorkspaceLocked], because that method is already documented as the ONE
      * teardown path every stop trigger funnels through (ACTION_STOP, notification
      * Stop, workspace leave, gate eviction, delete). Releasing anywhere else would
@@ -105,6 +107,16 @@ class RuntimeLifecycleManager @Inject constructor(
 
     private var teardownTimeoutMs: Long = DEFAULT_TEARDOWN_TIMEOUT_MS
 
+    /**
+     * Budget for the once-per-process startup recovery sweep and the
+     * shutdown-marker consumption (filesystem work: stale PROOT_TMP_DIR scopes,
+     * tmux sockets, `/proc` scans). Deliberately SMALLER than the stop budget
+     * and unchanged from the pre-2026-12-07 value: this runs at the head of a
+     * start, under the transition mutex, so a wedged filesystem must cost a
+     * start seconds, not tens of seconds.
+     */
+    private var sweepTimeoutMs: Long = DEFAULT_SWEEP_TIMEOUT_MS
+
     private val transitionMutex = Mutex()
 
     /**
@@ -133,7 +145,7 @@ class RuntimeLifecycleManager @Inject constructor(
     }
 
     /**
-     * §P0: per-workspace session generation, bumped at the START of every
+     * per-workspace session generation, bumped at the START of every
      * [requestStart] (inside the mutex, before any suspension). Guards the
      * stale-launchSession-coroutine race: a coroutine that was waiting on
      * [WorkspaceTerminalManager.awaitSessionEnd] when a stop/leave teardown
@@ -146,7 +158,16 @@ class RuntimeLifecycleManager @Inject constructor(
     private val sessionGenerations = mutableMapOf<String, Long>()
 
     /**
-     * §1.97/W5: whether the once-per-process startup recovery sweep has been
+     * workspaces with unresolved shutdown state (a `.shutdown-pending`
+     * marker, unconfirmed stop, or unconfirmed start-failure cleanup). Guarded
+     * by [transitionMutex]. These workspaces remain isolated — a start for one
+     * is refused without touching its session/gate — while unrelated
+     * workspaces stay startable. Cleared only by a confirmed teardown.
+     */
+    private val isolatedWorkspaces = mutableSetOf<String>()
+
+    /**
+     * whether the once-per-process startup recovery sweep has been
      * attempted. Guarded by [transitionMutex]; never reset — the singleton
      * outlives service recreation, so only a genuinely fresh process re-sweeps.
      */
@@ -161,7 +182,7 @@ class RuntimeLifecycleManager @Inject constructor(
      * Start [workspaceId]'s runtime. Serialized. If another workspace is
      * currently active it is stopped *fully* first (all terminals + runtime,
      * [stopWorkspaceLocked]); only when that teardown verifiably completes
-     * does [workspaceId] become active and its first terminal open — the
+     * does [workspaceId] become active and its session begin — the
      * "enter B while A runs ⇒ A fully stopped first" service backstop.
      *
      * On a failed/timed-out eviction teardown the call returns
@@ -169,21 +190,22 @@ class RuntimeLifecycleManager @Inject constructor(
      * the still-active workspace stays recorded so a later start/stop retries
      * its teardown (a deterministic block — never a hidden overlap).
      *
-     * Only the first terminal (T0) is opened here; the caller ([RuntimeService])
-     * promotes the session to [RuntimeState.Running] after its own child-alive
-     * check (the §1.76 "never report Running on pid>0 alone" discipline stays
-     * in the service).
+     * **Part 15/16: no terminal is opened here.** Starting a workspace begins its
+     * runtime session ([WorkspaceTerminalManager.beginWorkspaceSession]) and
+     * nothing else — zero PTYs, zero processes. The caller
+     * ([WorkspaceSessionSupervisor]) promotes the session to
+     * [RuntimeState.Running] only after its own PTY-less runtime probe succeeds
+     * ([WorkspaceTerminalManager.probeRuntime]); the "never report
+     * Running on an unverified start" discipline stays in the service. A
+     * terminal exists only when the user explicitly opens one.
      *
-     * §1.165 (re-entrancy): a second start for a workspace that already has a
+     *  (re-entrancy): a second start for a workspace that already has a
      * live session returns [StartOutcome.AlreadyStarted] carrying the incumbent's
-     * pty and generation — it does NOT allocate a terminal id, open a terminal,
-     * re-create the session, reset the state to [RuntimeState.Starting] or bump
-     * the generation. [transitionMutex] already made two starts *sequential*;
-     * what it could not do is make the second one a *no-op*, and a start that
-     * runs its whole body a second time is what produced the reported phantom
-     * second terminal (the allocator correctly hands out a fresh id, so the
-     * redundant start opens T1 next to a perfectly healthy T0). See
-     * [liveStartLocked] for the predicate and the §1.165 entry for the race.
+     * generation — it does NOT re-begin the session, re-create the session
+     * record, reset the state to [RuntimeState.Starting] or bump the generation.
+     * [transitionMutex] already made two starts *sequential*; what it could not
+     * do is make the second one a *no-op*. See [liveStartLocked] for the
+     * predicate.
      */
     suspend fun requestStart(workspaceId: String, rootfsPath: String): StartOutcome {
         // Phase M0-A (E0): the request is accepted here. A duplicate start for
@@ -191,28 +213,26 @@ class RuntimeLifecycleManager @Inject constructor(
         // so the incumbent's timestamps are never reset.
         PerfTrace.beginWorkspaceStart(workspaceId)
         return withTransitionLock {
-            // §1.165: the re-entrancy guard runs BEFORE the generation bump, so a
+            // the re-entrancy guard runs BEFORE the generation bump, so a
             // redundant start leaves the incumbent's generation — and therefore
             // the incumbent launch coroutine's ownership of the teardown path —
             // completely untouched. Bumping first would invalidate a live,
             // correct session's own unwind on behalf of a call that then goes on
             // to do nothing.
-            val incumbent = liveStartLocked(workspaceId)
-            if (incumbent != null) {
+            if (liveStartLocked(workspaceId)) {
                 val generation = currentGeneration(workspaceId)
                 Logger.w(
                     TAG,
                     "requestStart($workspaceId) IGNORED (re-entrant): a live session already owns this " +
-                        "workspace (generation $generation, pty ${incumbent.id} pid=${incumbent.pid}); " +
-                        "not opening a second terminal"
+                        "workspace (generation $generation); not starting it again"
                 )
                 runtimeTrace.record(
                     workspaceId,
                     "requestStart re-entrancy guard: returning the live session (generation $generation)"
                 )
-                return@withTransitionLock StartOutcome.AlreadyStarted(incumbent, generation)
+                return@withTransitionLock StartOutcome.AlreadyStarted(generation)
             }
-            // §P0: bump the session generation FIRST — before any suspension
+            // bump the session generation FIRST — before any suspension
             // that could let a previous launchSession coroutine for THIS
             // workspace resume (its awaitSessionEnd was completed by an earlier
             // stop/leave teardown). The stale coroutine's unwind then sees
@@ -222,7 +242,7 @@ class RuntimeLifecycleManager @Inject constructor(
             // that coroutine's own teardown already ran and the workspace is
             // being re-owned.
             //
-            // §1.165: the value is captured and handed back in the outcome. The
+            // the value is captured and handed back in the outcome. The
             // caller used to read it back with a separate currentGeneration()
             // call *after* requestStart returned — a suspension boundary, so two
             // launch coroutines for the same workspace could both read the same
@@ -230,6 +250,17 @@ class RuntimeLifecycleManager @Inject constructor(
             val generation = (sessionGenerations[workspaceId] ?: 0L) + 1L
             sessionGenerations[workspaceId] = generation
             runStartupSweepLocked()
+            // an unresolved workspace stays isolated. Refuse its start
+            // without overwriting its state/session/gate or evicting the
+            // current active workspace; unrelated workspaces remain startable.
+            if (workspaceId in isolatedWorkspaces) {
+                val reason = "Workspace $workspaceId has unresolved shutdown state from a previous run; " +
+                    "teardown must be confirmed before it can start again"
+                Logger.w(TAG, "requestStart($workspaceId) BLOCKED: unresolved shutdown state (isolated)")
+                runtimeTrace.record(workspaceId, "requestStart BLOCKED: workspace isolated by unresolved shutdown state")
+                PerfTrace.abandonWorkspace(workspaceId, "isolated-unresolved-shutdown")
+                return@withTransitionLock StartOutcome.Blocked(reason, generation)
+            }
             val active = _activeWorkspaceId.value
             if (active != null && active != workspaceId) {
                 runtimeTrace.record(
@@ -249,9 +280,12 @@ class RuntimeLifecycleManager @Inject constructor(
             sessionManager.createSession(workspaceId, rootfsPath)
             sessionManager.updateState(workspaceId, RuntimeState.Starting)
             try {
-                val terminalId = workspaceTerminalManager.nextTerminalId(workspaceId)
-                val pty = workspaceTerminalManager.openTerminal(workspaceId, rootfsPath, terminalId)
-                StartOutcome.Started(pty, generation)
+                // Part 16.1: the runtime session begins WITHOUT a terminal. The
+                // end-of-session signal, the live marker and the session epoch
+                // are runtime-level state; no PTY, no hidden shell, no dummy
+                // session stands in for the old "T0 is open" evidence.
+                workspaceTerminalManager.beginWorkspaceSession(workspaceId)
+                StartOutcome.Started(generation)
             } catch (e: CancellationException) {
                 PerfTrace.abandonWorkspace(workspaceId, "start-cancelled")
                 throw e
@@ -261,47 +295,86 @@ class RuntimeLifecycleManager @Inject constructor(
                 sessionManager.updateState(workspaceId, RuntimeState.Error(reason))
                 _activeWorkspaceId.value = null
                 PerfTrace.abandonWorkspace(workspaceId, "start-failed")
-                // §1.165: this workspace-wide close is safe *because* of the
+                // this workspace-wide close is safe *because* of the
                 // guard above — it is only reachable when the workspace had no
                 // live session to begin with, so it can only be tearing down
-                // this attempt's own residue. Before the guard, a redundant
-                // start whose extra terminal failed to open reached exactly
-                // here and killed the healthy session's process group.
-                runCatching { workspaceTerminalManager.closeWorkspace(workspaceId) }
+                // this attempt's own residue.: cleanup is not swallowed
+                // by runCatching — an unconfirmed close keeps the workspace
+                // isolated/marked failed and propagates the failure.
+                try {
+                    workspaceTerminalManager.closeWorkspace(workspaceId)
+                } catch (cleanup: ShutdownIncompleteException) {
+                    isolatedWorkspaces += workspaceId
+                    sessionManager.updateState(
+                        workspaceId,
+                        RuntimeState.Error("Failed to open session and cleanup is unconfirmed: $reason")
+                    )
+                    runtimeTrace.record(
+                        workspaceId,
+                        "requestStart cleanup UNCONFIRMED — workspace isolated: ${cleanup.message}"
+                    )
+                    Logger.w(TAG, "requestStart($workspaceId) cleanup unconfirmed — isolated: ${cleanup.message}")
+                    throw cleanup
+                } catch (cleanup: CancellationException) {
+                    isolatedWorkspaces += workspaceId
+                    sessionManager.updateState(
+                        workspaceId,
+                        RuntimeState.Error("Failed to open session and cleanup was cancelled before confirmation: $reason")
+                    )
+                    runtimeTrace.record(
+                        workspaceId,
+                        "requestStart cleanup CANCELLED before confirmation — workspace isolated"
+                    )
+                    throw cleanup
+                } catch (cleanup: Exception) {
+                    isolatedWorkspaces += workspaceId
+                    sessionManager.updateState(
+                        workspaceId,
+                        RuntimeState.Error("Failed to open session and cleanup failed: $reason")
+                    )
+                    runtimeTrace.record(
+                        workspaceId,
+                        "requestStart cleanup FAILED — workspace isolated: ${cleanup.message}"
+                    )
+                    throw ShutdownIncompleteException(
+                        "requestStart($workspaceId) cleanup could not confirm teardown",
+                        cleanup
+                    )
+                }
                 StartOutcome.Failed(reason, generation)
             }
         }
     }
 
     /**
-     * §1.165 — the re-entrancy predicate: the live pty of [workspaceId]'s
-     * current session, or null when there is no session for a second start to
-     * be redundant *with*. Caller must hold [transitionMutex].
+     *  / Part 16.1 — the re-entrancy predicate: true when [workspaceId]
+     * already has a live runtime session, i.e. a second start would be
+     * redundant. Caller must hold [transitionMutex].
      *
-     * All four conditions are load-bearing:
+     * It no longer asks "is the last-active terminal's PTY alive?" — a Running
+     * workspace may legitimately have no terminal at all, so a terminal can
+     * neither prove nor disprove that the workspace runs. All four conditions
+     * are runtime-level and load-bearing:
      *
      * - **the gate** — a workspace that does not own the runtime is not started,
      *   whatever residue it has;
      * - **[RuntimeState.Starting] or [RuntimeState.Running]** — `Stopping`,
      *   `Stopped` and `Error` are exactly the states a start must be allowed to
-     *   recover from;
+     *   recover from (a failed probe lands in `Error`, so one bad start can
+     *   never make the workspace permanently unstartable);
      * - **a session record** — the workspace-level bookkeeping must agree that a
      *   session exists;
-     * - **a live pty** — a registered terminal whose child is dead is not a
-     *   session worth protecting, and refusing to restart it would turn one
-     *   dead guest into a permanently unstartable workspace.
-     *
-     * The terminal it resolves is the workspace's last-active one rather than
-     * `T0`, so a workspace whose T0 was closed and replaced (§1.106) is still
-     * recognised as started.
+     * - **a live runtime session** — [WorkspaceTerminalManager.isWorkspaceSessionLive]:
+     *   begun by this manager's [requestStart] and not yet ended by
+     *   [WorkspaceTerminalManager.closeWorkspace]. This is what a half-torn-down
+     *   session fails, replacing the old dead-PTY escape hatch.
      */
-    private fun liveStartLocked(workspaceId: String): PtySession? {
-        if (_activeWorkspaceId.value != workspaceId) return null
+    private fun liveStartLocked(workspaceId: String): Boolean {
+        if (_activeWorkspaceId.value != workspaceId) return false
         val state = sessionManager.getState(workspaceId)
-        if (state !is RuntimeState.Starting && state !is RuntimeState.Running) return null
-        if (sessionManager.getSession(workspaceId) == null) return null
-        val terminalId = workspaceTerminalManager.lastActiveTerminalId(workspaceId)
-        return workspaceTerminalManager.getPtySession(workspaceId, terminalId)?.takeIf { it.isAlive }
+        if (state !is RuntimeState.Starting && state !is RuntimeState.Running) return false
+        if (sessionManager.getSession(workspaceId) == null) return false
+        return workspaceTerminalManager.isWorkspaceSessionLive(workspaceId)
     }
 
     /**
@@ -311,7 +384,7 @@ class RuntimeLifecycleManager @Inject constructor(
      * no-op returning true. Notification Stop, ACTION_STOP and
      * RuntimeViewModel.onCleared all reach this same teardown path.
      *
-     * §1.142: the already-stopped no-op is decided *inside*
+     * the already-stopped no-op is decided *inside*
      * [stopWorkspaceLocked] (which has always carried the identical check)
      * rather than short-circuited here. It used to be tested twice, and the copy
      * in this method returned before `stopWorkspaceLocked`'s `finally` could run
@@ -336,13 +409,13 @@ class RuntimeLifecycleManager @Inject constructor(
     }
 
     /**
-     * §P0: how many times a session has been opened for [workspaceId]
+     * how many times a session has been opened for [workspaceId]
      * (0 = none). Bumped at the start of every [requestStart]. The
      * launchSession coroutine captures this right after a successful start and
      * uses [isCurrentSession] to detect that a newer session replaced it while
      * it was waiting on [WorkspaceTerminalManager.awaitSessionEnd].
      *
-     * §1.165: a launch path must NOT use this to learn its own generation —
+     * a launch path must NOT use this to learn its own generation
      * reading it after [requestStart] returns is a read after the transition
      * mutex was released, which is the race this note exists to prevent. Take
      * the value from [StartOutcome.generation] instead. This accessor remains
@@ -351,7 +424,7 @@ class RuntimeLifecycleManager @Inject constructor(
     fun currentGeneration(workspaceId: String): Long = sessionGenerations[workspaceId] ?: 0L
 
     /**
-     * §P0: whether the launchSession coroutine that captured [generation]
+     * whether the launchSession coroutine that captured [generation]
      * still owns [workspaceId]'s runtime. False when a newer session was
      * opened for the same workspace (stop-then-immediate-start, double-start)
      * — the stale coroutine must NOT close the replacement's terminals, remove
@@ -387,27 +460,73 @@ class RuntimeLifecycleManager @Inject constructor(
     /**
      * Tear down every active workspace and clear the gate — the bounded
      * service-teardown entry point used by [RuntimeService.onDestroy]
-     * (P0-2 / ADR-0006).
+     * (/ ADR-0006).
      *
-     * §1.142: ends with an unconditional [WorkspaceWakeLockManager.releaseAll].
+     * ends with an unconditional [WorkspaceWakeLockManager.releaseAll].
      * `stopWorkspaceLocked` already releases per workspace, but a hold whose
      * workspace has no session entry left (a state this loop iterates *past*)
      * would survive — and the process is going away, so there would be nothing
      * left to release it.
      */
     suspend fun shutdown() {
-        withTransitionLock {
-            sessionManager.getActiveSessions().forEach { session ->
-                runCatching { stopWorkspaceLocked(session.workspaceId) }
-                PerfTrace.abandonWorkspace(session.workspaceId, "service-shutdown")
+        try {
+            withTransitionLock {
+                // stop every active session AND every isolated workspace
+                // (marker-only workspaces from a previous run have no session
+                // record to enumerate). Never swallow failures: collect them and
+                // propagate a ShutdownIncompleteException after the loop.
+                val targets = LinkedHashSet<String>()
+                sessionManager.getActiveSessions().forEach { targets += it.workspaceId }
+                targets += isolatedWorkspaces
+                val failures = LinkedHashMap<String, ShutdownIncompleteException>()
+                targets.forEach { workspaceId ->
+                    try {
+                        val stopped = stopWorkspaceLocked(workspaceId)
+                        if (stopped) {
+                            PerfTrace.abandonWorkspace(workspaceId, "service-shutdown")
+                        } else {
+                            failures[workspaceId] = ShutdownIncompleteException(
+                                "service shutdown could not confirm teardown of $workspaceId"
+                            )
+                        }
+                    } catch (e: CancellationException) {
+                        failures[workspaceId] = ShutdownIncompleteException(
+                            "service shutdown of $workspaceId was cancelled before confirmation",
+                            e
+                        )
+                    } catch (e: ShutdownIncompleteException) {
+                        failures[workspaceId] = e
+                    }
+                    if (failures.containsKey(workspaceId)) {
+                        // Retain the gate for a failed workspace; a later
+                        // transition (stop retry/eviction) must still see it as
+                        // the active blocking owner.
+                        runtimeTrace.record(
+                            workspaceId,
+                            "RuntimeLifecycleManager.shutdown RETAINED failed workspace"
+                        )
+                    }
+                }
+                val active = _activeWorkspaceId.value
+                if (active != null && !failures.containsKey(active)) {
+                    _activeWorkspaceId.value = null
+                }
+                if (failures.isNotEmpty()) {
+                    val first = failures.values.first()
+                    val summary = failures.entries.joinToString("; ") { (id, e) ->
+                        "$id: ${e.message ?: "unconfirmed"}"
+                    }
+                    if (failures.size == 1) throw first
+                    throw ShutdownIncompleteException("service shutdown incomplete: $summary", first)
+                }
             }
-            _activeWorkspaceId.value = null
+        } finally {
             wakeLockManager.releaseAll()
         }
     }
 
     /**
-     * Phase 07 (OPT-REL-005): the durable record that a service teardown was
+     * the durable record that a service teardown was
      * PENDING when the process went away.
      *
      * [RuntimeService.onDestroy] calls this SYNCHRONOUSLY, before it launches
@@ -458,13 +577,13 @@ class RuntimeLifecycleManager @Inject constructor(
     }
 
     /**
-     * §1.97/W5 — the startup recovery sweep entry point (audit §13),
+     * the startup recovery sweep entry point (audit),
      * serialized on the SAME mutex as every lifecycle transition. Runs once
      * per process (this is a singleton, so the flag survives service
      * recreation within a process — exactly the guard that keeps a later
      * service instance from re-sweeping a live workspace). The sweep is
      * ensured at the head of every start path ([runStartupSweepLocked]) — the
-     * service no longer runs it eagerly in `onCreate` (PERF-003: that ran on
+     * service no longer runs it eagerly in `onCreate` (that ran on
      * Main during Activity entry, for sessions that did not exist) — so a
      * START/STOP/RESTART can never race it and a workspace can never open
      * before the sweep finishes. Best-effort and bounded: a partial failure is
@@ -476,7 +595,7 @@ class RuntimeLifecycleManager @Inject constructor(
 
     /**
      * Run the once-per-process recovery sweep, assuming the caller already
-     * holds [transitionMutex] (callers: [startupSweep], [requestStart]). Bounded by [teardownTimeoutMs] so a wedged delete can
+     * holds [transitionMutex] (callers: [startupSweep], [requestStart]). Bounded by [sweepTimeoutMs] so a wedged delete can
      * never hang a start transition; the flag is set before the attempt so a
      * failed sweep is never retried on every later start (it is best-effort,
      * and the next fresh process sweeps again).
@@ -484,8 +603,8 @@ class RuntimeLifecycleManager @Inject constructor(
     private suspend fun runStartupSweepLocked(): RecoverySweepReport {
         if (startupSweepDone) return RecoverySweepReport(0, 0, 0)
         startupSweepDone = true
-        val report = withTimeoutOrNull(teardownTimeoutMs) {
-            // PERF-003: this is filesystem work (stale PROOT_TMP_DIR scopes,
+        val report = withTimeoutOrNull(sweepTimeoutMs) {
+            // this is filesystem work (stale PROOT_TMP_DIR scopes,
             // tmux sockets). `requestStart` can run on a Main-dispatched
             // caller, so the sweep must not do its IO there.
             withContext(Dispatchers.IO) {
@@ -501,54 +620,34 @@ class RuntimeLifecycleManager @Inject constructor(
     }
 
     /**
-     * Phase 07 (OPT-REL-005): consume the shutdown markers a previous process
-     * left behind ([writeShutdownMarkers] wrote them in `onDestroy`; the
-     * process died — or its teardown failed — before [stopWorkspaceLocked]
-     * could clear them).
+     *  +: discover shutdown markers a previous
+     * process left behind ([writeShutdownMarkers] wrote them in `onDestroy`).
      *
-     * Runs inside [runStartupSweepLocked], i.e. under the SAME transition
-     * mutex as every lifecycle transition and BEFORE any start can proceed
-     * (the sweep is ensured at the head of every start path). For each marked
-     * workspace the teardown the previous process never completed is run now
-     * — [WorkspaceTerminalManager.closeWorkspace], the same call the stop
-     * path makes, which is idempotent and safe for workspaces whose session
-     * record died with the old process — and only a SUCCESSFUL consumption
-     * deletes the marker: a failed/retained one is retried by the next fresh
-     * process rather than silently dropped (fail-safe in the containment
-     * direction).
-     *
-     * Bounded by [teardownTimeoutMs] like the rest of the sweep: a wedge
-     * cannot hang a start; whatever was not consumed stays marked for next
-     * launch. Best-effort: never throws, never blocks a start.
+     *  makes this strictly non-destructive: a fresh process cannot prove
+     * the marked workspace's previous process tree/scratch is gone, so it must
+     * NOT close/consume the marker here. Instead each marked workspace is added
+     * to [isolatedWorkspaces] (preserving its marker and resources) and its
+     * start is refused until an explicit stop confirms teardown; unrelated
+     * workspaces remain startable. Runs under [transitionMutex] from
+     * [runStartupSweepLocked].
      */
     private suspend fun consumeShutdownMarkers() = withContext(Dispatchers.IO) {
         val base = fileManager.getWorkspaceBasePath("")
-        val marked = runCatching {
-            base.listFiles()?.filter { it.isDirectory && File(it, SHUTDOWN_MARKER).exists() }
-        }.getOrNull().orEmpty()
-        if (marked.isEmpty()) return@withContext
-        Logger.i(TAG, "shutdown markers left by a previous process: ${marked.joinToString { it.name }}")
-        val consumed = withTimeoutOrNull(teardownTimeoutMs) {
-            marked.forEach { dir ->
-                val workspaceId = dir.name
-                try {
-                    workspaceTerminalManager.closeWorkspace(workspaceId)
-                    File(dir, SHUTDOWN_MARKER).delete()
-                    Logger.i(TAG, "shutdown marker consumed for $workspaceId — pending teardown completed")
-                } catch (e: CancellationException) {
-                    // A sweep timeout (or a cancelled caller) must surface as
-                    // cancellation — never swallowed into a per-workspace
-                    // "retained" log line (same discipline as
-                    // [stopWorkspaceLocked]'s bounded teardown).
-                    throw e
-                } catch (e: Exception) {
-                    Logger.w(TAG, "shutdown marker RETAINED for $workspaceId: closeWorkspace failed (${e.message})")
-                }
-            }
-            true
+        val marked = try {
+            base.listFiles()?.filter { it.isDirectory && File(it, SHUTDOWN_MARKER).exists() }.orEmpty()
+        } catch (e: Exception) {
+            Logger.w(TAG, "shutdown-marker discovery failed: ${e.message}")
+            emptyList()
         }
-        if (consumed != true) {
-            Logger.w(TAG, "shutdown-marker consumption timed out — retained markers will be consumed on the next launch")
+        if (marked.isEmpty()) return@withContext
+        Logger.w(TAG, "shutdown markers left by a previous process (isolated, preserved): ${marked.joinToString { it.name }}")
+        marked.forEach { dir ->
+            val workspaceId = dir.name
+            isolatedWorkspaces += workspaceId
+            runtimeTrace.record(
+                workspaceId,
+                "RuntimeLifecycleManager startup: unresolved shutdown marker retained — workspace isolated"
+            )
         }
     }
 
@@ -558,7 +657,7 @@ class RuntimeLifecycleManager @Inject constructor(
      * false) rather than hang the transition — and a failed teardown propagates
      * up to block any start that depends on it.
      *
-     * §1.142: the workspace's wake lock is released here, in a `finally`, so
+     * the workspace's wake lock is released here, in a `finally`, so
      * **every** exit path lets go — including the already-stopped no-op and the
      * timed-out failure. A wedged teardown that kept the CPU awake would be the
      * worst case for this feature: the workspace is unusable *and* the phone
@@ -569,66 +668,136 @@ class RuntimeLifecycleManager @Inject constructor(
         try {
             val state = sessionManager.getState(workspaceId)
             if ((state is RuntimeState.Stopped || state is RuntimeState.Error) &&
-                _activeWorkspaceId.value != workspaceId
+                _activeWorkspaceId.value != workspaceId &&
+                workspaceId !in isolatedWorkspaces &&
+                !hasPendingShutdownMarker(workspaceId)
             ) {
                 return true
             }
             Logger.i(TAG, "stopWorkspaceLocked($workspaceId) ENTER")
             runtimeTrace.record(workspaceId, "RuntimeLifecycleManager.stopWorkspaceLocked ENTER")
             sessionManager.updateState(workspaceId, RuntimeState.Stopping)
-            val stopped: Boolean = withTimeoutOrNull(teardownTimeoutMs) {
-                try {
-                    workspaceTerminalManager.closeWorkspace(workspaceId)
-                    // DEEP-AUDIT (2026-11-26): stopping the runtime does not
-                    // change the workspace's size and is not a read request.
-                    // Mark the in-memory generation stale only; the persisted
-                    // value stays readable and the next screen revalidates it
-                    // in the background. A full invalidate here forced the
-                    // next entry's detail build into a blocking multi-GB tree
-                    // walk (measured 3 927 ms: the re-entry slowdown).
-                    fileManager.markRootfsSizeStale(workspaceId)
-                    true
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.w(TAG, "teardown of $workspaceId threw: ${e.message}")
-                    false
-                }
-            } ?: false
+            // 2026-12-07 (workspace stop lifecycle): `closeWorkspaceSessions` is
+            // cancellation-insulated, so a budget that fires mid-teardown cannot
+            // skip its phases — but it also means `withTimeoutOrNull` returns
+            // null only after that teardown has actually finished (it waits for
+            // the non-cancellable body). Reporting such a stop as a failure
+            // would leave a fully cleaned workspace unusable and block
+            // `WorkspaceDeleter`. Track completion explicitly and treat
+            // "cleanup finished, budget had already fired" as success. A
+            // genuinely wedged teardown never sets the flag and still fails.
+            var teardownCompleted = false
+            val stopped: Boolean = try {
+                withTimeoutOrNull(teardownTimeoutMs) {
+                    try {
+                        workspaceTerminalManager.closeWorkspace(workspaceId)
+                        // DEEP-AUDIT (2026-11-26): stopping the runtime does not
+                        // change the workspace's size and is not a read request.
+                        // Mark the in-memory generation stale only; the persisted
+                        // value stays readable and the next screen revalidates it
+                        // in the background. A full invalidate here forced the
+                        // next entry's detail build into a blocking multi-GB tree
+                        // walk (measured 3 927 ms: the re-entry slowdown).
+                        fileManager.markRootfsSizeStale(workspaceId)
+                        teardownCompleted = true
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Logger.w(TAG, "teardown of $workspaceId threw: ${e.message}")
+                        false
+                    }
+                } ?: teardownCompleted
+            } catch (e: CancellationException) {
+                // Cancellation is never a confirmed shutdown: keep Stopping,
+                // session, marker, health and gate, and isolate for retry.
+                isolatedWorkspaces += workspaceId
+                runtimeTrace.record(workspaceId, "stopWorkspaceLocked CANCELLED before confirmation — workspace isolated")
+                throw e
+            }
             if (!stopped) {
-                val reason = "Teardown of $workspaceId failed or timed out"
-                Logger.w(TAG, "stopWorkspaceLocked($workspaceId) FAILED")
-                sessionManager.updateState(workspaceId, RuntimeState.Error(reason))
-                runtimeTrace.record(workspaceId, "stopWorkspaceLocked FAILED: $reason")
+                val reason = "Teardown of $workspaceId failed or timed out (unconfirmed)"
+                Logger.w(TAG, "stopWorkspaceLocked($workspaceId) FAILED — $reason")
+                //  fail-closed: retain Stopping, session record, marker,
+                // health and gate; isolate the workspace for explicit retry.
+                isolatedWorkspaces += workspaceId
+                runtimeTrace.record(workspaceId, "stopWorkspaceLocked FAILED (unconfirmed) — retained and isolated")
                 return false
             }
             sessionManager.updateState(workspaceId, RuntimeState.Stopped)
             sessionManager.removeSession(workspaceId)
-            // §6: a stopped workspace has no components left to degrade —
+            // a stopped workspace has no components left to degrade
             // forget its health so the next session starts clean.
             healthRegistry.clear(workspaceId)
-            // Phase 07 (OPT-REL-005): the teardown the marker reserved has now
+            // the teardown the marker reserved has now
             // actually run — release the reservation. A marker written by a
             // previous crashed process is consumed here too: an explicit stop
             // of a crash-recovered workspace completes the same teardown.
             clearShutdownMarker(workspaceId)
+            isolatedWorkspaces -= workspaceId
             runtimeTrace.record(workspaceId, "stopWorkspaceLocked complete")
             return true
         } finally {
-            // §1.142: scoped to this workspace (a no-op when another workspace
+            // scoped to this workspace (a no-op when another workspace
             // holds the lock) and idempotent, so repeated stops are harmless.
             wakeLockManager.releaseFor(workspaceId)
         }
     }
 
+    /** Fail-closed marker check: unreadable marker location is treated as present. */
+    private fun hasPendingShutdownMarker(workspaceId: String): Boolean =
+        try {
+            File(fileManager.getWorkspaceBasePath(workspaceId), SHUTDOWN_MARKER).exists()
+        } catch (e: Exception) {
+            true
+        }
+
     companion object {
         private const val TAG = "RuntimeLifecycleManager"
 
-        /** Matches [RuntimeService.TEARDOWN_TIMEOUT_MS] (asserted by test). */
-        const val DEFAULT_TEARDOWN_TIMEOUT_MS = 3_000L
+        /**
+         * Hard upper bound for ONE workspace teardown, used as the last-resort
+         * guard against a runtime that genuinely hangs (an unbounded suspension
+         * in a backend), **not** as the normal stop duration.
+         *
+         * 2026-12-07 (workspace stop lifecycle): this was 3 000 ms. That value
+         * was smaller than the sum of the teardown's own per-phase bounds, so a
+         * completely healthy stop of a workspace with a desktop daemon (or more
+         * than one terminal) deterministically hit the bound. Before the runtime
+         * made its teardown cancellation-insulated, hitting the bound skipped
+         * `killTmuxServer`, `stopAllDaemons` and the workspace `/proc` sweep —
+         * leaving the tmux server, Xvnc/XFCE and leftover PRoot hosts alive
+         * while the workspace was reported as failed.
+         *
+         * The phases are now each bounded (terminator grace+hard limits, bounded
+         * pty-exit wait, `tmux kill-server`'s 5 s wait, the daemon stop's
+         * grace+hard limits), and terminal trees are reaped in parallel, so the
+         * worst-case finite teardown is ~19 s:
+         * `3.75 s` (one terminal tree + pty exit, independent of terminal
+         * count) + `5 s` (tmux) + `5 s` (daemons) + the `/proc` sweep. This
+         * budget covers that worst case with room to spare while still making a
+         * hung backend fail deterministically.
+         *
+         * `RuntimeService.TEARDOWN_TIMEOUT_MS` is a different, deliberately
+         * smaller number: it is the *Android service-lifecycle* bound around
+         * [shutdown] in `onDestroy` (the process is going away; the durable
+         * `.shutdown-pending` marker recovers anything a process death
+         * interrupts). It is not the user-facing stop budget and, because the
+         * workspace teardown is cancellation-insulated, it cannot truncate a
+         * committed teardown midway.
+         */
+        const val DEFAULT_TEARDOWN_TIMEOUT_MS = 20_000L
 
         /**
-         * Phase 07 (OPT-REL-005): the per-workspace file
+         * Bound for the startup recovery sweep / shutdown-marker consumption.
+         * Kept at the historical 3 s: these run under the transition mutex at
+         * the head of a start, and they are filesystem scans, not process
+         * reaping.
+         */
+        const val DEFAULT_SWEEP_TIMEOUT_MS = 3_000L
+
+        /**
+         * the per-workspace file
          * ([WorkspaceFileManager.getWorkspaceBasePath] basis) that marks
          * "service teardown was pending when the previous process ended".
          * Written synchronously by [writeShutdownMarkers], cleared by
@@ -641,7 +810,7 @@ class RuntimeLifecycleManager @Inject constructor(
 /**
  * Outcome of a [RuntimeLifecycleManager.requestStart].
  *
- * §1.165: every variant carries the [generation] the call is associated with, so
+ * every variant carries the [generation] the call is associated with, so
  * the caller never has to re-read it with a second, separately-locked
  * [RuntimeLifecycleManager.currentGeneration] call across a suspension boundary.
  * For [Started]/[Failed]/[Blocked] it is the generation this call minted; for
@@ -650,21 +819,25 @@ class RuntimeLifecycleManager @Inject constructor(
  */
 sealed interface StartOutcome {
 
-    /** The session generation this outcome belongs to (§1.165). */
+    /** The session generation this outcome belongs to. */
     val generation: Long
 
-    /** The workspace's first terminal (T0) is open; the caller promotes it to Running. */
-    data class Started(val pty: PtySession, override val generation: Long) : StartOutcome
+    /**
+     * The workspace's runtime session has begun (Part 16.1) — with **no**
+     * terminal. The caller verifies the runtime with a PTY-less probe and then
+     * promotes it to Running.
+     */
+    data class Started(override val generation: Long) : StartOutcome
 
     /**
-     * §1.165 — a live session already owns this workspace and this start was a
+     * a live session already owns this workspace and this start was a
      * re-entrant duplicate (double-tap, a lifecycle callback firing twice, two
      * racing callers). Nothing was opened, nothing was torn down, no state was
      * touched, and [generation] belongs to the *incumbent* launch — so a caller
      * receiving this must NOT run the stop unwind: it does not own the session
      * whose end signal it would otherwise wait for and act on.
      */
-    data class AlreadyStarted(val pty: PtySession, override val generation: Long) : StartOutcome
+    data class AlreadyStarted(override val generation: Long) : StartOutcome
 
     /** The start failed (the session open threw). */
     data class Failed(val reason: String, override val generation: Long) : StartOutcome

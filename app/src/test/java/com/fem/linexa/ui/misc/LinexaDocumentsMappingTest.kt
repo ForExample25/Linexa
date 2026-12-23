@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.74 — read-only SAF DocumentsProvider: pure, framework-free tests for
+ * read-only SAF DocumentsProvider: pure, framework-free tests for
  * [LinexaDocumentsMapping] (document-ID parsing, traversal guards, display
  * names, browsability gate). The provider itself is a thin Android shell
  * over this mapping; every security-relevant decision lives here so it can

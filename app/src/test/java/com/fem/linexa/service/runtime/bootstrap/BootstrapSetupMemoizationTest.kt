@@ -25,9 +25,9 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * §16.3.2 — memoisation of [BootstrapManager.setup].
+ * memoisation of [BootstrapManager.setup].
  *
- * The audit's §16.3 asked for "an `AtomicBoolean` guard, it is already
+ * The audit's asked for "an `AtomicBoolean` guard, it is already
  * documented as idempotent". Idempotent is not the same as free, and it is also
  * not the same as *unconditionally skippable*: `setup()` is the self-heal, so a
  * naive latch would mean a layout that breaks after the first launch never gets
@@ -63,7 +63,7 @@ class BootstrapSetupMemoizationTest {
         "lib__lib__libpcre2-8.so__.so", "lib__lib__libzstd.so.1__.so",
         "lib__lib__libz.so.1__.so", "lib__lib__liblzma.so.5__.so",
         "lib__lib__libncursesw.so.6__.so", "lib__lib__libevent_core-2.1.so__.so",
-        // §1.77 proot dependencies — present so the manifest can cover the
+        //  proot dependencies — present so the manifest can cover the
         // whole managed set and a clean run has nothing to report.
         "lib__lib__libtalloc.so.2__.so", "lib__lib__libandroid-shmem.so__.so"
     )
@@ -171,7 +171,7 @@ class BootstrapSetupMemoizationTest {
 
         // Delete a terminfo entry and an applet link. Neither is part of
         // BIN_ALIASES, so the fast-path integrity guard still passes — this is
-        // exactly the state where the pre-§16.3.2 code would have rewritten both,
+        // exactly the state where the pre- code would have rewritten both,
         // and where the memo's whole saving lies.
         assertTrue(terminfoKey().delete())
         assertTrue(binLink("sed").delete())
@@ -193,7 +193,7 @@ class BootstrapSetupMemoizationTest {
     @Test
     fun manyRepeatLaunchesRunTheFullPassOnceEach() {
         seedMatchingManifest()
-        // The §16.3.2 scenario in the audit's terms: a cold Desktop start reaches
+        // The scenario in the audit's terms: a cold Desktop start reaches
         // ensureBootstrap from openTerminal, execInternal and startDaemon, and
         // the user then opens more terminals. Before the memo this was one full
         // pass per call.

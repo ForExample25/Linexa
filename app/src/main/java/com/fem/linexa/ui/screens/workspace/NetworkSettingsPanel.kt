@@ -8,9 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,11 +19,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.fem.linexa.R
+import com.fem.linexa.domain.distro.RootfsMirrorResolver
 import com.fem.linexa.domain.workspace.NetworkSettings
+import com.fem.linexa.ui.components.haven.HChip
+import com.fem.linexa.ui.components.haven.HField
 import com.fem.linexa.ui.theme.Spacing
+import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.HavenType
 
 /**
- * The workspace Network section's panel (§26/§27 of the transformation spec):
+ * The workspace Network section's panel (of the transformation spec):
  * how the guest resolver is provisioned, which package mirror the guest's
  * repositories are switched to, and which RootFS download mirror this
  * workspace's (re)installs use.
@@ -77,67 +79,67 @@ fun NetworkSettingsPanel(
         // workspace records resolve to "disabled" and nothing migrates.
         Text(
             text = stringResource(R.string.settings_network_dns_mode_label),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface
+            style = HavenType.rowTitle,
+            color = HavenTheme.colors.text
         )
         Spacer(modifier = Modifier.height(Spacing.xs))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            FilterChip(
+            HChip(
+                label = stringResource(R.string.settings_network_dns_disabled),
                 selected = settings.dnsMode == NetworkSettings.DnsMode.SYSTEM,
-                onClick = { onSettingsChange(settings.copy(dnsMode = NetworkSettings.DnsMode.SYSTEM)) },
-                label = { Text(stringResource(R.string.settings_network_dns_disabled)) }
+                onClick = { onSettingsChange(settings.copy(dnsMode = NetworkSettings.DnsMode.SYSTEM)) }
             )
-            FilterChip(
+            HChip(
+                label = stringResource(R.string.settings_network_dns_enabled),
                 selected = settings.dnsMode == NetworkSettings.DnsMode.CUSTOM,
-                onClick = { onSettingsChange(settings.copy(dnsMode = NetworkSettings.DnsMode.CUSTOM)) },
-                label = { Text(stringResource(R.string.settings_network_dns_enabled)) }
+                onClick = { onSettingsChange(settings.copy(dnsMode = NetworkSettings.DnsMode.CUSTOM)) }
             )
         }
         Text(
             text = stringResource(R.string.settings_network_dns_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = HavenType.small,
+            color = HavenTheme.colors.text2
         )
         if (settings.dnsMode == NetworkSettings.DnsMode.CUSTOM) {
             Spacer(modifier = Modifier.height(Spacing.sm))
             DnsServersField(settings = settings, onSettingsChange = onSettingsChange)
         }
 
-        // ── Guest package mirror (§22) ─────────────────────────────────────
+        // ── Guest package mirror ─────────────────────────────────────
         Spacer(modifier = Modifier.height(Spacing.md))
         Text(
             text = stringResource(R.string.settings_network_mirror_mode_label),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface
+            style = HavenType.rowTitle,
+            color = HavenTheme.colors.text
         )
         Spacer(modifier = Modifier.height(Spacing.xs))
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            FilterChip(
+            HChip(
+                label = stringResource(R.string.settings_network_mirror_default),
                 selected = settings.packageMirrorMode == NetworkSettings.PackageMirrorMode.DEFAULT,
                 onClick = {
                     onSettingsChange(settings.copy(packageMirrorMode = NetworkSettings.PackageMirrorMode.DEFAULT))
-                },
-                label = { Text(stringResource(R.string.settings_network_mirror_default)) }
+                }
             )
-            FilterChip(
+            HChip(
+                label = stringResource(R.string.settings_network_mirror_custom),
                 selected = settings.packageMirrorMode == NetworkSettings.PackageMirrorMode.CUSTOM,
                 onClick = {
                     onSettingsChange(settings.copy(packageMirrorMode = NetworkSettings.PackageMirrorMode.CUSTOM))
-                },
-                label = { Text(stringResource(R.string.settings_network_mirror_custom)) }
+                }
             )
         }
         Text(
             text = stringResource(R.string.settings_network_mirror_help),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = HavenType.small,
+            color = HavenTheme.colors.text2
         )
         if (settings.packageMirrorMode == NetworkSettings.PackageMirrorMode.CUSTOM) {
             Spacer(modifier = Modifier.height(Spacing.sm))
             PackageMirrorField(settings = settings, onSettingsChange = onSettingsChange)
         }
 
-        // ── RootFS download mirror (§25): empty = catalog default ──────────
+        // ── RootFS download mirror: empty = catalog default ──────────
         Spacer(modifier = Modifier.height(Spacing.md))
         RootfsMirrorField(settings = settings, onSettingsChange = onSettingsChange)
 
@@ -145,8 +147,8 @@ fun NetworkSettingsPanel(
         Spacer(modifier = Modifier.height(Spacing.sm))
         Text(
             text = stringResource(R.string.settings_network_apply_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            style = HavenType.small,
+            color = HavenTheme.colors.text2
         )
     }
 }
@@ -167,7 +169,7 @@ private fun DnsServersField(
     // Validated on every change — recomposition re-runs this on each keystroke,
     // so the error state can never lag the text.
     val rejection = NetworkSettings.validateDnsServers(text)
-    OutlinedTextField(
+    HField(
         value = text,
         onValueChange = { raw ->
             text = raw
@@ -175,24 +177,21 @@ private fun DnsServersField(
                 onSettingsChange(settings.copy(dnsServers = NetworkSettings.parseDnsServers(raw)))
             }
         },
-        label = { Text(stringResource(R.string.settings_network_dns_servers_label)) },
+        label = stringResource(R.string.settings_network_dns_servers_label),
         singleLine = true,
         isError = rejection != null,
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Done
         ),
-        supportingText = {
-            if (rejection != null) {
-                Text(
-                    text = stringResource(
-                        R.string.settings_network_dns_servers_error,
-                        NetworkSettings.MAX_DNS_SERVERS
-                    )
-                )
-            }
-        },
-        modifier = Modifier.fillMaxWidth()
+        supportingText = if (rejection != null) {
+            stringResource(
+                R.string.settings_network_dns_servers_error,
+                NetworkSettings.MAX_DNS_SERVERS
+            )
+        } else {
+            null
+        }
     )
 }
 
@@ -208,7 +207,7 @@ private fun PackageMirrorField(
 ) {
     var text by rememberSaveable(settings.packageMirrorUrl) { mutableStateOf(settings.packageMirrorUrl) }
     val valid = NetworkSettings.validateMirrorUrl(text)
-    OutlinedTextField(
+    HField(
         value = text,
         onValueChange = { raw ->
             text = raw
@@ -216,19 +215,18 @@ private fun PackageMirrorField(
                 onSettingsChange(settings.copy(packageMirrorUrl = raw))
             }
         },
-        label = { Text(stringResource(R.string.settings_network_mirror_url_label)) },
+        label = stringResource(R.string.settings_network_mirror_url_label),
         singleLine = true,
         isError = !valid,
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Done
         ),
-        supportingText = {
-            if (!valid) {
-                Text(text = stringResource(R.string.settings_network_invalid_mirror))
-            }
-        },
-        modifier = Modifier.fillMaxWidth()
+        supportingText = if (!valid) {
+            stringResource(R.string.settings_network_invalid_mirror)
+        } else {
+            null
+        }
     )
 }
 
@@ -244,28 +242,28 @@ private fun RootfsMirrorField(
     onSettingsChange: (NetworkSettings) -> Unit
 ) {
     var text by rememberSaveable(settings.rootfsMirrorUrl) { mutableStateOf(settings.rootfsMirrorUrl) }
-    val valid = text.isBlank() || NetworkSettings.validateMirrorUrl(text)
-    OutlinedTextField(
+    fun acceptable(url: String) =
+        NetworkSettings.validateMirrorUrl(url) && RootfsMirrorResolver.isValidOverrideUrl(url)
+    val valid = text.isBlank() || acceptable(text)
+    HField(
         value = text,
         onValueChange = { raw ->
             text = raw
-            if (raw.isBlank() || NetworkSettings.validateMirrorUrl(raw)) {
+            if (raw.isBlank() || acceptable(raw)) {
                 onSettingsChange(settings.copy(rootfsMirrorUrl = raw))
             }
         },
-        label = { Text(stringResource(R.string.settings_network_rootfs_mirror_label)) },
+        label = stringResource(R.string.settings_network_rootfs_mirror_label),
         singleLine = true,
         isError = !valid,
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Done
         ),
-        supportingText = {
-            Text(
-                text = if (valid) stringResource(R.string.settings_network_rootfs_mirror_help)
-                else stringResource(R.string.settings_network_invalid_mirror)
-            )
-        },
-        modifier = Modifier.fillMaxWidth()
+        supportingText = if (valid) {
+            stringResource(R.string.settings_network_rootfs_mirror_help)
+        } else {
+            stringResource(R.string.settings_network_invalid_rootfs_mirror)
+        }
     )
 }

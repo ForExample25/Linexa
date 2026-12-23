@@ -2,13 +2,14 @@ package com.fem.linexa.service.runtime
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** F-010/F-037: the persisted size cache round-trips and invalidates per id. */
+/** the persisted size cache round-trips and invalidates per id. */
 class SizeMeasurementStoreTest {
 
     @get:Rule
@@ -62,6 +63,21 @@ class SizeMeasurementStoreTest {
 
         assertEquals(5_000L, store.ageMillis("ws", nowMs = 1_005_000L))
         assertNull("unknown workspace has no age", store.ageMillis("absent", nowMs = 1_005_000L))
+    }
+
+    @Test
+    fun `readWithAge returns the measurement and age from one parse`() {
+        val file = File(tmp.root, "sizes.properties")
+        file.writeText("ws.workspace=100\nws.rootfs=80\nws.measuredAt=1000000\n")
+        val store = SizeMeasurementStore(file)
+
+        val reading = store.readWithAge("ws", nowMs = 1_005_000L)
+
+        assertNotNull(reading)
+        assertEquals(100L, reading!!.measurements.workspaceBytes)
+        assertEquals(80L, reading.measurements.rootfsBytes)
+        assertEquals(5_000L, reading.ageMillis)
+        assertNull("unknown workspace has no reading", store.readWithAge("absent"))
     }
 
     @Test

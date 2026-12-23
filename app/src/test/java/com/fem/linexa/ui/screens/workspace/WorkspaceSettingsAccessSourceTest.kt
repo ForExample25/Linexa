@@ -7,24 +7,24 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 (§1.132) structural guard: the Access group is **gone** from the
- * Workspace Settings tab, and the §1.105 crash it once carried cannot come back with it.
+ * UI/UX structural guard: the Access group is **gone** from the
+ * Workspace Settings tab, and the crash it once carried cannot come back with it.
  *
  * Two separate properties are pinned here, and both matter for a different reason.
  *
- * **(1) The rows are not here any more.** They were added on this tab in §1.104, which
+ * **(1) The rows are not here any more.** They were added on this tab in, which
  * conflated "a permission the workspace runtime needs" with "a permission scoped to a
  * workspace". All three grants — all-files access, the battery-optimization whitelist and
  * `POST_NOTIFICATIONS` — are held by the *application*: toggling one inside workspace A
  * changed it for workspace B, and a user with no workspaces at all had no screen on which
  * they existed, even though the FGS notification (the only way to stop a workspace,
- * §1.100) and the battery whitelist are both needed *before* a workspace is entered. The
- * plan's Phase 4 asks for a **move**, so a copy left behind would be a defect, not a
+ * ) and the battery whitelist are both needed *before* a workspace is entered. The
+ * plan's asks for a **move**, so a copy left behind would be a defect, not a
  * harmless duplicate: two rows over one platform grant is how they end up disagreeing.
  * Reachability of the new location is asserted by
  * [com.fem.linexa.ui.screens.settings.SettingsWiringSourceTest].
  *
- * **(2) The §1.105 crash guard travelled with the code.** Root cause (verified against
+ * **(2) The crash guard travelled with the code.** Root cause (verified against
  * the resolved artifacts): the removed group used
  * `androidx.lifecycle.compose.LifecycleResumeEffect`, whose default
  * `lifecycleOwner = LocalLifecycleOwner.current` reads the
@@ -38,7 +38,7 @@ import org.junit.Test
  * available to it.
  *
  * Like `LifecycleConformanceSourceTest`, these are structural source tests (JVM, reading
- * the module source) — the only test type this repo runs on the JVM (§1.124(a)).
+ * the module source) — the only test type this repo runs on the JVM ((a)).
  */
 class WorkspaceSettingsAccessSourceTest {
 
@@ -128,7 +128,7 @@ class WorkspaceSettingsAccessSourceTest {
         assertTrue(settingsTab.contains("R.string.haven_ws_danger"))
     }
 
-    // ── (2) The §1.105 crash cannot return, in either location ─────────────
+    // ── (2) The crash cannot return, in either location ─────────────
 
     @Test
     fun neitherSettingsSurfaceUsesLifecycleCompose() {

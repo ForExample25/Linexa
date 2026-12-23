@@ -8,23 +8,23 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.151 structural guard for the desktop's **encoding** path, revised by §1.152.
+ *  structural guard for the desktop's **encoding** path, revised by
  *
  * [VncZrleTest] covers the tile arithmetic and [VncZlibStreamTest] the stream's
  * behaviour — both pure. What neither can reach is the *wiring*: that the client
  * keeps one stream per connection rather than per rectangle, ends it with the
  * socket, and consumes a rectangle's payload even when it decodes nothing. Those
  * are one-line properties whose loss produces a session that connects, draws a
- * correct first frame, and then degrades — the §1.114 failure shape, invisible to a
+ * correct first frame, and then degrades — the failure shape, invisible to a
  * compile and to any test that does not have a socket.
  *
- * §1.152 adds the inverse property: that ZRLE is **decoded but not advertised**.
+ *  adds the inverse property: that ZRLE is **decoded but not advertised**.
  * The decoder's correctness is still worth guarding (a server may send it unasked),
  * but offering it on a loopback transport is a measured pessimisation, and putting
  * it back looks exactly like an improvement.
  *
- * Same technique and rationale as [DesktopRenderWiringSourceTest] (§1.147) and
- * [DesktopInputWiringSourceTest] (§1.138).
+ * Same technique and rationale as [DesktopRenderWiringSourceTest] and
+ * [DesktopInputWiringSourceTest].
  */
 class DesktopEncodingWiringSourceTest {
 
@@ -64,7 +64,7 @@ class DesktopEncodingWiringSourceTest {
 
     @Test
     fun theZlibStreamIsPerConnectionNotPerRectangle() {
-        // RFB 3.8 §7.7.6: the server flushes after each rectangle but never resets
+        // RFB 3.8: the server flushes after each rectangle but never resets
         // the dictionary. A per-rectangle stream therefore decodes rectangle 1
         // correctly and produces garbage or throws from rectangle 2 onwards — a
         // session that connects, draws, and then falls apart.
@@ -102,7 +102,7 @@ class DesktopEncodingWiringSourceTest {
     fun aZeroExtentZrleRectangleStillConsumesItsPayload() {
         // Its bytes belong to the shared stream. Consuming them without inflating —
         // or skipping them — desyncs the dictionary for every rectangle after it,
-        // which is the §1.114 silent-desync failure mode one layer down.
+        // which is the silent-desync failure mode one layer down.
         val inflateAt = zrleBody.indexOf("stream.inflate(compressed)")
         val extentGuardAt = zrleBody.indexOf("if (width == 0 || height == 0) return false")
         assertTrue("the ZRLE path must inflate its payload: $zrleBody", inflateAt >= 0)
@@ -133,7 +133,7 @@ class DesktopEncodingWiringSourceTest {
         // The length comes off the wire and is allocated immediately. `u32` returns a
         // signed Int, so a high bit reads negative (NegativeArraySizeException from
         // inside the receive loop) and a merely large value is an OutOfMemoryError —
-        // both are "the stream is not what we think it is", which §1.114 settled is
+        // both are "the stream is not what we think it is", which settled is
         // reported rather than crashed on.
         val guardAt = zrleBody.indexOf("compressedLength < 0")
         val allocAt = zrleBody.indexOf("ByteArray(compressedLength)")
@@ -165,7 +165,7 @@ class DesktopEncodingWiringSourceTest {
 
     @Test
     fun theZrleRectangleIsDecodedIntoThePersistentFramebufferAtItsOwnOffset() {
-        // §1.114 defect 2, in a new encoding: a rectangle decoded as if it were the
+        //  defect 2, in a new encoding: a rectangle decoded as if it were the
         // whole framebuffer draws once and then freezes.
         assertTrue(
             "the decode must receive the rectangle's origin: $zrleBody",
@@ -179,7 +179,7 @@ class DesktopEncodingWiringSourceTest {
 
     @Test
     fun theZrleRectangleRecordsItsDirtyRegionOnlyWhenPixelsLanded() {
-        // §1.147's rule, which the new encoding has to obey too: an unrecorded
+        // 's rule, which the new encoding has to obey too: an unrecorded
         // rectangle is permanently stale on screen, and a recorded one that wrote
         // nothing enlarges every later upload.
         assertTrue(
@@ -190,7 +190,7 @@ class DesktopEncodingWiringSourceTest {
 
     @Test
     fun rawAndCopyRectAreStillDecoded() {
-        // Raw is mandatory per the spec and, since §1.152 withdrew the ZRLE offer,
+        // Raw is mandatory per the spec and, since withdrew the ZRLE offer,
         // the only pixel encoding advertised; CopyRect is what servers emit for
         // window moves and scrolls.
         assertTrue("the Raw path must remain", rectangleBody.contains("ENCODING_RAW ->"))
@@ -208,7 +208,7 @@ class DesktopEncodingWiringSourceTest {
         )
     }
 
-    // ── §1.164: the Raw path allocates no intermediate pixel buffer ──────
+    // the Raw path allocates no intermediate pixel buffer ──────
 
     /**
      * The Raw branch with its comments removed.
@@ -228,7 +228,7 @@ class DesktopEncodingWiringSourceTest {
 
     @Test
     fun theRawPathDecodesStraightIntoTheFramebuffer() {
-        // §16.4. The Raw branch used to allocate an IntArray(width * height), fill it,
+        //  The Raw branch used to allocate an IntArray(width * height), fill it,
         // and then copy its rows into the framebuffer — 8.3 MB of garbage and a second
         // full traversal per full-screen update, on the receive loop. Asserted
         // structurally because re-introducing a temporary buffer is the natural shape
@@ -241,6 +241,10 @@ class DesktopEncodingWiringSourceTest {
             "and take the wire bytes directly: $rawCode",
             rawCode.contains("bytes = pixelData")
         )
+        assertTrue(
+            "and pass the exact rectangle length rather than the whole reusable buffer: $rawCode",
+            rawCode.contains("byteLength = required")
+        )
         assertFalse(
             "the Raw path must not allocate an intermediate IntArray: $rawCode",
             rawCode.contains("IntArray(")
@@ -252,21 +256,41 @@ class DesktopEncodingWiringSourceTest {
     }
 
     @Test
-    fun theOnlyAllocationTheRawPathMakesIsTheWirePayload() {
-        // One ByteArray per rectangle is irreducible — the bytes have to be read off
-        // the socket before they can be converted — so it is the floor, not a defect.
-        // Anything beyond it is a copy that the destination offsets already made
-        // unnecessary.
-        assertEquals(
-            "the Raw path must allocate exactly one buffer: $rawCode",
-            1,
-            rawCode.split("ByteArray(").size - 1
+    fun theRawPathReusesAndOnlyGrowsItsWireBuffer() {
+        // The wire buffer is a client-lifetime field, grown only when a larger
+        // rectangle arrives and reset on disconnect. A full-screen Raw update no
+        // longer allocates a fresh multi-megabyte ByteArray on every frame, and
+        // the decode receives the exact payload length so stale tail bytes in the
+        // larger buffer cannot be read as pixels.
+        assertTrue(
+            "the client must own a reusable wire buffer: $client",
+            client.contains("private var rawPixelBuffer: ByteArray = ByteArray(0)")
+        )
+        assertTrue(
+            "the Raw path must grow (not reallocate per rectangle) the shared buffer: $rawCode",
+            rawCode.contains("if (rawPixelBuffer.size < required) rawPixelBuffer = ByteArray(required)")
+        )
+        assertTrue(
+            "and read only the rectangle's payload into it: $rawCode",
+            rawCode.contains("readFully(input, pixelData, required)")
+        )
+        assertTrue(
+            "the Raw path must allocate only on growth: $rawCode",
+            rawCode.split("ByteArray(").size - 1 == 1 &&
+                rawCode.contains("rawPixelBuffer = ByteArray(required)")
+        )
+        val disconnectBody = client
+            .substringAfter("fun disconnect()")
+            .substringBefore("private fun closeSocketQuietly()")
+        assertTrue(
+            "disconnect must drop the large retained buffer: $disconnectBody",
+            disconnectBody.contains("rawPixelBuffer = ByteArray(0)")
         )
     }
 
     @Test
     fun anUnadvertisedEncodingIsStillAHardFailure() {
-        // §1.114: an unknown encoding has an unknown payload length, so the framing
+        // an unknown encoding has an unknown payload length, so the framing
         // is already lost and continuing decodes garbage as pixels indefinitely.
         assertTrue(
             "an unknown encoding must throw: $rectangleBody",
@@ -279,7 +303,7 @@ class DesktopEncodingWiringSourceTest {
         // The failure this catches is advertising an encoding the decoder rejects,
         // which turns a working server into a dead session on its first frame. The
         // converse — a decoder for an encoding that is not advertised — is deliberate
-        // since §1.152 and is asserted separately below.
+        // since and is asserted separately below.
         assertEquals(listOf("ENCODING_COPY_RECT", "ENCODING_RAW"), advertisedEncodings())
         advertisedEncodings().forEach { encoding ->
             assertTrue(
@@ -289,11 +313,11 @@ class DesktopEncodingWiringSourceTest {
         }
     }
 
-    // ── §1.152: the offer is withdrawn, the decoder is not ───────────────
+    // the offer is withdrawn, the decoder is not ───────────────
 
     @Test
     fun zrleIsNotAdvertisedByDefault() {
-        // §1.151 offered it to save bandwidth. §1.152 withdrew the offer because the
+        //  offered it to save bandwidth. withdrew the offer because the
         // server is Xvnc on 127.0.0.1 inside the same guest: the transfer is a
         // loopback memcpy, while the deflate and the inflate both run on the one phone
         // CPU the X server and this app's render path are already contending for. So
@@ -304,7 +328,7 @@ class DesktopEncodingWiringSourceTest {
         // offer into an explicit, user-facing opt-in (FeatureSettings.desktopVncPreferZrle)
         // for non-loopback transports (an `adb reverse` tunnel, a future remote
         // viewer) where the bandwidth it saves is real. The default advertisement —
-        // what sendSetEncodings sends with the setting off — is still §1.152's list.
+        // what sendSetEncodings sends with the setting off — is still 's list.
         //
         // This is asserted at the source level as well as in VncClientTest because
         // flipping the default *looks* like an optimisation and would negotiate and
@@ -336,13 +360,15 @@ class DesktopEncodingWiringSourceTest {
     @Test
     fun sendSetEncodingsPassesTheSettingThrough() {
         // The wiring half of the opt-in: the client must actually SEND the
-        // parameterized message, not build the default in a second place.
+        // parameterized message, not build the default in a second place. Both
+        // flags travel so an RGB565 session cannot advertise ZRLE even when the
+        // non-loopback opt-in is enabled.
         val body = client
             .substringAfter("private suspend fun sendSetEncodings()")
-            .substringBefore("private suspend fun requestFramebufferUpdate")
+            .substringBefore("fun pauseUpdates()")
         assertTrue(
-            "sendSetEncodings must forward preferZrle to buildSetEncodingsMessage: $body",
-            body.contains("buildSetEncodingsMessage(preferZrle)")
+            "sendSetEncodings must forward both flags to buildSetEncodingsMessage: $body",
+            body.contains("buildSetEncodingsMessage(preferZrle, rgb565)")
         )
     }
 
@@ -350,7 +376,7 @@ class DesktopEncodingWiringSourceTest {
     fun theZrleDecodePathIsKeptForAnUnaskedForRectangle() {
         // Withdrawing the offer is not the same as dropping the decoder, and dropping
         // it would be worse than either: a server is not obliged to restrict itself to
-        // the advertised set, and §1.114 settled that an encoding without a branch is a
+        // the advertised set, and settled that an encoding without a branch is a
         // fatal desync. Keeping the branch also makes re-enabling the offer for a
         // future remote (non-loopback) transport a one-line change.
         assertTrue(
@@ -391,23 +417,45 @@ class DesktopEncodingWiringSourceTest {
 
     @Test
     fun theCpixelFormatMatchesTheRequestedPixelFormat() {
-        // ZRLE CPIXELs are 3 bytes only because SetPixelFormat asks for 32bpp/
-        // depth24 with shifts 16-8-0. Changing that request without changing the
-        // decoder (or vice versa) shifts every tile by a byte per pixel.
+        // ZRLE CPIXELs are 3 bytes only because the default SetPixelFormat asks
+        // for 32bpp/depth24 with shifts 16-8-0. Changing that request without
+        // changing the decoder (or vice versa) shifts every tile by a byte per
+        // pixel. The 16-bit RGB565 option requests a matching 16bpp/depth16
+        // format and the client refuses ZRLE for that session instead of
+        // decoding tiles under the wrong pixel format.
         val pixelFormatBody = client
             .substringAfter("private suspend fun sendSetPixelFormat()")
-            .substringBefore("/**")
+            .substringBefore("private suspend fun sendSetEncodings()")
         assertTrue(
-            "bits-per-pixel must stay 32: $pixelFormatBody",
-            pixelFormatBody.contains("msg[4] = 32")
+            "sendSetPixelFormat must delegate to the pure builder with the rgb565 flag: $pixelFormatBody",
+            pixelFormatBody.contains("buildSetPixelFormatMessage(rgb565)")
+        )
+        val builder = client.substringAfter("internal fun buildSetPixelFormatMessage(")
+            .substringBefore("private fun putU16Be(")
+        assertTrue("default bits-per-pixel must stay 32: $builder", builder.contains("msg[4] = 32"))
+        assertTrue("default depth must stay 24: $builder", builder.contains("msg[5] = 24"))
+        assertTrue("RGB565 bits-per-pixel must be 16: $builder", builder.contains("msg[4] = 16"))
+        assertTrue("RGB565 depth must be 16: $builder", builder.contains("msg[5] = 16"))
+        assertTrue(
+            "RGB565 shifts must be 11/5/0: $builder",
+            builder.contains("msg[14] = 11") &&
+                builder.contains("msg[15] = 5") &&
+                builder.contains("msg[16] = 0")
         )
         assertTrue(
-            "depth must stay 24: $pixelFormatBody",
-            pixelFormatBody.contains("msg[5] = 24")
+            "both formats must be little-endian: $builder",
+            builder.contains("msg[6] = 0")
+        )
+        val rectangleBody = client
+            .substringAfter("private fun readRectangle(input: BufferedInputStream): Boolean")
+            .substringBefore("private suspend fun sendSetPixelFormat()")
+        assertTrue(
+            "RGB565 must use the 2-byte pixel decoder: $rectangleBody",
+            rectangleBody.contains("VncPixels.decodeRgb565Into(")
         )
         assertTrue(
-            "the format must stay little-endian: $pixelFormatBody",
-            pixelFormatBody.contains("msg[6] = 0")
+            "RGB565 sessions must fail loud rather than decode ZRLE: $rectangleBody",
+            rectangleBody.contains("ZRLE is not supported with the 16-bit RGB565 pixel format")
         )
         assertEquals(3, VncZrle.BYTES_PER_CPIXEL)
     }

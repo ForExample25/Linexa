@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * 10D — the behavioural half of §1.191's SIGKILL classification, moved here
+ * 10D — the behavioural half of 's SIGKILL classification, moved here
  * from TerminalKilledNoticeSourceTest, where the derivation's shape
  * (`exitCode == SIGKILL_EXIT_STATUS`) and the `-9` literal were pinned as
  * source text. [TerminalState.Error] is a pure data class, so the whole

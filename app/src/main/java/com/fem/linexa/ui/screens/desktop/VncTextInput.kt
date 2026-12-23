@@ -1,7 +1,7 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §1.125 — Pure (JVM-testable) soft-keyboard text handling for the VNC client.
+ * Pure (JVM-testable) soft-keyboard text handling for the VNC client.
  *
  * Why this is needed at all: [VncViewer] was `focusable()` and had an
  * `onKeyEvent` handler, and neither could ever produce typed text.
@@ -57,9 +57,9 @@ internal object VncTextInput {
      *
      * Named here rather than calling [XKeysyms.unicodeKeysym] directly from
      * [VncComposingText] so both IME paths convert through the same function —
-     * §1.138's diffing path types the *tail* of a composing region, and a second
+     * 's diffing path types the *tail* of a composing region, and a second
      * conversion rule would be a second place for the shifted-character mistake
-     * (§1.125) to come back.
+     *  to come back.
      */
     fun keysymFor(codePoint: Int): Int? = XKeysyms.unicodeKeysym(codePoint)
 

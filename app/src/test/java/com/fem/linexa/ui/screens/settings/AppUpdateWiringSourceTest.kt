@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * Source-level pins for the in-app update feature's integration points —
- * the defect class this file guards against is the §1.19 one: everything
+ * the defect class this file guards against is the one: everything
  * built and DI-wired correctly, but the screen never actually composes the
  * section (or the manifest loses the receiver the installer's status
  * PendingIntent targets), and no compile step fails.

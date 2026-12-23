@@ -13,6 +13,8 @@ import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.core.logging.DiagnosticLogManager
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
+import com.fem.linexa.service.runtime.exec.BoundedOutputTail
+import com.fem.linexa.service.runtime.exec.LinexaThreadFactories
 import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
@@ -24,20 +26,20 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /**
- * Pass 2 of the staged installer (§1.26 native engine): the native
+ * Pass 2 of the staged installer (native engine): the native
  * `proot --link2symlink <bin>/tar -xf <temp> -C <staging>
  * --delay-directory-restore --preserve-permissions` extraction that
  * tiny_container runs on real devices.
  *
  * Extracted verbatim from `StagedRootFsInstaller.runNativeExtraction`
  * (Roadmap Item 2 — pure responsibility extraction, no behavior change):
- * every forensic log line, the §1.52 argv/env dump format, the §1.48
- * per-invocation PROOT_TMP_DIR scoping, the §1.65 read-from-staging
+ * every forensic log line, the argv/env dump format, the
+ * per-invocation PROOT_TMP_DIR scoping, the read-from-staging
  * extraction whitelist semantics, and the pass/fail surface are identical
  * to the monolith. The log TAG is kept as "StagedRootFsInstaller" so every
  * existing logcat line and filter keeps its identity.
  *
- * Roadmap Item 3 added the §1.50 seccomp/kernel-incompatibility fallback
+ * Roadmap Item 3 added the seccomp/kernel-incompatibility fallback
  * on top of the verbatim core: the run is factored into single-attempt
  * [runOneExtractionAttempt] and [extract] retries once with
  * `PROOT_NO_SECCOMP=1` when the detector matches — mirroring
@@ -53,7 +55,7 @@ class RootfsExtractor @Inject constructor(
 ) {
 
     /**
-     * Phase 04 / RootFS R1 containment. Lazy so plain-JVM tests that never
+     *  / RootFS R1 containment. Lazy so plain-JVM tests that never
      * time out do not touch `android.os.Process`; production resolves the app
      * UID/PID once.
      *
@@ -101,7 +103,7 @@ class RootfsExtractor @Inject constructor(
     internal var containmentHardLimitOverrideMs: Long? = null
 
     /**
-     * Phase 04: TEST-ONLY absolute-timeout override. Production uses
+     * TEST-ONLY absolute-timeout override. Production uses
      * [EXTRACTION_ABSOLUTE_TIMEOUT_MINUTES]; a JVM test sets this to make
      * [FakeProot] scenarios (`SLOW_EXIT`) hit the timeout branch in
      * milliseconds instead of hours. `internal` keeps it inside the module,
@@ -111,7 +113,7 @@ class RootfsExtractor @Inject constructor(
     internal var extractionTimeoutOverrideMs: Long? = null
 
     /**
-     * RF-012: TEST-ONLY stall-timeout override. Production uses
+     * TEST-ONLY stall-timeout override. Production uses
      * [EXTRACTION_STALL_TIMEOUT_MINUTES]; tests use this to prove that a
      * silent child is treated as stalled long before the absolute bound.
      */
@@ -121,7 +123,7 @@ class RootfsExtractor @Inject constructor(
         extractionTimeoutOverrideMs ?: EXTRACTION_ABSOLUTE_TIMEOUT_MINUTES * 60_000L
 
     /**
-     * RF-012: how long extraction may go without ANY progress signal
+     * how long extraction may go without ANY progress signal
      * (a new tar checkpoint or a new member name) before it is considered
      * stalled. When the explicit absolute override is in use, stall
      * detection is disabled so the pre-existing timeout tests keep their
@@ -137,7 +139,7 @@ class RootfsExtractor @Inject constructor(
      * user-meaningful failure message. Same contract as the original
      * `runNativeExtraction`.
      *
-     * §1.88: real progress — the tar run now carries `--checkpoint=100`
+     * real progress — the tar run now carries `--checkpoint=100`
      * (GNU tar's default checkpoint action echoes `Read checkpoint N` to
      * stderr every 100 records of ~10240 bytes), and while the caller
      * thread waits it turns the latest checkpoint record count into a
@@ -159,13 +161,13 @@ class RootfsExtractor @Inject constructor(
      * `InstallProgress.currentEntryName`; the extraction keeps its genuine
      * checkpoint fraction regardless of whether any name has arrived.
      */
-    suspend fun extract(
+    suspend fun extractWithOutcome(
         tempArchive: File,
         staging: File,
         workspaceId: String,
         expectedExtractedBytes: Long = 0L,
         /**
-         * UX-003: non-directory entry count from the analysis pass. The tar
+         * non-directory entry count from the analysis pass. The tar
          * stream carries a 512-byte header and padding per member, so the
          * file-size sum alone makes the checkpoint fraction reach 1.0 before
          * the process ends. Adding a per-entry overhead estimate keeps the
@@ -173,7 +175,7 @@ class RootfsExtractor @Inject constructor(
          */
         expectedEntryCount: Long = 0L,
         /**
-         * §1.147: leading path components to drop while extracting. Non-zero
+         * leading path components to drop while extracting. Non-zero
          * only when the archive wraps its rootfs in a single top-level
          * directory (`rootfs/etc/...`) — resolved by the analyzer from the
          * whole archive's entry shape, never guessed here.
@@ -181,9 +183,9 @@ class RootfsExtractor @Inject constructor(
         stripComponents: Int = 0,
         onProgress: suspend (Float) -> Unit = {},
         onEntry: suspend (String) -> Unit = {}
-    ): String? {
+    ): ExtractionResult {
         currentCoroutineContext().ensureActive()
-        // RF-013: the full argv and the complete process environment are
+        // the full argv and the complete process environment are
         // diagnostic detail, not operational telemetry. They used to be
         // written to logcat (and the workspace's diagnostic files) on every
         // install, including in release builds. Gate every full dump on the
@@ -192,11 +194,11 @@ class RootfsExtractor @Inject constructor(
         val verbose = DebugCapture.isEnabled()
 
         if (verbose) {
-            // ── §1.40/§1.43/§1.46 FORENSIC LOGGING ────────────────────
+            // ── FORENSIC LOGGING ────────────────────
             Logger.i(TAG, "=== FORENSIC: bootstrap state ===")
             Logger.i(TAG, bootstrapManager.diagnoseAll())
 
-            // §1.46: Test execve for proot (static) and tar (dynamic) to
+            // Test execve for proot (static) and tar (dynamic) to
             // pinpoint whether the failure is at the kernel execve level,
             // the interpreter level, or the library resolution level.
             Logger.i(TAG, "=== FORENSIC: execve tests (§1.46) ===")
@@ -211,7 +213,7 @@ class RootfsExtractor @Inject constructor(
             )}")
         }
 
-        // §1.43: PRoot itself executes from nativeLibraryDir (apk_data_file
+        // PRoot itself executes from nativeLibraryDir (apk_data_file
         // SELinux label). But the command it executes (tar) must resolve
         // through bootstrapManager.resolveBinary() — the real copied file
         // in filesDir/bootstrap/bin/, NOT a nativeLibraryDir path. Passing
@@ -227,31 +229,31 @@ class RootfsExtractor @Inject constructor(
         val prootIssue = bootstrapManager.validateBinary("proot")
         if (prootIssue != null) {
             Logger.e(TAG, "proot validation failed: $prootIssue")
-            return "bootstrap proot invalid: $prootIssue"
+            return ExtractionResult("bootstrap proot invalid: $prootIssue", cleanupAllowed = true)
         }
         val tarIssue = bootstrapManager.validateBinary("tar")
         if (tarIssue != null) {
             Logger.e(TAG, "tar validation failed: $tarIssue")
-            return "bootstrap tar invalid: $tarIssue"
+            return ExtractionResult("bootstrap tar invalid: $tarIssue", cleanupAllowed = true)
         }
 
-        // §1.48: per-invocation scoped PROOT_TMP_DIR for this extraction
+        // per-invocation scoped PROOT_TMP_DIR for this extraction
         // (UUID — extraction is a one-shot, so no workspace scope exists yet).
         // Released in the finally below once proot has fully exited.
         val tmpScope = "extract-${java.util.UUID.randomUUID()}"
         val tmpDir = bootstrapManager.scopedProotTmpDir(tmpScope)
 
-        // §1.44/§1.46: Log exact command and environment before execution.
-        // §1.52: with debug info enabled the command carries `-v 2`, so proot
+        // Log exact command and environment before execution.
+        // with debug info enabled the command carries `-v 2`, so proot
         // prints every syscall path translation ("translate(\"/\" + \"...\")")
         // to its stderr, merged into our capture via redirectErrorStream.
-        // When proot aborts on its internal assert (compare_paths2:547, §1.52
+        // When proot aborts on its internal assert (compare_paths2:547,
         // root cause: an empty readlinkat/readlink pathname,
         // proot-me/proot#182), the LAST translate line before the abort names
         // the exact empty path — proot writes these via unbuffered stderr, so
         // they survive the abort. With debug info off (the default) proot
         // runs at `-v 0`: fatal errors still reach stderr, but the per-syscall
-        // stream is not generated (F-004 / R-03).
+        // stream is not generated.
         // RootFS R1: the argv carries `--kill-on-exit` (the runtime already
         // launches this way), and a `setsid` prefix is still applied when a
         // future bootstrap ships that applet. The shipped busybox does NOT,
@@ -270,7 +272,7 @@ class RootfsExtractor @Inject constructor(
             tempArchive = tempArchive,
             staging = staging,
             stripComponents = stripComponents,
-            // F-004 / R-03: proot's syscall trace is diagnostic detail. It used
+            // proot's syscall trace is diagnostic detail. It used
             // to be requested unconditionally, so every install paid for a
             // stream the code only ever keeps a bounded tail of. The verbose
             // level is now tied to the same user-visible "Enable debug info"
@@ -278,8 +280,8 @@ class RootfsExtractor @Inject constructor(
             verbose = verbose
         )
         // The exact env that will be passed to ProcessBuilder — captured once
-        // so every §1.52 block below reports the same map that runs.
-        // §1.50 (Roadmap Item 3): the shared memo — if the runtime or a
+        // so every block below reports the same map that runs.
+        //  (Roadmap Item 3): the shared memo — if the runtime or a
         // previous extraction already proved this kernel seccomp-incompatible,
         // pre-apply the fallback to the very first attempt, never silently.
         var prootRunEnv = bootstrapManager.prootEnv(tmpDir.absolutePath)
@@ -291,7 +293,7 @@ class RootfsExtractor @Inject constructor(
             prootRunEnv = prootRunEnv + BootstrapManager.NO_SECCOMP_ENV
         }
 
-        // RF-013: operational facts that are useful for any failure, without
+        // operational facts that are useful for any failure, without
         // the full argv/env. The verbosity level, `stripComponents` and the
         // two paths are not secret and are needed to reproduce a failure.
         Logger.i(
@@ -304,14 +306,14 @@ class RootfsExtractor @Inject constructor(
         Logger.i(TAG, "  PROOT_TMP_DIR = ${tmpDir.absolutePath} (scoped, §1.48)")
 
         if (verbose) {
-            // §1.46: proot must be a static ELF (it runs before the linker
+            // proot must be a static ELF (it runs before the linker
             // exists in the guest). This probe is the second proot launch the
             // FakeProot invocation-count contracts in the tests expect.
             Logger.i(TAG, "  proot is static ELF: ${bootstrapManager.testExecve(proot.absolutePath).contains("execve_OK") || proot.absolutePath.let { p ->
                 try { java.io.RandomAccessFile(p, "r").use { raf -> raf.readByte().toInt() == 0x7f && raf.readByte().toInt() == 'E'.code && raf.readByte().toInt() == 'L'.code && raf.readByte().toInt() == 'F'.code && raf.readByte().toInt() == 2 } } catch (_: Exception) { false }
             }}")
 
-            // ── §1.52 FORENSIC: full argv (argv[0]..argv[n]) + shell-copyable ──
+            // ── FORENSIC: full argv (argv[0]..argv[n]) + shell-copyable ──
             Logger.i(TAG, "PRoot extraction command: ${fullArgv.joinToString(" ")}")
             Logger.i(TAG, "=== FORENSIC: full argv (§1.52) ===")
             fullArgv.forEachIndexed { i, arg ->
@@ -322,7 +324,7 @@ class RootfsExtractor @Inject constructor(
                 fullArgv.map { shellQuote(it) }).joinToString(" ")
             Logger.i(TAG, "  shell-copyable: $shellCopyable")
 
-            // ── §1.52 FORENSIC: complete host env passed to proot (sorted) ────
+            // ── FORENSIC: complete host env passed to proot (sorted) ────
             Logger.i(TAG, "=== FORENSIC: complete host env passed to proot (§1.52, sorted) ===")
             val highlightedKeys = setOf(
                 "PATH", "LD_LIBRARY_PATH", "PROOT_LOADER", "PROOT_TMP_DIR",
@@ -334,7 +336,7 @@ class RootfsExtractor @Inject constructor(
             }
             Logger.i(TAG, "  keys=${prootRunEnv.size}; unset in env: TMPDIR=${prootRunEnv["TMPDIR"] ?: "<unset>"}, HOME=${prootRunEnv["HOME"] ?: "<unset>"}, PWD=${prootRunEnv["PWD"] ?: "<unset>"}, LANG=${prootRunEnv["LANG"] ?: "<unset>"}, TERM=${prootRunEnv["TERM"] ?: "<unset>"}, USER=${prootRunEnv["USER"] ?: "<unset>"}")
 
-            // ── §1.65 TEMP DIAG (remove once the EPERM root cause is found) ─────
+            // ── TEMP DIAG (remove once the EPERM root cause is found) ─────
             // The exact invocation, as proot will run it, plus the archive's
             // on-disk state at launch time. Catches a file deleted/renamed
             // between Pass 1 and Pass 2, and any path-shape mismatch (e.g.
@@ -347,7 +349,7 @@ class RootfsExtractor @Inject constructor(
             Logger.i(TAG, "  bind mounts: <none — extraction proot carries no -b args; runtime /dev /proc /sys binds are session-only (§1.20)>")
             Logger.i(TAG, "  source-archive: abs=${tempArchive.absolutePath} canonical=${try { tempArchive.canonicalPath } catch (_: Exception) { "<error>" }} exists=${tempArchive.exists()} isFile=${tempArchive.isFile} canRead=${tempArchive.canRead()} length=${tempArchive.length()} bytes")
 
-            // ── §1.52 FORENSIC: pipeline path verification (file metadata) ─────
+            // ── FORENSIC: pipeline path verification (file metadata) ─────
             Logger.i(TAG, "=== FORENSIC: pipeline path verification (§1.52) ===")
             listOf(
                 "proot" to proot,
@@ -362,7 +364,7 @@ class RootfsExtractor @Inject constructor(
                 Logger.i(TAG, fingerprintPath(label, file))
             }
 
-            // §1.53: persist the full command and environment to the
+            // persist the full command and environment to the
             // workspace's diagnostic files only when debug capture is on.
             try {
                 val shellCopyable = (prootRunEnv.toSortedMap().map { (k, v) -> "$k=${shellQuote(v)}" } +
@@ -386,14 +388,14 @@ class RootfsExtractor @Inject constructor(
             Logger.i(TAG, "  env keys=${prootRunEnv.keys.sorted()}")
         }
 
-        // ── Run, with the §1.50 seccomp/kernel-incompatibility fallback ─────
+        // ── Run, with the seccomp/kernel-incompatibility fallback ─────
         var attempt = runOneExtractionAttempt(
             fullArgv, prootRunEnv, workspaceId, tmpScope, proot, tar, staging,
             expectedExtractedBytes, expectedEntryCount, onProgress, onEntry
         )
         val exit = attempt.exitCode
         if (exit != null && exit != 0 && bootstrapManager.isSeccompKernelBugFailure(attempt.output) && !BootstrapManager.needsNoSeccomp) {
-            // §1.50 (Roadmap Item 3): detect the known seccomp/kernel-
+            //  (Roadmap Item 3): detect the known seccomp/kernel-
             // incompatibility signature and retry ONCE with PROOT_NO_SECCOMP=1,
             // mirroring PRootContainerRuntime.exec(). Only fires on a genuine
             // signature (verified against the shipped binary), never on a
@@ -404,7 +406,7 @@ class RootfsExtractor @Inject constructor(
                 "Seccomp/kernel-incompatibility detected in $workspaceId extraction — retrying once with PROOT_NO_SECCOMP=1 (§1.50)"
             )
             BootstrapManager.needsNoSeccomp = true
-            // §1.48: the retry MUST use a fresh scoped PROOT_TMP_DIR — the
+            // the retry MUST use a fresh scoped PROOT_TMP_DIR — the
             // first attempt's scope was released once its process exited.
             val retryScope = "extract-${java.util.UUID.randomUUID()}"
             val retryTmpDir = bootstrapManager.scopedProotTmpDir(retryScope)
@@ -422,27 +424,56 @@ class RootfsExtractor @Inject constructor(
                 onEntry
             )
         }
-        return attempt.failure
+        return ExtractionResult(
+            failure = attempt.failure,
+            cleanupAllowed = attempt.cleanupAllowed
+        )
     }
 
     /**
+     *  compatibility surface: callers that only need the message keep
+     * the historical `String?` contract. The installer uses
+     * [extractWithOutcome] so it can refuse to delete staging when
+     * containment could not be proven.
+     */
+    suspend fun extract(
+        tempArchive: File,
+        staging: File,
+        workspaceId: String,
+        expectedExtractedBytes: Long = 0L,
+        expectedEntryCount: Long = 0L,
+        stripComponents: Int = 0,
+        onProgress: suspend (Float) -> Unit = {},
+        onEntry: suspend (String) -> Unit = {}
+    ): String? = extractWithOutcome(
+        tempArchive = tempArchive,
+        staging = staging,
+        workspaceId = workspaceId,
+        expectedExtractedBytes = expectedExtractedBytes,
+        expectedEntryCount = expectedEntryCount,
+        stripComponents = stripComponents,
+        onProgress = onProgress,
+        onEntry = onEntry
+    ).failure
+
+    /**
      * Runs one native extraction attempt of [fullArgv] with [prootRunEnv]
-     * (a §1.48-scoped `PROOT_TMP_DIR` included), releasing [tmpScope] once
+     * (a `PROOT_TMP_DIR` included), releasing [tmpScope] once
      * the process has fully exited. Returns the [ExtractionAttempt] outcome;
      * [ExtractionAttempt.output] is the captured merged-output tail — the
-     * §1.50 detector input. Every forensic log line and §1.53
+     *  detector input. Every forensic log line and
      * [diagnosticLogManager] call fires per attempt, so a retry is recorded
      * as its own truthful result.
      *
-     * §1.88: while [process.waitFor] polls, the output drain thread parses
+     * while [process.waitFor] polls, the output drain thread parses
      * tar's `Read checkpoint N` lines into [checkpoint]; this caller thread
      * turns the latest counter into [onProgress] fractions — see [extract].
      *
      * 2026-09-02 ("Now processing" fix): the extraction runs with
      * `redirectErrorStream(false)` so tar's `-v` member names (stdout) and
      * the proot `-v 2` trace + tar diagnostics (stderr) arrive on separate
-     * pipes. The diagnostics drain keeps the exact §1.88 checkpoint parsing
-     * and the bounded §1.52 tail; a second drain consumes stdout, parses
+     * pipes. The diagnostics drain keeps the exact checkpoint parsing
+     * and the bounded tail; a second drain consumes stdout, parses
      * each complete line with [parseTarVerboseEntry], and records the latest
      * member name in [entryName] — which the caller-thread poll loop forwards
      * through [onEntry] whenever the name changes. onProgress/onEntry run on
@@ -475,15 +506,15 @@ class RootfsExtractor @Inject constructor(
                 // bounded tail the merged capture used to fill, so failure
                 // reporting is byte-compatible with the previous behavior.
                 .apply {
-                    // §1.49 (Issue 4 fix): full replacement env from the
+                    //  (Issue 4 fix): full replacement env from the
                     // single source — the same prootEnv() the runtime uses for
                     // openTerminal/exec, including the scoped PROOT_TMP_DIR and
-                    // the §1.47 PROOT_LOADER.
+                    // the PROOT_LOADER.
                     environment().clear()
                     environment().putAll(prootRunEnv)
                 }
                 .start()
-            // §1.52: the merged output (proot -v 2 trace + tar messages) is
+            // the merged output (proot -v 2 trace + tar messages) is
             // drained on a background thread into a bounded tail buffer so
             // proot's verbose translation log can never OOM the app on huge
             // archives, and so the tail survives a proot abort. This keeps
@@ -507,9 +538,15 @@ class RootfsExtractor @Inject constructor(
             }
             val checkpoint = java.util.concurrent.atomic.AtomicLong(0)
             val entryName = java.util.concurrent.atomic.AtomicReference<String?>(null)
-            val drain = java.util.concurrent.Executors.newFixedThreadPool(2)
+            //  / T11: the two drain threads get stable, distinct names
+            // (`linexa-exec-extract-1/-2`) so a thread dump during an install
+            // identifies the extraction instead of `pool-N-thread-M`.
+            val drain = java.util.concurrent.Executors.newFixedThreadPool(
+                2,
+                LinexaThreadFactories.named("linexa-exec-extract")
+            )
             try {
-                // stderr drain — the §1.88 checkpoint parser plus the §1.52
+                // stderr drain — the checkpoint parser plus the
                 // bounded tail, byte-compatible with the previous merged drain.
                 val drainedErr = drain.submit {
                     process.errorStream.use { input ->
@@ -519,7 +556,7 @@ class RootfsExtractor @Inject constructor(
                             val n = input.read(buffer)
                             if (n < 0) break
                             outputTail.feed(buffer, n)
-                            // §1.88: split the chunk on newlines and look for
+                            // split the chunk on newlines and look for
                             // tar's "Read checkpoint N" progress markers. The
                             // pending buffer handles markers split across reads.
                             pending.append(String(buffer, 0, n, Charsets.UTF_8))
@@ -540,7 +577,7 @@ class RootfsExtractor @Inject constructor(
                 // member names line by line. Each complete line is parsed for
                 // the entry name ([parseTarVerboseEntry] ignores artifacts) —
                 // that is what makes "Now processing" deterministic. The bytes
-                // are ALSO fed into the bounded tail so the §1.50 seccomp
+                // are ALSO fed into the bounded tail so the seccomp
                 // detector sees both streams exactly as the previous merged
                 // capture did (proot prints its kernel-bug marker on stdout,
                 // so a stdout-only entry drain would blind the retry).
@@ -566,13 +603,13 @@ class RootfsExtractor @Inject constructor(
                         }
                     }
                 }
-                // §1.88: poll instead of a single long waitFor — every second
+                // poll instead of a single long waitFor — every second
                 // the loop turns the latest checkpoint record count into a
                 // real extraction fraction (bytes read / known uncompressed
                 // size), so the UI never freezes at a fake phase value.
                 // onProgress/onEntry run on THIS (caller) coroutine thread.
                 //
-                // RF-012: the old single 30-minute wall clock failed a large
+                // the old single 30-minute wall clock failed a large
                 // rootfs on slow storage even while tar was making progress,
                 // and let a genuinely wedged child burn the full limit. The
                 // limit is now "no progress for [EXTRACTION_STALL_TIMEOUT_MINUTES]"
@@ -599,7 +636,7 @@ class RootfsExtractor @Inject constructor(
                 var lastReportedEntry: String? = null
                 var lastFraction = 0f
                 while (true) {
-                    // RF-010: cancellation must reach the child promptly. The
+                    // cancellation must reach the child promptly. The
                     // poll interval is one second, so a user-visible cancel
                     // stops the extraction within that window instead of
                     // waiting for the process to finish on its own.
@@ -615,7 +652,7 @@ class RootfsExtractor @Inject constructor(
                         lastProgressAt = now
                     }
                     if (records > 0 && expectedExtractedBytes > 0) {
-                        // UX-003: the denominator includes tar's per-member
+                        // the denominator includes tar's per-member
                         // overhead, and a running extraction never reports
                         // 100% — the checkpoint stream can reach the file-size
                         // sum before tar has finished the tail. Completion is
@@ -689,7 +726,8 @@ class RootfsExtractor @Inject constructor(
                         ExtractionAttempt(
                             failure = failureTxt,
                             exitCode = null,
-                            output = outputTail.tailText()
+                            output = outputTail.text(),
+                            cleanupAllowed = false
                         )
                     } else {
                         try { drainedErr.get(5, TimeUnit.SECONDS) } catch (_: Exception) {}
@@ -706,15 +744,15 @@ class RootfsExtractor @Inject constructor(
                         ExtractionAttempt(
                             failure = "Native extraction timed out after $timeoutLabel",
                             exitCode = null,
-                            output = outputTail.tailText()
+                            output = outputTail.text()
                         )
                     }
                 } else {
                     val exitCode = process.exitValue()
-                    // §1.50/§1.52: the output tail is drained on a background
+                    // the output tail is drained on a background
                     // thread; wait for it to finish consuming the pipe BEFORE
-                    // reading the tail, or `tailText()` can come back empty
-                    // right after the process exits (the §1.50 detector then
+                    // reading the tail, or `text()` can come back empty
+                    // right after the process exits (the detector then
                     // misses a real seccomp marker on a busy/fast runner and
                     // the retry never fires). The timeout branch above already
                     // joins it; the completion branches must too. The stdout
@@ -723,33 +761,33 @@ class RootfsExtractor @Inject constructor(
                     try { drainedErr.get(5, TimeUnit.SECONDS) } catch (_: Exception) {}
                     try { drainedOut.get(5, TimeUnit.SECONDS) } catch (_: Exception) {}
                     if (exitCode != 0) {
-                        // §1.67: exitValue() is PROOT's exit code, not tar's —
+                        // exitValue is PROOT's exit code, not tar's
                         // proot exits with the LAST tracee's status
                         // (proot-5.3.0 src/tracee/event.c:424). The 2026-08-05
                         // report was mislabeled "tar exit 70": tar itself exited
                         // 2 ("Cannot open: Operation not permitted" on the source
                         // archive) and 70 was zstd's broken-pipe exit after tar
                         // died. Surface the parsed per-tracee exits instead.
-                        val exits = parseProotTraceeExits(outputTail.tailText())
+                        val exits = parseProotTraceeExits(outputTail.text())
                         val traceeInfo = if (exits.isNotEmpty()) "; ${prootExitSummary(exits)}" else ""
-                        Logger.e(TAG, "Native extraction failed (proot exit $exitCode$traceeInfo): ${outputTail.tailText(2000)}")
+                        Logger.e(TAG, "Native extraction failed (proot exit $exitCode$traceeInfo): ${outputTail.text(2000)}")
                         try {
                             diagnosticLogManager.logExtractionResult(
                                 workspaceId = workspaceId,
                                 success = false,
                                 exitCode = exitCode,
-                                outputTail = outputTail.tailText(4000),
+                                outputTail = outputTail.text(4000),
                                 elapsedMs = 0L
                             )
                         } catch (_: Exception) {}
                         // F7 fix (2026-09-02): bound the user-facing message — the raw tail can carry
                         // up to 256 KB of proot trace into Room/UI, where the log line above truncates to
                         // 2000 chars but this string never did.
-                        val failureTxt = "Native extraction failed (proot exit $exitCode$traceeInfo): ${outputTail.tailText(2000)}"
+                        val failureTxt = "Native extraction failed (proot exit $exitCode$traceeInfo): ${outputTail.text(2000)}"
                         ExtractionAttempt(
                             failure = failureTxt,
                             exitCode = exitCode,
-                            output = outputTail.tailText()
+                            output = outputTail.text()
                         )
                     } else {
                         Logger.i(TAG, "Native tar extraction ok (${outputTail.total} bytes output)")
@@ -758,15 +796,15 @@ class RootfsExtractor @Inject constructor(
                                 workspaceId = workspaceId,
                                 success = true,
                                 exitCode = 0,
-                                outputTail = outputTail.tailText(2000),
+                                outputTail = outputTail.text(2000),
                                 elapsedMs = 0L
                             )
                         } catch (_: Exception) {}
-                        ExtractionAttempt(failure = null, exitCode = 0, output = outputTail.tailText())
+                        ExtractionAttempt(failure = null, exitCode = 0, output = outputTail.text())
                     }
                 }
             } catch (e: CancellationException) {
-                // RF-010: the coroutine was cancelled (the user pressed
+                // the coroutine was cancelled (the user pressed
                 // Cancel, or the coordinator is shutting the flow down).
                 // Stopping the coroutine alone would leave `proot tar` writing
                 // into staging until it finished or the timeout fired, so the
@@ -805,26 +843,49 @@ class RootfsExtractor @Inject constructor(
             ExtractionAttempt(
                 failure = failureTxt,
                 exitCode = null,
-                output = ""
+                output = "",
+                // Fail-closed: the exception may have interrupted the poll
+                // loop while the child was still writing. Without a proven
+                // containment report the tree is not safe to delete.
+                cleanupAllowed = false
             )
         } finally {
-            // §1.48: proot has fully exited by now — safe to reclaim scratch.
+            // proot has fully exited by now — safe to reclaim scratch.
             bootstrapManager.releaseProotTmpDir(tmpScope)
         }
     }
 
-    /** Outcome of a single native extraction attempt (§1.50 retry predicate). */
+    /** Outcome of a single native extraction attempt (retry predicate). */
     private class ExtractionAttempt(
         /** User-meaningful failure message, or null on success. */
         val failure: String?,
         /** proot's exit code; null on timeout or exception — never retried on. */
         val exitCode: Int?,
-        /** Captured merged-output tail — the §1.50 detector input. */
-        val output: String
+        /** Captured merged-output tail — the detector input. */
+        val output: String,
+        /**
+         * false when the extractor could not prove the child tree is
+         * gone (and could not quarantine staging). The caller must not delete
+         * a tree that may still be written to.
+         */
+        val cleanupAllowed: Boolean = true
     )
 
     /**
-     * RF-010/RF-012: contains the extraction process tree and, when
+     * typed extraction outcome. [failure] keeps the historical
+     * message contract; [cleanupAllowed] tells the installer whether the
+     * staging tree is safe to delete. Containment failure or an unexpected
+     * exception while the child may still be alive sets it false.
+     */
+    data class ExtractionResult(
+        val failure: String?,
+        val cleanupAllowed: Boolean
+    ) {
+        val succeeded: Boolean get() = failure == null
+    }
+
+    /**
+     * contains the extraction process tree and, when
      * containment cannot be proven, quarantines staging so no later cleanup
      * can delete a tree that may still be written to. Shared by the timeout
      * and cancellation paths so both apply the same fail-closed rule.
@@ -875,6 +936,11 @@ class RootfsExtractor @Inject constructor(
         val note = if (quarantined != null) {
             "staging quarantined at ${quarantined.absolutePath}"
         } else {
+            // the rename failed, so the caller's normal cleanup would
+            // delete a tree that may still be written to. Leave a marker the
+            // installer honours (including on the cancellation path, where no
+            // typed outcome reaches it).
+            markContainmentUnsafe(staging)
             "staging quarantine FAILED — staging left in place"
         }
         return ContainmentOutcome(confirmed = false, note = note)
@@ -886,7 +952,7 @@ class RootfsExtractor @Inject constructor(
     )
 
     /**
-     * Phase 04: move [staging] out of the installer's path so the caller's
+     * move [staging] out of the installer's path so the caller's
      * normal cleanup (`failAndCleanUp` deletes staging) cannot delete a tree
      * that something still has open. Returns the quarantine path, or null when
      * the rename failed (the caller then deletes as before — logged as a
@@ -898,6 +964,17 @@ class RootfsExtractor @Inject constructor(
         return if (staging.renameTo(quarantine)) quarantine else null
     }
 
+    /** sibling marker proving staging must not be deleted. */
+    private fun markContainmentUnsafe(staging: File) {
+        val marker = containmentMarkerFor(staging) ?: return
+        runCatching {
+            marker.writeText(
+                "containment could not be confirmed for ${staging.absolutePath}; " +
+                    "refusing recursive cleanup\n"
+            )
+        }
+    }
+
     companion object {
         /**
          * Deliberately kept as "StagedRootFsInstaller": this class is the
@@ -907,21 +984,31 @@ class RootfsExtractor @Inject constructor(
          */
         private const val TAG = "StagedRootFsInstaller"
 
-        /** Maximum wall-clock time in minutes; only bounds a runaway process (RF-012). */
+        /**
+         * sibling marker written when containment of a failed
+         * extraction could not be proven. The installer refuses recursive
+         * cleanup while it exists.
+         */
+        internal const val CONTAINMENT_UNSAFE_SUFFIX = ".containment-unsafe"
+
+        internal fun containmentMarkerFor(staging: File): File? =
+            staging.parentFile?.let { File(it, "${staging.name}$CONTAINMENT_UNSAFE_SUFFIX") }
+
+        /** Maximum wall-clock time in minutes; only bounds a runaway process. */
         private const val EXTRACTION_ABSOLUTE_TIMEOUT_MINUTES = 360L
 
         /** Bounded wait for the host to die after the last-resort SIGKILL. */
         private const val HOST_KILL_WAIT_SECONDS = 5L
 
         /**
-         * RF-012: extraction is considered stalled after this many minutes
+         * extraction is considered stalled after this many minutes
          * without a new tar checkpoint or member name. Slow storage that is
          * still making progress therefore never trips it.
          */
         private const val EXTRACTION_STALL_TIMEOUT_MINUTES = 15L
 
         /**
-         * §1.88: GNU tar's default blocking factor is 20 records of 512 bytes
+         * GNU tar's default blocking factor is 20 records of 512 bytes
          * each, so one "Read checkpoint N" marker corresponds to
          * 20 × 512 = 10240 bytes of uncompressed tar data read. Used to turn
          * the checkpoint counter into a real extraction fraction.
@@ -929,7 +1016,7 @@ class RootfsExtractor @Inject constructor(
         private const val CHECKPOINT_RECORD_BYTES = 20L * 512L
 
         /**
-         * UX-003: average tar member overhead in the uncompressed stream —
+         * average tar member overhead in the uncompressed stream
          * a 512-byte header plus padding of the member data to a 512-byte
          * boundary. Padding is at most 511 bytes; half that is used as an
          * estimate, which is enough to stop the checkpoint fraction from
@@ -938,7 +1025,7 @@ class RootfsExtractor @Inject constructor(
         private const val TAR_MEMBER_OVERHEAD_BYTES = 512L + 256L
 
         /**
-         * UX-003: monotonic, honest extraction fraction. The checkpoint
+         * monotonic, honest extraction fraction. The checkpoint
          * estimate is scaled against data bytes plus a per-member overhead
          * estimate, and is capped just below 1.0 while tar is still running:
          * completion is reported by the caller only after the process exits.
@@ -957,11 +1044,11 @@ class RootfsExtractor @Inject constructor(
             return maxOf(previous, raw.coerceIn(0f, RUNNING_PROGRESS_CEILING))
         }
 
-        /** UX-003: never report 100% from an estimate while the child runs. */
+        /** never report 100% from an estimate while the child runs. */
         private const val RUNNING_PROGRESS_CEILING = 0.99f
 
         /**
-         * RF-012: the timeout decision, extracted so "a slow but progressing
+         * the timeout decision, extracted so "a slow but progressing
          * extraction is not killed" is unit-testable without a device.
          *
          * Returns the label to report, or null while the extraction may
@@ -1005,7 +1092,7 @@ internal fun buildExtractionArgv(
     staging: File,
     stripComponents: Int,
     /**
-     * F-004 / R-03: request proot's syscall translation trace (`-v 2`) only
+     * request proot's syscall translation trace (`-v 2`) only
      * when the user enabled debug info. At the default (`-v 0`) proot still
      * reports fatal errors on stderr — including the assert/trace line a
      * failed extraction needs — but does not emit the per-syscall stream that
@@ -1025,10 +1112,10 @@ internal fun buildExtractionArgv(
     // from stderr (see runOneExtractionAttempt), so these names are
     // the ONLY content on that stream and parse deterministically —
     // unlike the merged capture, where proot's `-v 2` trace shares
-    // the stream. Diagnostics (§1.46 forensics, §1.50 detector) are
+    // the stream. Diagnostics (forensics, detector) are
     // unaffected: they all live on stderr, which keeps its tail.
     add("-v")
-    // §1.147: the analyzer resolved that every entry shares one
+    // the analyzer resolved that every entry shares one
     // wrapper directory, so the rootfs lives one level down. GNU tar
     // applies strip-components to every member (including symlink
     // targets' names, which is why the analyzer only strips a shape it
@@ -1040,7 +1127,7 @@ internal fun buildExtractionArgv(
     add("-C"); add(staging.absolutePath)
     add("--delay-directory-restore")
     add("--preserve-permissions")
-    // §1.88: real extraction progress — GNU tar's default checkpoint
+    // real extraction progress — GNU tar's default checkpoint
     // action echoes "Read checkpoint N" to stderr every 100 records
     // (~1 MB at the default 20×512 byte blocking factor); the caller
     // parses those into a real fraction (see [extract]).
@@ -1052,49 +1139,7 @@ internal fun buildExtractionArgv(
 }
 
 /**
- * §1.52: Bounded capture of a process's merged output. Keeps at most
- * [maxBytes] of the most recent output plus a running [total] byte
- * count, so proot's `-v 2` translation trace (potentially hundreds of
- * MB on a full rootfs extraction) can never OOM the app process. On
- * failure the tail is exactly what matters — proot's own assert
- * message and the last `translate(...)` line land there.
- *
- * Shared (package-internal) between [RootfsExtractor] (merged proot
- * output) and [RootfsFixupService] (separate stdout/stderr tails).
- *
- * 2026-09-02: since the extraction drains stdout and stderr on TWO
- * threads into one tail, [feed] and [tailText] are now synchronized —
- * the interleaving order of the two streams is unspecified but every
- * byte fed is retained and the tail is never torn.
- */
-internal class BoundedOutputTail(private val maxBytes: Int = 256 * 1024) {
-    private val chunks = ArrayDeque<ByteArray>()
-    private var buffered = 0
-    var total: Long = 0
-        private set
-
-    fun feed(data: ByteArray, length: Int) {
-        synchronized(this) {
-            total += length
-            if (length <= 0) return
-            val chunk = if (length == data.size) data else data.copyOf(length)
-            chunks.addLast(chunk)
-            buffered += length
-            while (buffered > maxBytes && chunks.size > 1) {
-                buffered -= chunks.removeFirst().size
-            }
-        }
-    }
-
-    /** Last up to [maxChars] characters of the captured output. */
-    fun tailText(maxChars: Int = Int.MAX_VALUE): String = synchronized(this) {
-        val text = buildString(buffered) { chunks.forEach { append(it.toString(Charsets.UTF_8)) } }
-        if (text.length > maxChars) "…${text.takeLast(maxChars)}" else text
-    }
-}
-
-/**
- * §1.67: parses proot's per-tracee exit lines out of a `-v 2` capture.
+ * parses proot's per-tracee exit lines out of a `-v 2` capture.
  * proot prints `vpid N: exited with status M` for every tracee exiting
  * normally (proot-5.3.0 src/tracee/event.c:424) and exits with the LAST
  * tracee's status — so `Process.exitValue()` must never be labeled "tar
@@ -1122,18 +1167,18 @@ internal fun parseProotTraceeExits(raw: String): List<Pair<Int, Int>> =
             .toList()
     }.getOrDefault(emptyList())
 
-/** §1.67: compact "vpid 1=2, vpid 2=70, …" summary for the failure label. */
+/** compact "vpid 1=2, vpid 2=70, …" summary for the failure label. */
 internal fun prootExitSummary(exits: List<Pair<Int, Int>>): String =
     exits.sortedBy { it.first }.joinToString(", ") { (vpid, status) -> "vpid $vpid=$status" }
 
 private val VPID_EXIT_REGEX = Regex("""vpid (\d+): exited with status (\d+)""")
 
 /**
- * §1.88: parses GNU tar's `--checkpoint` progress markers out of a merged
+ * parses GNU tar's `--checkpoint` progress markers out of a merged
  * output line. The default checkpoint action echoes
  * `Read checkpoint N` / `Write checkpoint N` (some versions prefix `tar: `)
  * where N is the cumulative 10240-byte record count. Returns null for any
- * other line — strictly defensive, never throws, mirrors the §1.67 parser
+ * other line — strictly defensive, never throws, mirrors the parser
  * rules. A marker that fails to parse simply leaves progress indeterminate.
  */
 internal fun parseCheckpointRecords(line: String): Long? = runCatching {
@@ -1158,7 +1203,7 @@ private val CHECKPOINT_REGEX = Regex("""(?i)(?:tar:\s*)?(?:read|write)\s+checkpo
  * even if a stream merge ever put them here, and control characters are
  * rejected so a binary misparse can never surface as a UI name. Trailing
  * carriage returns (CRLF archives) are stripped. Anything else returns null
- * — strictly defensive like the §1.67/§1.88 parsers, never throws, and a
+ * strictly defensive like the parsers, never throws, and a
  * rejected line simply leaves the previously reported name in place.
  */
 internal fun parseTarVerboseEntry(line: String): String? = runCatching {
@@ -1181,14 +1226,14 @@ private val IGNORED_LINE_REGEX = Regex(
 )
 
 /**
- * §1.52: shellQuote for the diagnostics "shell-copyable" echo. The
+ * shellQuote for the diagnostics "shell-copyable" echo. The
  * real runner passes [ProcessBuilder] argv directly (no shell); this
  * only helps a human paste the exact same invocation into a shell.
  */
 private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
 /**
- * §1.52: verbose file-metadata fingerprint for one pipeline path.
+ * verbose file-metadata fingerprint for one pipeline path.
  * Reports every view the audit needs (original/absolute/canonical/
  * normalized, existence, kind, permission bits, and the symlink target)
  * without ever throwing — a metadata failure becomes a field, not a crash.

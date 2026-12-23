@@ -1,7 +1,9 @@
 package com.fem.linexa.service.runtime
 
+import com.fem.linexa.test.support.FakeSettingsRepository
 import android.app.Application
 import com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID
+import com.fem.linexa.domain.runtime.RuntimeState
 import com.fem.linexa.service.runtime.wakelock.RecordingWakeLock
 import com.fem.linexa.service.runtime.wakelock.WorkspaceWakeLockManager
 import com.fem.linexa.test.support.FakeProot
@@ -11,7 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -20,7 +24,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * Phase 07 (OPT-REL-005): the shutdown-marker lifecycle that makes the
+ * the shutdown-marker lifecycle that makes the
  * off-Main service teardown crash-safe.
  *
  * `RuntimeService.onDestroy` writes one marker per still-active workspace
@@ -66,8 +70,10 @@ class RuntimeShutdownMarkerTest {
         runtimeTrace = RuntimeTrace()
         healthRegistry = WorkspaceHealthRegistry()
         sessionManager = SessionManager(runtimeTrace, healthRegistry)
-        fileManager = WorkspaceFileManager(Mockito.mock(Application::class.java))
-        terminals = WorkspaceTerminalManager(harness.runtime, runtimeTrace)
+        val app = Mockito.mock(Application::class.java)
+        Mockito.`when`(app.filesDir).thenReturn(harness.filesDir)
+        fileManager = WorkspaceFileManager(app)
+        terminals = WorkspaceTerminalManager(harness.runtime, runtimeTrace, FakeSettingsRepository())
         wakeLock = RecordingWakeLock()
         manager = RuntimeLifecycleManager(
             sessionManager,
@@ -133,8 +139,12 @@ class RuntimeShutdownMarkerTest {
     }
 
     @Test
-    fun aCrashedShutdownsMarkerIsConsumedByTheNextStartupSweep() = runBlocking {
+    fun aCrashedShutdownsMarkerIsRetainedAndIsolatesTheWorkspaceOnTheNextStartupSweep() = runBlocking {
         assertTrue(start("ws-a") is StartOutcome.Started)
+        // Part 15: a started workspace has no terminal; open the one the dead
+        // process "left behind".
+        val leftoverRootfs = harness.fakeRootfs().absolutePath
+        terminals.openNewTerminal("ws-a", leftoverRootfs)
         manager.writeShutdownMarkers()
         assertTrue(markerFor("ws-a").exists())
 
@@ -143,8 +153,9 @@ class RuntimeShutdownMarkerTest {
         // process left behind is still tracked by the terminal manager. The
         // next process reconstructs the manager over the same on-disk state —
         // a FRESH SessionManager over the SAME file/terminal managers.
+        val nextSessionManager = SessionManager(RuntimeTrace(), WorkspaceHealthRegistry())
         val nextProcessManager = RuntimeLifecycleManager(
-            SessionManager(RuntimeTrace(), WorkspaceHealthRegistry()),
+            nextSessionManager,
             terminals,
             fileManager,
             RuntimeTrace(),
@@ -152,15 +163,39 @@ class RuntimeShutdownMarkerTest {
             newWakeLockManager()
         )
 
-        val report = nextProcessManager.startupSweep()
+        nextProcessManager.startupSweep()
 
-        assertFalse(
-            "consumption must clear the marker: $report",
+        assertTrue(
+            "the unresolved marker must be preserved — a fresh process cannot confirm teardown",
             markerFor("ws-a").exists()
         )
-        assertFalse(
-            "the sweep must run the pending teardown — the terminal the dead process left must be closed",
+        assertTrue(
+            "the sweep must not close the terminal left behind",
             harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID)
         )
+
+        val blocked = nextProcessManager.requestStart("ws-a", leftoverRootfs)
+        assertTrue("an unresolved marked workspace must be blocked, was $blocked", blocked is StartOutcome.Blocked)
+        assertNull("the isolated workspace must not take the active gate", nextProcessManager.activeWorkspaceId.value)
+        assertEquals("the isolated workspace's session state must be untouched", RuntimeState.Stopped, nextSessionManager.getState("ws-a"))
+        assertTrue("the marker must still exist after the blocked start", markerFor("ws-a").exists())
+
+        // Unrelated workspaces stay startable while the marked one is isolated.
+        val unrelatedRootfs = harness.fakeRootfs().absolutePath
+        val startedB = nextProcessManager.requestStart("ws-b", unrelatedRootfs)
+        assertTrue("an unrelated workspace must remain startable, was $startedB", startedB is StartOutcome.Started)
+        assertEquals("ws-b", nextProcessManager.activeWorkspaceId.value)
+
+        // An explicit confirmed stop completes the pending teardown, clears
+        // the marker, and un-isolates the workspace for a later start.
+        assertTrue("stopping ws-b must succeed", nextProcessManager.requestStop("ws-b"))
+        assertTrue("stopping the marked workspace must confirm its teardown", nextProcessManager.requestStop("ws-a"))
+        assertFalse("a confirmed stop must clear the marker", markerFor("ws-a").exists())
+        assertTrue(
+            "a confirmed stop must close the leftover terminal",
+            !harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID)
+        )
+        val restarted = nextProcessManager.requestStart("ws-a", leftoverRootfs)
+        assertTrue("a resolved workspace must be startable again, was $restarted", restarted is StartOutcome.Started)
     }
 }

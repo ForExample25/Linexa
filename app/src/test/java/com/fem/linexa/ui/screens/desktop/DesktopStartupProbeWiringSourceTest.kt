@@ -8,26 +8,26 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §16.3.1 structural guard for the **combined cold-start discovery probe** in
+ *  structural guard for the **combined cold-start discovery probe** in
  * `DesktopViewModel.startDesktop`.
  *
  * ## Why a source test
  *
  * [DesktopStartupProbeTest] covers the probe's command and parsing exhaustively,
- * because those are pure. What it cannot cover is the part §16.3.1 is actually
+ * because those are pure. What it cannot cover is the part is actually
  * risky in: the **order of operations inside `startDesktop`**. That function is an
  * `AndroidViewModel` coroutine needing a real `Application`, a bound
  * `RuntimeBinder` and a live guest session, and this module has no Robolectric or
- * Compose harness (§1.124(a)) — so the alternative to a source assertion is no
+ * Compose harness ((a)) — so the alternative to a source assertion is no
  * coverage of the one invariant that makes this optimization safe.
  *
- * Same idiom and rationale as [DesktopGeometryTraceWiringSourceTest] (§1.166) and
- * `DebugInfoWiringSourceTest` (§1.137).
+ * Same idiom and rationale as [DesktopGeometryTraceWiringSourceTest] and
+ * `DebugInfoWiringSourceTest`.
  *
  * ## The invariant
  *
  * `pkill Xvnc` must remain **after** the null-session return. The audit's original
- * §16.3 proposal merged it into the probe; the follow-up review rejected that as
+ *  proposal merged it into the probe; the follow-up review rejected that as
  * not semantically neutral, because it would kill a running X server in exactly
  * the case the current code refuses to touch anything — a workspace with no
  * desktop session installed. The gap between "discovery got cheaper" and "cleanup
@@ -70,10 +70,10 @@ class DesktopStartupProbeWiringSourceTest {
      * The **stale-server cleanup statement**, located by its daemon key rather
      * than by a bare word.
      *
-     * Transformation spec §13.5: `pkill Xvnc` (host-global — PRoot does
+     * Transformation spec: `pkill Xvnc` (host-global — PRoot does
      * not isolate pids, so starting workspace B's desktop killed workspace A's
      * server) was replaced by a per-workspace `stopDaemon(workspaceId,
-     * DAEMON_XVNC)`. The ordering invariants the §16.3.1 review pinned still
+     * DAEMON_XVNC)`. The ordering invariants the review pinned still
      * hold, keyed on this statement: the cleanup sits after the null-session
      * return, precedes the Xvnc daemon start, and stays best-effort
      * (`runCatching`).
@@ -84,7 +84,7 @@ class DesktopStartupProbeWiringSourceTest {
      * Source with comments removed, for the ordering and absence assertions.
      *
      * Both files under test discuss `pkill` in prose — the whole point of the
-     * §16.3.1 review was to record *why* it is not merged — so an assertion that
+     *  review was to record *why* it is not merged — so an assertion that
      * matched raw source would be failed by its own justification. Line comments
      * (`//`) and KDoc/block bodies (lines whose first non-space character is `*`,
      * plus the `/**` and `*/` delimiters) are both dropped, because the
@@ -144,7 +144,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theReResolveAfterInstallIsStillASeparateProbe() {
-        // §1.85's contract: after installing Xvnc the guest is re-probed,
+        // 's contract: after installing Xvnc the guest is re-probed,
         // because the install may have pulled in an X client. Finding 001
         // extends the same refresh to the WHOLE combined probe: the install
         // replaced the Xvnc binary, so `localhostSupported` must be re-earned
@@ -326,7 +326,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun cleanupStillRunsAfterTheNullSessionReturn() {
-        // THE invariant (§13.5 form). The stale-server cleanup must sit after
+        // THE invariant (form). The stale-server cleanup must sit after
         // the `sessionPath == null` early return, so a workspace with no
         // desktop session never has its X server torn down by a start attempt
         // that then refuses to start anything.
@@ -370,7 +370,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theSessionIsResolvedBeforeCleanup() {
-        // Restates the §1.114 order from the other side: discovery and selection
+        // Restates the order from the other side: discovery and selection
         // both complete before the one mutation in the sequence. Both start
         // paths (VNC and the X11 backend) resolve through sessionPathFrom and
         // may reassign for a preset fallback — hence the var and the helper call.
@@ -384,7 +384,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun cleanupIsPerWorkspaceStopDaemonNeverHostGlobalPkill() {
-        // Transformation spec §13.5: the host-global `pkill Xvnc` (which killed
+        // Transformation spec: the host-global `pkill Xvnc` (which killed
         // EVERY workspace's server, because PRoot does not isolate pids) must
         // not exist anywhere in the desktop start path.
         val code = codeOnly(viewModel)
@@ -472,7 +472,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theCandidateListLivesOnlyInTheProvisioner() {
-        // §16.3.1's constraint. The probe must build its session half FROM
+        // 's constraint. The probe must build its session half FROM
         // detectSessionCommand rather than restating candidates.
         assertTrue(
             "the provisioner still owns the list",
@@ -492,7 +492,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theDeclaredSessionStillFlowsThroughTheValidatingBuilder() {
-        // §1.118 + §1.14: a declared binary reaches the guest only via
+        //  +: a declared binary reaches the guest only via
         // detectSessionCommand, which re-checks it. The probe must not interpolate
         // it directly.
         assertTrue(
@@ -509,7 +509,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theSelectionRulesStillLiveInOnePlace() {
-        // parseSessionPath owns §1.114's ordering and §1.118's preference; the
+        // parseSessionPath owns 's ordering and 's preference; the
         // ViewModel's helper is the only caller in the start path, so the combined
         // probe cannot select differently from a standalone one.
         assertTrue(
@@ -532,7 +532,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theStateMachineWasNotTouched() {
-        // §16.3.1 is a probe-count change. The states the start path can reach,
+        //  is a probe-count change. The states the start path can reach,
         // and the resume path, must be exactly as before.
         listOf(
             "DesktopUiState.Starting",
@@ -555,10 +555,10 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun thePortPollAndGeometryWereNotTouched() {
-        // Explicitly excluded from §16.3.1's task. The *call* is what this file
-        // guards: §16.3.1 must not have moved or reshaped the poll.
+        // Explicitly excluded from 's task. The *call* is what this file
+        // guards: must not have moved or reshaped the poll.
         //
-        // §16.3.4 later replaced the poll's fixed `delay(150)` with
+        //  later replaced the poll's fixed `delay(150)` with
         // DesktopPortPoll's schedule, so the interval assertion moved to
         // DesktopPortPollTest / DesktopPortPollWiringSourceTest. Asserting the
         // policy call here instead keeps this test's original purpose — "the
@@ -591,7 +591,7 @@ class DesktopStartupProbeWiringSourceTest {
 
     @Test
     fun theDaemonStartOrderIsUnchanged() {
-        // §1.114: Xvnc first, then the port poll, then the session — a session
+        // Xvnc first, then the port poll, then the session — a session
         // started before the display exists dies immediately.
         val body = startDesktopCode
         val xvncIndex = body.indexOf("DAEMON_XVNC,")

@@ -14,7 +14,7 @@ import java.security.MessageDigest
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Phase 06 (OPT-SEC-005): resume-integrity behavior of [HttpDistroDownloader]
+ * resume-integrity behavior of [HttpDistroDownloader]
  * against a scripted localhost server ([FakeHttpServer]).
  *
  * The interrupted-download state (partial + identity sidecar) is either

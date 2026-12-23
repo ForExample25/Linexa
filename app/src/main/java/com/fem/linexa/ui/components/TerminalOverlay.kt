@@ -33,11 +33,19 @@ import com.fem.linexa.ui.theme.TerminalBackground
  */
 const val TERMINAL_OVERLAY_ANIMATION_MS = HavenMotion.NAV_PUSH_MS
 
-/** The Haven sheet easing shared by every terminal overlay transition. */
-val TerminalOverlayEasing = CubicBezierEasing(0.32f, 0.72f, 0.28f, 1f)
+/**
+ * The one easing curve the whole app shares — concept `--ease:
+ * cubic-bezier(.2, 0, 0, 1)`.
+ *
+ * A sharp, decelerating curve: it leaves the starting edge quickly and settles
+ * onto the target with almost no tail, which is what makes the concept's page
+ * slides feel snappy on a 300 ms budget. The name is historical (the terminal
+ * overlay was its first consumer); every Haven transition reads it.
+ */
+val TerminalOverlayEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
 /**
- * The one terminal-overlay mechanism (§1.128 for Home, §1.133 for the
+ * The one terminal-overlay mechanism (for Home, for the
  * Workspace).
  *
  * This is the *layering and motion* half only, and it is deliberately generic in
@@ -57,7 +65,7 @@ val TerminalOverlayEasing = CubicBezierEasing(0.32f, 0.72f, 0.28f, 1f)
  *  * Never wrap the two in a `Column`. That is not an overlay: it gives the
  *    terminal a bounded height, pushes the content down by it, and re-measures
  *    the content on every open and close. That was Home's original defect
- *    (§1.128); the Workspace's was different in shape but the same in effect —
+ * ; the Workspace's was different in shape but the same in effect
  *    the terminal was a whole *destination*, so opening it replaced the
  *    workspace content rather than covering it.
  *  * Give this overlay the **top** content inset only (see [TerminalSurface]).

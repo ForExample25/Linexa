@@ -4,12 +4,13 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import com.fem.linexa.core.logging.Logger
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * Full metadata for a Workspace (§1.9). This is the Room entity and the
+ * Full metadata for a Workspace. This is the Room entity and the
  * domain model. Schema version enables future Room migrations.
  */
 @Entity(tableName = "workspaces")
@@ -32,7 +33,7 @@ data class WorkspaceMetadata(
     val avatarLetter: String,
     val avatarColorHex: String,
     /**
-     * Phase 9B (OPT-ARCH-002): **diagnostic only.** The workspace ID is the
+     * **diagnostic only.** The workspace ID is the
      * single rootfs identity: every production launch path derives the path
      * from the id via `WorkspaceFileManager.getRootfsPath(id)`, and no
      * launch path reads this field. It is still WRITTEN from the same
@@ -51,13 +52,13 @@ data class WorkspaceMetadata(
     val desktopSettings: DesktopSettings? = null,
     val featureToggles: Map<String, Boolean>,
     /**
-     * §1.117: **inert.** A leftover of the §1.25 plugin cut with zero readers
+     * **inert.** A leftover of the plugin cut with zero readers
      * and zero writers — no code path ever populates it. It is kept rather
      * than deleted because removing a column changes the Room schema and
      * would require a migration + version bump for no functional gain, and it
      * is where a future plugin layer would store per-workspace config. Do not
      * treat it as live state or start reading it without reinstating that
-     * layer (which reopens §1.3/§1.17).
+     * layer (which reopens).
      */
     val pluginConfig: Map<String, String> = emptyMap(),
     val attributes: Map<String, String> = emptyMap()
@@ -75,24 +76,24 @@ data class RuntimeConfig(
     val bindMounts: List<String> = emptyList(),
     val environmentVars: Map<String, String> = emptyMap(),
     /**
-     * §1.73: per-workspace launch-shell override (absolute guest path), or
+     * per-workspace launch-shell override (absolute guest path), or
      * null to keep the default `resolveShellPath` fallback
      * (`/bin/bash` → `/usr/bin/bash` → `/bin/sh`). Mirrored from
      * `config.yaml` `linexa.launch.shell` at import; the launch path reads
-     * config.yaml directly (fail-open, §1.27), so this is a snapshot, never
-     * authoritative at launch. Absent in workspaces created before §1.73
+     * config.yaml directly (fail-open,), so this is a snapshot, never
+     * authoritative at launch. Absent in workspaces created before
      * (deserializes to null via the default).
      */
     val launchShell: String? = null,
     /**
-     * §1.73: argv fragments for the interactive login shell (replaces the
+     * argv fragments for the interactive login shell (replaces the
      * default `--login` when non-empty). Requires [launchShell] — enforced
      * by the config.yaml parser at import. Typed argv tokens only; never
      * shell-interpreted.
      */
     val launchShellArgs: List<String> = emptyList(),
     /**
-     * §1.73: additional PRoot bind mounts beyond the built-in defaults
+     * additional PRoot bind mounts beyond the built-in defaults
      * (`/dev`, `/proc`, `/sys`, shared storage), each a typed host/guest
      * pair appended as a single `-b host:guest` argv token. Additive only —
      * the default mounts can never be removed or replaced.
@@ -100,7 +101,7 @@ data class RuntimeConfig(
     val extraBindMounts: List<BindMount> = emptyList()
 )
 
-/** §1.73: a typed PRoot bind mount pair (host path on device → guest path in rootfs). */
+/** a typed PRoot bind mount pair (host path on device → guest path in rootfs). */
 @Serializable
 data class BindMount(
     val host: String,
@@ -126,9 +127,76 @@ class WorkspaceStatusConverter {
     @TypeConverter
     fun fromStatus(status: WorkspaceStatus): String = json.encodeToString(status)
 
+    /**
+     * F15 (R2): an unreadable stored status must never become `Ready`.
+     *
+     * The previous fallback returned `WorkspaceStatus.Ready` for any decode
+     * failure, so a corrupt row could present (and, after the launch disk
+     * gate, potentially launch) an unverified workspace. `Broken` is the
+     * safest existing representation: the launch validator blocks it, the list
+     * groups it as broken, Retry is offered, and no automatic path deletes it.
+     *
+     * The raw value is not discarded silently: a bounded, control-character
+     * escaped excerpt is carried in [WorkspaceStatus.Broken.reason] and the
+     * same bounded excerpt is logged at WARN. Only the excerpt prefix is
+     * escaped, so a corrupt multi-megabyte value cannot allocate an escaped
+     * copy of itself just to produce 160 characters. Unknown *fields* still
+     * decode normally (`ignoreUnknownKeys` is intentional forward
+     * compatibility), and this adds no plain-string legacy path.
+     */
     @TypeConverter
-    fun toStatus(json: String): WorkspaceStatus = runCatching { this.json.decodeFromString<WorkspaceStatus>(json) }
-        .getOrElse { WorkspaceStatus.Ready }
+    fun toStatus(json: String): WorkspaceStatus =
+        runCatching { this.json.decodeFromString<WorkspaceStatus>(json) }
+            .getOrElse { error ->
+                val excerpt = boundedExcerpt(json)
+                Logger.w(
+                    TAG,
+                    "Unreadable workspace status JSON — treating row as Broken. " +
+                        "value=$excerpt error=${error.message}"
+                )
+                WorkspaceStatus.Broken("Stored workspace status could not be read: $excerpt")
+            }
+
+    /**
+     * 160 characters plus an ellipsis marker; control characters escaped.
+     *
+     * R2 hardening: escape only the prefix needed for the excerpt instead of
+     * escaping the entire stored value first. The old order allocated an
+     * escaped copy proportional to the corrupt column's size before applying
+     * the 160-character bound.
+     */
+    private fun boundedExcerpt(raw: String): String {
+        if (raw.isEmpty()) return "<empty>"
+        val escaped = StringBuilder(MAX_EXCERPT_CHARS + 8)
+        var index = 0
+        while (index < raw.length && escaped.length < MAX_EXCERPT_CHARS) {
+            val ch = raw[index]
+            when {
+                ch == '\\' -> escaped.append("\\\\")
+                ch == '\n' -> escaped.append("\\n")
+                ch == '\r' -> escaped.append("\\r")
+                ch == '\t' -> escaped.append("\\t")
+                ch.isISOControl() -> escaped.append("\\u").append(ch.code.toString(16).padStart(4, '0'))
+                else -> escaped.append(ch)
+            }
+            index++
+        }
+        val prefix = if (escaped.length <= MAX_EXCERPT_CHARS) {
+            escaped.toString()
+        } else {
+            escaped.take(MAX_EXCERPT_CHARS).toString()
+        }
+        return if (index < raw.length || escaped.length > MAX_EXCERPT_CHARS) {
+            prefix + "…"
+        } else {
+            prefix
+        }
+    }
+
+    private companion object {
+        const val TAG = "WorkspaceStatus"
+        const val MAX_EXCERPT_CHARS = 160
+    }
 }
 
 class MapConverter {

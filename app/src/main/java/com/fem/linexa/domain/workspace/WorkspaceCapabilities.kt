@@ -2,14 +2,14 @@ package com.fem.linexa.domain.workspace
 
 /**
  * Resolution of a workspace's real capabilities from its persisted metadata
- * (§ UI consistency pass — "never show a fake Desktop button").
+ * (consistency pass — "never show a fake Desktop button").
  *
  * Today the only capability we gate is **desktop** (VNC). There is no
  * persisted desktop-capability flag yet (`WorkspaceMetadata.desktopSettings`
  * is never populated), so we resolve it honestly from what *is* persisted:
  * - `featureToggles["desktop"]` / `featureToggles["desktop.enabled"]` — set
  *   from the `linexa.features` block of the workspace's config.yaml at
- *   import, or by the Features tab toggle.
+ *   import, or by the Web-mode activation switch in the new Desktop card.
  * - `attributes["desktop"]` — a structured attribute, if one is ever written.
  *
  * Everything defaults to **off**. Do not infer capability from display-name
@@ -45,6 +45,22 @@ object WorkspaceCapabilities {
 
     private val DESKTOP_KEYS = listOf(ATTR_DESKTOP, ATTR_DESKTOP_INTENT)
 
+    /**
+     * The capabilities a catalog application may require (`meta.requires`).
+     *
+     * [DESKTOP] maps to this object's own capability attribute. The other keys
+     * are the stable vocabulary for requirements this layer does not measure
+     * yet; callers must treat an absent signal as **unknown**, never as
+     * "available". Adding a key here is not a claim that a probe exists.
+     */
+    enum class Capability(val key: String) {
+        NETWORK("network"),
+        ACCOUNT("account"),
+        DESKTOP(ATTR_DESKTOP),
+        GPU("gpu"),
+        STORAGE("storage")
+    }
+
     fun desktopEnabled(workspace: WorkspaceMetadata): Boolean {
         val toggles = workspace.featureToggles
         for (key in DESKTOP_KEYS) {
@@ -70,7 +86,35 @@ object WorkspaceCapabilities {
     ): Boolean = desktopEnabledFor(featureToggles, attributes)
 
     /**
-     * 2026-09-02 (desktop prerequisites, Phase 2): the effective Desktop
+     * WebView-mode activation — the explicit persisted intent, nothing else.
+     *
+     * This is the **single canonical source of truth for Web Desktop**:
+     * `featureToggles["desktop"]` (written by [WorkspaceDetailViewModel.setFeatureToggle]
+     * and by the import/install paths). `ATTR_DESKTOP_INTENT` is the explicit-choice
+     * marker that keeps legacy/defaults-merged rows honest; it is read *before* the
+     * toggle so a bare default `desktop=false` can never shadow a valid explicit
+     * activation. The legacy `desktop.enabled` toggle alias is still recognised
+     * for old rows.
+     *
+     * Deliberately independent of VNC: `ATTR_DESKTOP` is a RootFS capability cache
+     * and is never read here. Selecting Web mode requires no X11/VNC/desktop
+     * packages, so no capability probe or [desktopAvailable] call is involved.
+     */
+    fun webDesktopEnabled(
+        persistedToggles: Map<String, Boolean>,
+        attributes: Map<String, String> = emptyMap()
+    ): Boolean {
+        when (attributes[ATTR_DESKTOP_INTENT]?.lowercase()) {
+            "true", "1", "yes", "enabled" -> return true
+            "false", "0", "no", "disabled" -> return false
+        }
+        // `false` in the persisted map may be a defaults-merged import value,
+        // not a choice; only an explicit `true` is an activation on its own.
+        return DESKTOP_KEYS.any { persistedToggles[it] == true }
+    }
+
+    /**
+     * 2026-09-02 (desktop prerequisites,): the effective Desktop
      * *button* condition — user intent AND actual desktop capability.
      *
      * [desktopEnabled] resolves the persisted *intent* (toggle wins over the
@@ -82,10 +126,9 @@ object WorkspaceCapabilities {
      * ([ATTR_DESKTOP] == "true", written from the live rootfs by the
      * install/import paths and refreshed by the startup backfill).
      *
-     * When this returns false the user keeps a clear route to fix it: the
-     * Features tab's desktop toggle still works as the intent surface and
-     * offers the guided installation flow when the capability is missing.
-     * Nothing here auto-installs anything.
+     * When this returns false the user keeps a clear route to fix it: the new
+     * Desktop card's guided installation flow handles a missing capability.
+     * Nothing here auto-installs anything. Web mode does not use this method.
      */
     fun desktopUsable(
         featureToggles: Map<String, Boolean>,

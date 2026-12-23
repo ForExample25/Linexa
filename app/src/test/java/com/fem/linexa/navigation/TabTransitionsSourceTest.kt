@@ -68,10 +68,9 @@ class TabTransitionsSourceTest {
     @Test
     fun theTabFadeIsAShortSimultaneousFadeNotTheLibraryDefault() {
         // The default's defect was the enter delay (blank gap) and the long
-        // double-composition window. 2026-11 motion pass: the value moved to
-        // `TabTransition.kt` so the tab guard can assert it behaviourally;
-        // it must still be a plain tween fade — no delay parameter — and
-        // short (<= 120ms).
+        // double-composition window. 2026-12 concept pass: the value follows
+        // the concept's `vx` fade (160 ms, linear) while staying well under
+        // the library default's ~310 ms window and keeping no delay.
         val transition = File(
             moduleRoot ?: File("."),
             "src/main/java/com/fem/linexa/navigation/TabTransition.kt"
@@ -85,7 +84,7 @@ class TabTransitionsSourceTest {
         assertTrue("TAB_FADE_MS must be declared in TabTransition.kt", duration != null)
         assertTrue(
             "the tab fade must stay short (was: $duration ms)",
-            duration in 1..120
+            duration in 1..200
         )
     }
 
@@ -94,7 +93,7 @@ class TabTransitionsSourceTest {
         // Scoped fix: only the three tabs opt in. The workspace graph, install
         // flow, about and device-info destinations must not carry the
         // tab fade, so stack navigation keeps its default feel. (The
-        // Performance destination was removed in UI/UX Phase 3; the RootFS
+        // Performance destination was removed in UI/UX; the RootFS
         // Builder destination was removed when the feature was retired.)
         for (route in listOf(
             "Routes.WORKSPACE",
@@ -118,13 +117,13 @@ class TabTransitionsSourceTest {
     fun theWorkspaceGraphOverridesAllFourTransitionsWithTheSharedPushMotion() {
         // 2026-11 motion pass: the WORKSPACE graph deliberately does NOT keep
         // the library crossfade — its NavHost binds the shared Haven motion
-        // tokens at graph level so every push inside a workspace (Packages /
-        // Files / Desktop / Task Manager) is one consistent motion: the
-        // incoming page slides over a page that stays put (no fade on the
-        // moving page — the terminal overlay's lesson) and the pull fades the
-        // page being revealed under the departing one. All four parameters
-        // must be present, or one direction silently falls back to the
-        // library default.
+        // 2026-12 concept pass: the graph's motion is the concept's own two
+        // page frames — `vf` (forward: opacity 0 + translateX(28px)) and `vb`
+        // (backward: opacity 0 + translateX(-28px)). So a push slides the
+        // incoming page over a page that stays put, and a pop moves the
+        // *revealed* page in from the opposite edge while the departing one
+        // only fades. All four parameters must be present, or one direction
+        // silently falls back to the library default.
         val file = File(
             moduleRoot ?: File("."),
             "src/main/java/com/fem/linexa/ui/screens/workspace/WorkspaceNavGraph.kt"
@@ -139,15 +138,19 @@ class TabTransitionsSourceTest {
             "the workspace graph's NavHost must override exitTransition (the page underneath stays put)",
             graph.contains("exitTransition = { ExitTransition.None }")
         )
+        val popEnter = graph.substringAfter("popEnterTransition = {")
+            .substringBefore("},")
         assertTrue(
-            "the workspace graph's NavHost must override popEnterTransition (the revealed page fades in)",
-            graph.contains("popEnterTransition = {") &&
-                graph.contains("fadeIn(animationSpec = motions.fade)")
+            "concept `vb`: the revealed page enters with the same 28dp travel, not a bare fade",
+            popEnter.contains("fadeIn(animationSpec = motions.fade)") &&
+                popEnter.contains("slideInHorizontally(animationSpec = motions.push)")
         )
+        val popExit = graph.substringAfter("popExitTransition = {")
+            .substringBefore("}")
         assertTrue(
-            "the workspace graph's NavHost must override popExitTransition (the leaving page slides out)",
-            graph.contains("popExitTransition = {") &&
-                graph.contains("slideOutHorizontally(animationSpec = motions.push)")
+            "concept `vb` moves only the revealed page; the leaving one just fades",
+            popExit.contains("fadeOut(animationSpec = motions.fade)") &&
+                !popExit.contains("slideOutHorizontally")
         )
         assertTrue(
             "the motion must come from the shared tokens (Motion.kt), not a local spec",

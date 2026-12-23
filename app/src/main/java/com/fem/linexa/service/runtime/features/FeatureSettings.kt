@@ -1,12 +1,12 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * UI/UX Phase 6 — the per-workspace *configuration* of the features that
+ * UI/UX — the per-workspace *configuration* of the features that
  * genuinely have any, as a pure value plus its persistence encoding.
  *
  * ## Why this type is so small
  *
- * Phase 6's binding constraint is "do not add configuration options that are not
+ * 's binding constraint is "do not add configuration options that are not
  * actually supported by the backend". Auditing the five features' guest-side
  * halves against that rule leaves exactly two parameters, and the other three
  * features are deliberately *not* represented here at all:
@@ -25,11 +25,11 @@ package com.fem.linexa.service.runtime.features
  *   (`AndroidAudioSink.buildTrack`). They are not two settings that happen to
  *   match, they are one wire format that must agree — a UI that let them diverge
  *   would play noise. Making it configurable means parameterising the sink, which
- *   is a change to shipped §1.113 playback behaviour, not a UI gap.
+ *  is a change to shipped playback behaviour, not a UI gap.
  * - **Shared Storage — nothing.** The guest mount point is the literal
  *   `/mnt/shared` inside `PRootLauncher.sharedStorageBind` and the host side is
  *   `{externalFilesDir}/shared`, which the app owns. Neither end is a parameter,
- *   and §1.73's `launch.bindMounts` already covers "bind something else".
+ *  and 's `launch.bindMounts` already covers "bind something else".
  * - **Notifications — nothing.** Every constant in [NotifySendProvisioner] is a
  *   safety bound (record/summary/body sizes) or a path; urgency arrives in the
  *   guest's own `notify-send` argv. There is no knob, only limits.
@@ -68,13 +68,13 @@ package com.fem.linexa.service.runtime.features
  * - A new column would change the Room schema, and the database is declared
  *   `version = 1` with a plain `build()` and no migration (`AppModule`), so a
  *   schema change throws an identity-hash mismatch on every existing install.
- *   `attributes` is already the map §1.117/`WorkspaceCapabilities` uses for
+ *  `attributes` is already the map /`WorkspaceCapabilities` uses for
  *   exactly this "structured extra fact about a workspace" purpose.
  *
  * ## Reading is fail-open, writing is validated
  *
  * [from] never fails: an unparseable or out-of-range persisted value resolves to
- * the default, the same stance §1.27 takes for config.yaml application. A stored
+ * the default, the same stance takes for config.yaml application. A stored
  * value can only become invalid through a downgrade or a hand-edited database,
  * and refusing to launch a workspace over it would be a far worse outcome than
  * quietly using 8022. Validation lives on the *write* path
@@ -94,7 +94,7 @@ data class FeatureSettings(
      * An **empty** set is a legitimate, distinct choice: install the canonical
      * `linexa-clip-copy`/`-paste` shims and shadow nothing. That is why the
      * persisted encoding distinguishes an absent key (→ all) from a present but
-     * blank one (→ none), the same tri-state as §1.120's `shortcuts:`.
+     * blank one (→ none), the same tri-state as 's `shortcuts:`.
      */
     val clipboardAliases: Set<String> = ALL_ALIAS_NAMES,
     /**
@@ -104,13 +104,23 @@ data class FeatureSettings(
     val desktopMode: DesktopRunMode = DesktopRunMode.DEFAULT,
     /**
      * The Xvnc framebuffer geometry preset for the VNC run mode. [DesktopResolution.AUTO]
-     * keeps the display-derived §1.125/§1.138 geometry.
+     * keeps the display-derived geometry.
      */
     val desktopResolution: DesktopResolution = DesktopResolution.AUTO,
     /**
-     * Whether the VNC client may offer the ZRLE encoding (§1.151/§1.152).
+     * Smooth mode: percentage scale of the selected framebuffer geometry
+     * (100 = unchanged, 75/67 = fewer pixels while preserving aspect ratio).
+     */
+    val desktopScale: DesktopScale = DesktopScale.DEFAULT,
+    /**
+     * Smooth mode: request the 16-bit RGB565 wire/bitmap format instead of
+     * 32-bit BGRX. Halves transfer and bitmap memory at a small colour loss.
+     */
+    val desktopVncRgb565: Boolean = false,
+    /**
+     * Whether the VNC client may offer the ZRLE encoding.
      *
-     * Default **false**, unchanged from the §1.152 decision: on the loopback
+     * Default **false**, unchanged from the decision: on the loopback
      * transport the deflate/inflate both run on the one phone CPU, so offering
      * ZRLE is a measured pessimisation *for local use*. The opt-in exists for
      * the non-loopback transports — `adb reverse` port forwarding to a PC, or a
@@ -166,7 +176,7 @@ data class FeatureSettings(
     /**
      * Desktop Backends: which GUI delivery backend the desktop uses — X11
      * (preferred, real X11 stack + X-socket readiness) or VNC (compatibility
-     * fallback). Defaults to [GuiBackend.DEFAULT] per §11 of the
+     * fallback). Defaults to [GuiBackend.DEFAULT] per of the
      * transformation spec; a failed X11 start offers the VNC path explicitly
      * instead of silently switching ([DesktopUiState.X11Failed]).
      */
@@ -191,7 +201,7 @@ data class FeatureSettings(
      * Session Persistence: whether new terminals for this workspace run
      * wrapped in the per-workspace tmux backend (create-or-reattach), so a
      * closed terminal can be re-entered with its state intact while the
-     * workspace runtime stays alive. Default **false** — the §1.76 direct
+     * workspace runtime stays alive. Default **false** — the direct
      * PTY → proot → shell shape is the proven core path; persistence is an
      * explicit opt-in with documented Android limits (an app-process death
      * still ends the guest, and Android may kill background runtimes the
@@ -250,6 +260,8 @@ data class FeatureSettings(
             .joinToString(ALIAS_SEPARATOR),
         KEY_DESKTOP_MODE to desktopMode.id,
         KEY_DESKTOP_RESOLUTION to desktopResolution.id,
+        KEY_DESKTOP_SCALE to desktopScale.id,
+        KEY_DESKTOP_VNC_RGB565 to desktopVncRgb565.toString(),
         KEY_DESKTOP_VNC_ZRLE to desktopVncPreferZrle.toString(),
         KEY_DESKTOP_VNC_PASSWORD to desktopVncPassword,
         KEY_DESKTOP_VNC_ALLOW_UNAUTHENTICATED to desktopVncAllowUnauthenticated.toString(),
@@ -282,6 +294,12 @@ data class FeatureSettings(
 
         /** Attribute key holding the [DesktopResolution] id for the VNC run mode. */
         const val KEY_DESKTOP_RESOLUTION = "feature.desktop.resolution"
+
+        /** Attribute key holding the [DesktopScale] id for smooth mode. */
+        const val KEY_DESKTOP_SCALE = "feature.desktop.scale"
+
+        /** Attribute key holding the RGB565 smooth-mode opt-in, as a boolean string. */
+        const val KEY_DESKTOP_VNC_RGB565 = "feature.desktop.vnc.rgb565"
 
         /** Attribute key holding the VNC run mode's ZRLE opt-in, as a boolean string. */
         const val KEY_DESKTOP_VNC_ZRLE = "feature.desktop.vnc.zrle"
@@ -354,7 +372,7 @@ data class FeatureSettings(
          * Resolve a workspace's feature settings from its persisted attributes.
          *
          * Total and fail-open by construction — see the class KDoc. Every
-         * rejection path lands on the same defaults the app used before Phase 6,
+         * rejection path lands on the same defaults the app used before,
          * so a corrupt value degrades to "the feature works as it always did"
          * rather than to a broken workspace.
          */
@@ -373,6 +391,8 @@ data class FeatureSettings(
                 ?: ALL_ALIAS_NAMES,
             desktopMode = DesktopRunMode.fromId(attributes[KEY_DESKTOP_MODE]),
             desktopResolution = DesktopResolution.fromId(attributes[KEY_DESKTOP_RESOLUTION]),
+            desktopScale = DesktopScale.fromId(attributes[KEY_DESKTOP_SCALE]),
+            desktopVncRgb565 = attributes[KEY_DESKTOP_VNC_RGB565]?.trim() == "true",
             desktopVncPreferZrle = attributes[KEY_DESKTOP_VNC_ZRLE]?.trim() == "true",
             desktopVncPassword = attributes[KEY_DESKTOP_VNC_PASSWORD] ?: "",
             desktopVncAllowUnauthenticated =
@@ -416,7 +436,7 @@ data class FeatureSettings(
          * into `/usr/local/bin`**: honouring an unrecognised one would mean
          * creating a guest command from a string that no catalog entry defines a
          * behaviour for. Resolution against a fixed table, never free text — the
-         * same rule §1.120 applies to shortcut icons.
+         * same rule applies to shortcut icons.
          */
         fun normalizeAliases(names: Iterable<String>): Set<String> =
             names.map { it.trim() }.filter { it in ALL_ALIAS_NAMES }.toSet()

@@ -6,14 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.151 — JVM tests for [VncZrle].
+ * JVM tests for [VncZrle].
  *
  * ZRLE is the part of this change that fails *silently*: a mis-packed palette
  * index, a run length off by one, or a missed row-padding byte all produce a
  * picture rather than an error — "the desktop looks glitchy" is the only symptom,
  * and it is indistinguishable from a slow connection on a device. So every
  * subencoding is asserted against a hand-built tile stream here, which is the same
- * argument [VncPixelsTest] makes for the composition rules (§1.114).
+ * argument [VncPixelsTest] makes for the composition rules.
  *
  * The streams are built with [Tile], a deliberately dumb byte-list writer: using
  * the decoder's own helpers to build its input would make an off-by-one in a
@@ -76,7 +76,7 @@ class VncZrleTest {
 
     @Test
     fun theTileGridIsSixtyFour() {
-        // RFB 3.8 §7.7.6 fixes it. A different value silently mis-slices every
+        // RFB 3.8 fixes it. A different value silently mis-slices every
         // rectangle wider than one tile.
         assertEquals(64, VncZrle.TILE_SIZE)
     }
@@ -111,7 +111,7 @@ class VncZrleTest {
     @Test
     fun alphaIsForcedOpaque() {
         // Depth 24 carries no alpha, and a zero alpha renders a correctly received
-        // frame as a black screen — the §1.114 defect (VncPixels.decodeArgbInto).
+        // frame as a black screen — the defect (VncPixels.decodeArgbInto).
         val data = Tile().byte(1).cpixel(0x01, 0x02, 0x03).build()
         val (dest, _) = decodeInto(data, 1, 1)
         assertEquals(0xFF, (dest[0] ushr 24) and 0xFF)
@@ -303,7 +303,7 @@ class VncZrleTest {
 
     @Test
     fun tilesAreOffsetByTheRectangleOrigin() {
-        // The §1.114 defect class: a rectangle decoded as if it were at the origin.
+        // The defect class: a rectangle decoded as if it were at the origin.
         val data = Tile().byte(1).cpixel(4, 0, 0).build()
         val (dest, written) = decodeInto(
             data, destWidth = 4, destHeight = 4, x = 1, y = 2, width = 2, height = 1
@@ -345,7 +345,7 @@ class VncZrleTest {
         // Unlike an out-of-bounds pixel, running out of bytes means the stream is
         // not the shape the tile headers describe — there is no way to find the next
         // tile boundary, so continuing decodes every later pixel from a wrong
-        // offset. §1.114 settled that class of ambiguity by failing.
+        // offset. settled that class of ambiguity by failing.
         val data = Tile().byte(1).byte(0x11).build() // solid tile, CPIXEL cut short
         val e = assertThrows(IllegalStateException::class.java) {
             decodeInto(data, 1, 1)

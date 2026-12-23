@@ -14,7 +14,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Real archive validator implementation (§1.14, Phase 9; §1.20 added TAR.ZST).
+ * Real archive validator implementation (added TAR.ZST).
  * Checks for path-traversal / zip-slip attacks and archive bombs
  * before extracting any archive into a Workspace's rootfs.
  *
@@ -228,7 +228,7 @@ class RealArchiveValidator @Inject constructor() : ArchiveValidator {
     }
 
     private fun isZstdMagic(header: ByteArray): Boolean {
-        // Zstandard frame magic number, RFC 8878 §3.1.1: 0xFD2FB528 (little-endian on disk).
+        // Zstandard frame magic number, RFC 8878: 0xFD2FB528 (little-endian on disk).
         return header.size >= 4 &&
                 header[0] == 0x28.toByte() &&
                 header[1] == 0xB5.toByte() &&
@@ -320,7 +320,7 @@ class RealArchiveValidator @Inject constructor() : ArchiveValidator {
                 reason = "Failed to read ${type.extension} archive: ${e.message}"
             )
         } catch (e: LinkageError) {
-            // §1.107: zstd-jni / xz are native-backed. A missing or
+            // zstd-jni / xz are native-backed. A missing or
             // unloadable native library throws UnsatisfiedLinkError /
             // NoClassDefFoundError — an Error, not an Exception, so the catch
             // above let it escape validate() and crash the caller. A
@@ -389,7 +389,7 @@ class RealArchiveValidator @Inject constructor() : ArchiveValidator {
                 reason = "Failed to read ${type.extension} archive: ${e.message}"
             )
         } catch (e: LinkageError) {
-            // §1.107: see validateTarEntries — fail closed when the native
+            // see validateTarEntries — fail closed when the native
             // zstd/xz codec cannot be loaded rather than propagating an Error.
             Logger.e(TAG, "Codec unavailable while reading ${type.extension} entries", e)
             return ArchiveValidator.ValidationResult.Invalid(
@@ -434,7 +434,7 @@ class RealArchiveValidator @Inject constructor() : ArchiveValidator {
             )
         }
 
-        // §1.147: '/' is the ONE and ONLY path separator in a POSIX tar
+        // '/' is the ONE and ONLY path separator in a POSIX tar
         // entry name. '\' is an ordinary filename byte with no structural
         // meaning, so host-side code must never split an archive name on it
         // and must never count backslashes as evidence of anything.
@@ -607,9 +607,9 @@ class RealArchiveValidator @Inject constructor() : ArchiveValidator {
      * `..` are resolved) and then checked: if any `..` would climb
      * above the rootfs root (depth < 0), the symlink is rejected.
      *
-     * This is deliberately more permissive than the pre-§1.35 blanket
+     * This is deliberately more permissive than the pre- blanket
      * refusal of all absolute targets (which broke Alpine/Debian Trixie
-     * imports — §5 §1.26 finding). The old check was: absolute target
+     * imports — finding). The old check was: absolute target
      * → reject; `..` anywhere → reject. The new check: resolve the
      * target relative to the rootfs root and reject only if the
      * resolution escapes the root. This catches path-traversal attacks
@@ -620,7 +620,7 @@ class RealArchiveValidator @Inject constructor() : ArchiveValidator {
      * After extraction an absolute target is still host-absolute on disk,
      * so a host-side `chmod`/`sed`/read would follow it outside staging.
      * Host safety is enforced by the post-extraction
-     * [com.fem.linexa.service.installer.ArchiveBoundaryAuditor] (`RFS-03`):
+     * [com.fem.linexa.service.installer.ArchiveBoundaryAuditor] (``):
      * it rewrites in-root absolute targets to relative and rejects escapes
      * before any fixup or activation.
      */

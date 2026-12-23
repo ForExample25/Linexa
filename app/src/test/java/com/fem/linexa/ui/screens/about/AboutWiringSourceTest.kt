@@ -7,19 +7,19 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.130 structural guard: the About screen must be *reachable*, and it must render
+ *  structural guard: the About screen must be *reachable*, and it must render
  * through the pure content type.
  *
- * This is the §1.19 defect class, which is the highest-frequency one in this repo: a
+ * This is the defect class, which is the highest-frequency one in this repo: a
  * screen, a ViewModel and a catalog all correctly written, and nothing that opens them.
  * `assembleDebug` cannot catch it — an unreferenced composable compiles perfectly. For an
  * attribution surface the failure is worse than usual, because the *point* of the feature
  * is that a user can see it; an About screen with no entry point satisfies no obligation
  * while looking, in the source tree, exactly like one that does.
  *
- * Same technique and rationale as `SettingsWiringSourceTest` (§1.129) and
- * `HomeTerminalOverlaySourceTest` (§1.128): there is no Compose UI harness in this repo
- * (§1.124(a)), so the alternative is no coverage at all of the one thing the phase exists
+ * Same technique and rationale as `SettingsWiringSourceTest` and
+ * `HomeTerminalOverlaySourceTest`: there is no Compose UI harness in this repo
+ * ((a)), so the alternative is no coverage at all of the one thing the phase exists
  * to guarantee.
  */
 class AboutWiringSourceTest {
@@ -78,7 +78,7 @@ class AboutWiringSourceTest {
     @Test
     fun theSettingsTabAcceptsTheCallback() {
         // The Settings tab is a top-level destination; the About row must both
-        // accept and actually invoke the callback (the §1.19 bug shape).
+        // accept and actually invoke the callback (the bug shape).
         assertTrue(
             "SettingsScreen must accept the callback",
             settingsScreen.contains("onOpenAbout: () -> Unit")
@@ -87,7 +87,7 @@ class AboutWiringSourceTest {
             "and its About row must invoke it",
             settingsScreen.contains("onClick = onOpenAbout")
         )
-        // UI/UX Phase 3: the Performance Dashboard row was removed; the Device
+        // UI/UX: the Performance Dashboard row was removed; the Device
         // & System Information row must still be threaded.
         assertTrue(
             "the Device & System Information row must be threaded too",
@@ -166,7 +166,7 @@ class AboutWiringSourceTest {
 
     @Test
     fun backClosesAnOpenDocumentBeforeLeavingTheScreen() {
-        // One destination, two views (§1.126's rationale): the document is a drill-down
+        // One destination, two views ('s rationale): the document is a drill-down
         // with a single exit, so back must unwind it rather than leaving About entirely.
         assertTrue(
             "system back must close the document first",
@@ -194,6 +194,9 @@ class AboutWiringSourceTest {
         // Verbatim legal text: the user must be able to copy the terms exactly, and the
         // paragraphs are single unwrapped lines that a proportional font reflows badly.
         assertTrue(aboutScreen.contains("SelectionContainer"))
-        assertTrue(aboutScreen.contains("FontFamily.Monospace"))
+        // Mono is served by the shared typography token (P2 moved every prose/mono
+        // style behind HavenType); `descMono` is `FontFamily.Monospace` with LTR
+        // direction, and keeps the legal text legible in every design style.
+        assertTrue(aboutScreen.contains("HavenType.descMono"))
     }
 }

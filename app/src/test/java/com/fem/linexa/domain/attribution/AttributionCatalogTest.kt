@@ -9,7 +9,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.130 — the catalog's job is to be *true*, so these tests check it against the two
+ * the catalog's job is to be *true*, so these tests check it against the two
  * files that record what is actually shipped rather than against itself.
  *
  * This is the whole mitigation for the catalog being hand-written (see
@@ -138,7 +138,7 @@ class AttributionCatalogTest {
 
     @Test
     fun everyProjectInTheBinaryManifestHasAnAttributionEntry() {
-        // The manifest is the pinning record for jniLibs/ (§1.25(b)/§1.71). One entry per
+        // The manifest is the pinning record for jniLibs/ ((b)). One entry per
         // upstream project, so the mapping is stated here rather than parsed out of
         // filenames — `lib__lib__libz.so.1__.so` does not spell "zlib".
         val expected = mapOf(

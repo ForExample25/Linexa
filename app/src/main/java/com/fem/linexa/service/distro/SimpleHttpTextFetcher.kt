@@ -21,17 +21,30 @@ import javax.inject.Singleton
 @Singleton
 class SimpleHttpTextFetcher @Inject constructor() {
 
-    suspend fun getText(url: String, remainingRedirects: Int = 5): String = withContext(Dispatchers.IO) {
+    suspend fun getText(
+        url: String,
+        remainingRedirects: Int = 5,
+        maxBodyBytes: Long = MAX_BODY_BYTES
+    ): String = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = false
             requestMethod = "GET"
+            // Android 16's HttpURLConnection stalls
+            // indefinitely on linuxcontainers.org's gzip+chunked directory
+            // listing (no Content-Length) until the read timeout fires, while
+            // the same URL answers in ~1 s to curl and fixed-length responses
+            // from the same host fetch fine. Asking for the identity encoding
+            // keeps this small-text path off the transparent-gzip/chunked
+            // decoder that hangs; the bodies here are a few KB at most, so
+            // losing compression costs nothing.
+            setRequestProperty("Accept-Encoding", "identity")
         }
         try {
             when (val code = connection.responseCode) {
                 in 200..299 -> {
-                    // Phase 06 (OPT-SEC-006): bounded read, fail closed. The
+                    // bounded read, fail closed. The
                     // callers fetch handful-of-KB sidecars and directory
                     // listings; a misconfigured or malicious checksum URL
                     // answering with gigabytes used to be read whole into
@@ -49,9 +62,9 @@ class SimpleHttpTextFetcher @Inject constructor() {
                             val n = input.read(buffer)
                             if (n <= 0) break
                             total += n
-                            if (total > MAX_BODY_BYTES) {
+                            if (total > maxBodyBytes) {
                                 throw IOException(
-                                    "Body from $url exceeds the ${MAX_BODY_BYTES / 1024} KiB text-fetch cap — failing closed instead of buffering it"
+                                    "Body from $url exceeds the ${maxBodyBytes / 1024} KiB text-fetch cap — failing closed instead of buffering it"
                                 )
                             }
                             out.write(buffer, 0, n)
@@ -67,7 +80,11 @@ class SimpleHttpTextFetcher @Inject constructor() {
                     // Pre-release audit fix (2026-09-02, finding F13): resolve
                     // relative Location headers against the current URL (see
                     // HttpDistroDownloader — same class of failure).
-                    getText(URL(URL(url), location).toString(), remainingRedirects - 1)
+                    getText(
+                        URL(URL(url), location).toString(),
+                        remainingRedirects - 1,
+                        maxBodyBytes
+                    )
                 }
                 else -> throw IOException("HTTP $code fetching $url")
             }

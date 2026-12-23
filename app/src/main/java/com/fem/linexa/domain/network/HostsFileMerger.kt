@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.network
 
 /**
- * §21 — Idempotent /etc/hosts merging for a workspace's hostname entries.
+ * Idempotent /etc/hosts merging for a workspace's hostname entries.
  *
  * The naive approach — writing a fresh /etc/hosts with Linexa's entries —
  * destroys whatever the user (or another tool) put there, and re-running

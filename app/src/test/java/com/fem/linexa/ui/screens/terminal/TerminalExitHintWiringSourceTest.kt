@@ -48,15 +48,15 @@ class TerminalExitHintWiringSourceTest {
         get() = File(moduleRoot, "src/main/java/com/fem/linexa/service/runtime/WorkspaceTerminalManager.kt").readText()
 
     @Test
-    fun placeholderReceivesTheHintFromTheErrorState() {
+    fun placeholderReceivesTheLocalizedHintFromTheErrorState() {
         assertTrue(
             "the panel must resolve the Error state once, for the notice and the hint",
             panel.contains("val errorState = terminalState as? TerminalState.Error")
         )
         assertTrue(
-            "the placeholder must receive the finding-027 hint: a dropped argument would " +
-                "silently restore the pre-027 dead-end message",
-            panel.contains("hint = errorState?.takeUnless { it.killedBySigkill }?.hint")
+            "the placeholder must receive a hint localized from the semantic exit kind: " +
+                "a dropped argument would silently restore the pre-027 dead-end message",
+            panel.contains("?.let { localizedExitHint(it) }")
         )
         assertTrue(
             "TerminalStatusPlaceholder must accept an optional hint",
@@ -69,7 +69,7 @@ class TerminalExitHintWiringSourceTest {
     }
 
     @Test
-    fun theHintRendersUnderTheReasonRatherThanReplacingIt() {
+    fun theHintRendersUnderTheLocalizedReasonRatherThanReplacingIt() {
         val placeholder = panel.substringAfter("private fun TerminalStatusPlaceholder(")
         val messageIndex = placeholder.indexOf("text = message")
         val hintIndex = placeholder.indexOf("text = hint")
@@ -80,20 +80,27 @@ class TerminalExitHintWiringSourceTest {
             messageIndex < hintIndex
         )
         assertTrue(
-            "the localized error prefix must still wrap the reason",
-            panel.contains("stringResource(R.string.terminal_session_error, terminalState.reason)")
+            "the localized error prefix must wrap the localized summary, not the raw English log reason",
+            panel.contains("stringResource(\n        R.string.terminal_session_error,\n        localizedExitSummary(terminalState)\n    )")
+        )
+        assertTrue(
+            "every semantic exit kind must have a localized summary",
+            panel.contains("TerminalExitKind.KILLED_BY_OTHER_SIGNAL") &&
+                panel.contains("terminal_exit_summary_killed_signal")
         )
     }
 
     @Test
-    fun theManagerBuildsReasonAndHintFromOneTable() {
+    fun theManagerCarriesReasonSemanticsAndSignalIntoTheErrorState() {
         assertTrue(
             "the manager must derive the diagnosis from the pure table",
             manager.contains("val description = exitCode?.let(TerminalExitDescription::of)")
         )
         assertTrue(
-            "the reason and hint must travel together on the Error state",
-            manager.contains("TerminalState.Error(reason, exitCode, description?.hint)")
+            "the reason, hint and stable kind must travel together on the Error state",
+            manager.contains("hint = description?.hint") &&
+                manager.contains("exitKind = description?.kind") &&
+                manager.contains("signalNumber = description?.signalNumber")
         )
         assertFalse(
             "the pre-027 ad-hoc formatting must stay gone",

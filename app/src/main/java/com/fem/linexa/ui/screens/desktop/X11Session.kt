@@ -2,7 +2,7 @@ package com.fem.linexa.ui.screens.desktop
 
 /**
  * The X11 readiness lifecycle and its pure detection/environment builders
- * moved to the runtime layer (transformation spec §13/§14 — "X11 readiness"
+ * moved to the runtime layer (transformation spec — "X11 readiness"
  * must be a runtime fact, not ViewModel-internal state):
  *
  * - [com.fem.linexa.service.runtime.desktop.X11SessionState]

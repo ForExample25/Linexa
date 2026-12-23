@@ -118,7 +118,7 @@ public final class TerminalSession extends TerminalOutput {
     private static final int MAX_OUTPUT_DRAIN_BYTES_PER_CALL = 64 * 1024;
 
     /**
-     * LINEXA-PERF-003: at most one MSG_NEW_INPUT is queued at a time. The
+     * at most one MSG_NEW_INPUT is queued at a time. The
      * reader previously posted one message per 4 KiB read, so a single
      * `seq 1 2000` burst produced dozens of main-Looper dispatches that each
      * re-entered the emulator lock; with this latch the reader contributes one
@@ -340,7 +340,7 @@ public final class TerminalSession extends TerminalOutput {
     }
 
     /**
-     * LINEXA-PERF-003: ask the main Looper to drain PTY output, coalescing
+     * ask the main Looper to drain PTY output, coalescing
      * repeated requests from the reader thread into one queued message.
      */
     private void requestOutputDrain() {
@@ -644,7 +644,7 @@ public final class TerminalSession extends TerminalOutput {
         final byte[] mReceiveBuffer = new byte[16 * 1024];
 
         /**
-         * LINEXA-PERF-003: coalesce output-drain requests. Only one message is
+         * coalesce output-drain requests. Only one message is
          * queued; the handler clears the latch BEFORE draining so a write that
          * lands mid-drain posts the next message itself, and re-arms only when
          * the per-call cap was actually reached (otherwise an empty queue must
@@ -674,7 +674,7 @@ public final class TerminalSession extends TerminalOutput {
             // remainder stays queued for the next message / drain iteration.
             int drained = 0;
             boolean appended = false;
-            // LINEXA-PERF-003: one lock acquisition per batch instead of one
+            // one lock acquisition per batch instead of one
             // per 4 KiB chunk. The emulator is the only shared state here; the
             // UI's own reads are main-thread reads, exactly as before.
             synchronized (mEmulatorLock) {

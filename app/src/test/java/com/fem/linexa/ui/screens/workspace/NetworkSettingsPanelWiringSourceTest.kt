@@ -6,11 +6,11 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §26/§27 structural guard: the workspace Network settings are actually
+ *  structural guard: the workspace Network settings are actually
  * **wired**, end to end, and the two rules that make them honest cannot be
  * quietly removed.
  *
- * This exists because of §1.19's defect class: a panel, a ViewModel and a
+ * This exists because of 's defect class: a panel, a ViewModel and a
  * screen parameter can all be correct while nothing connects them — the app
  * compiles, the UI renders, and the setting reaches no workspace record. A
  * screenshot cannot catch that, and this repo has no Compose UI harness, so

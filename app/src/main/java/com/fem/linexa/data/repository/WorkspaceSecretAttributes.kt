@@ -1,5 +1,6 @@
 package com.fem.linexa.data.repository
 
+import com.fem.linexa.domain.launcher.AppLaunchProfile
 import com.fem.linexa.domain.security.SecretAttributeCodec
 import com.fem.linexa.domain.security.SecretDecode
 import com.fem.linexa.domain.security.SecretEncode
@@ -28,6 +29,12 @@ import javax.inject.Singleton
  * failure can be transient, and overwriting the ciphertext would turn a recoverable
  * password into a lost one.
  *
+ *  adds every app launch env value (`app.<id>.env.<KEY>`, see
+ * [AppLaunchProfile]) to the same envelope. Env values are treated as
+ * potentially sensitive even when the user does not label them so: there is no
+ * plaintext copy in Room, and the marker for an unreadable value is
+ * `<key>.unreadable`.
+ *
  * Pure Kotlin (no `android.*`); the cipher is injected.
  */
 @Singleton
@@ -37,12 +44,28 @@ class WorkspaceSecretAttributes @Inject constructor(
 
     private class Secret(val key: String, val unreadableMarker: String)
 
-    private val secrets = listOf(
+    private val fixedSecrets = listOf(
         Secret(
             FeatureSettings.KEY_DESKTOP_VNC_PASSWORD,
             FeatureSettings.KEY_DESKTOP_VNC_PASSWORD_UNREADABLE
         )
     )
+
+    /**
+     * The fixed secrets plus every app env key present in [attributes].
+     *
+     * The key pattern is the only "is this a secret?" signal available above
+     * the repository boundary, so every `app.<id>.env.<KEY>` value is sealed.
+     * The generated `<key>.unreadable` marker never matches the env pattern
+     * itself (it ends in `.unreadable`, not an env name).
+     */
+    private fun secretsIn(attributes: Map<String, String>): List<Secret> {
+        val env = attributes.keys
+            .filter { AppLaunchProfile.isEnvAttributeKey(it) }
+            .sorted()
+            .map { Secret(it, "$it.unreadable") }
+        return fixedSecrets.filter { attributes.containsKey(it.key) } + env
+    }
 
     /**
      * Whether writing [attributes] needs the currently stored row to be consulted: it
@@ -51,7 +74,7 @@ class WorkspaceSecretAttributes @Inject constructor(
      * common case of a row with no secret at all.
      */
     override fun needsStoredRow(attributes: Map<String, String>): Boolean =
-        secrets.any { secret ->
+        secretsIn(attributes).any { secret ->
             attributes.containsKey(secret.key) &&
                 (!attributes[secret.key].isNullOrEmpty() || attributes[secret.unreadableMarker] == "true")
         }
@@ -67,7 +90,7 @@ class WorkspaceSecretAttributes @Inject constructor(
         existingRaw: Map<String, String>?
     ): Map<String, String> {
         var out = incoming
-        for (secret in secrets) {
+        for (secret in secretsIn(incoming)) {
             val plain = incoming[secret.key] ?: continue
             val existing = existingRaw?.get(secret.key).orEmpty()
             val existingPlain = existingPlain(workspaceId, secret.key, existing)
@@ -114,7 +137,7 @@ class WorkspaceSecretAttributes @Inject constructor(
     /** [stored] with every secret decrypted for in-memory use. */
     override fun reveal(workspaceId: String, stored: Map<String, String>): Map<String, String> {
         var out = stored
-        for (secret in secrets) {
+        for (secret in secretsIn(stored)) {
             val raw = stored[secret.key] ?: continue
             if (raw.isEmpty()) continue // nothing to decrypt; any persisted marker stands
             out = when (val decoded = codec.decode(workspaceId, secret.key, raw)) {
@@ -135,7 +158,7 @@ class WorkspaceSecretAttributes @Inject constructor(
     override fun migrate(workspaceId: String, stored: Map<String, String>): Map<String, String>? {
         var out = stored
         var changed = false
-        for (secret in secrets) {
+        for (secret in secretsIn(stored)) {
             val raw = stored[secret.key].orEmpty()
             if (raw.isEmpty() || codec.isEnvelope(raw)) continue
             val encoded = codec.encode(workspaceId, secret.key, raw)

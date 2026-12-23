@@ -1,0 +1,82 @@
+# linexa resolved-catalog golden v1
+# distro=arch version=default
+# generated from app/src/main/assets/commands/quick_commands.yaml
+category	id=system	name=System	description=Package database and system information operations.
+  action	id=update-system	name=Check for updates and upgrade	description=Synchronizes the package database and upgrades everything (no confirmation prompt).	icon=refresh	kind=update	command=pacman -Syu --noconfirm
+  action	id=clean-package-cache	name=Clean package manager cache	description=Removes all cached packages not currently installed.	icon=delete	command=pacman -Sc --noconfirm
+  action	id=remove-orphans	name=Remove orphaned packages	description=Removes packages installed as dependencies that nothing requires any more.	icon=delete	command=if [ -n "$(pacman -Qdtq)" ]; then pacman -Rns --noconfirm $(pacman -Qdtq); else echo 'no orphaned packages'; fi
+  action	id=system-info	name=View system info	description=CPU and memory overview, plus the Android host feed when available.	icon=info	kind=check	command=echo '--- CPU ---'; lscpu | head -12; echo '--- MEMORY ---'; free -h; echo '--- LINEXA FEED ---'; linexa-hostinfo 2>/dev/null || echo 'linexa-hostinfo feed not available'
+  action	id=disk-usage	name=Disk usage	description=Filesystem usage of the workspace.	icon=storage	kind=check	command=df -h
+  action	id=clear-screen	name=Clear screen	description=Clears the terminal display.	command=clear
+category	id=software-management	name=Software Management	description=Install or remove desktop applications from the Arch repositories.
+  application	id=libreoffice	name=LibreOffice (fresh)	description=The current LibreOffice branch from the Arch repositories.
+    action	id=libreoffice-install	name=Install	kind=install	command=pacman -S --noconfirm --needed libreoffice-fresh
+    action	id=libreoffice-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm libreoffice-fresh
+  application	id=gimp	name=GIMP
+    action	id=gimp-install	name=Install	kind=install	command=pacman -S --noconfirm --needed gimp
+    action	id=gimp-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm gimp
+  application	id=krita	name=Krita
+    action	id=krita-install	name=Install	kind=install	command=pacman -S --noconfirm --needed krita
+    action	id=krita-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm krita
+  application	id=octave	name=Octave
+    action	id=octave-install	name=Install	kind=install	command=pacman -S --noconfirm --needed octave
+    action	id=octave-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm octave
+  application	id=kdenlive	name=Kdenlive
+    action	id=kdenlive-install	name=Install	kind=install	command=pacman -S --noconfirm --needed kdenlive
+    action	id=kdenlive-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm kdenlive
+  application	id=vlc	name=VLC media player
+    action	id=vlc-install	name=Install	kind=install	command=pacman -S --noconfirm --needed vlc
+    action	id=vlc-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm vlc
+  application	id=thunderbird	name=Thunderbird
+    action	id=thunderbird-install	name=Install	kind=install	command=pacman -S --noconfirm --needed thunderbird
+    action	id=thunderbird-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm thunderbird
+category	id=browsers	name=Browsers	description=Web browsers from the Arch repositories.
+  application	id=chromium-browser	name=Chromium Browser
+    action	id=chromium-install	name=Install	kind=install	command=pacman -S --noconfirm --needed chromium
+    action	id=chromium-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm chromium
+  application	id=firefox	name=Firefox
+    action	id=firefox-install	name=Install	kind=install	command=pacman -S --noconfirm --needed firefox
+    action	id=firefox-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm firefox
+category	id=development	name=Development	description=Compilers, build systems and language toolchains from the Arch repositories.
+  application	id=base-devel	name=base-devel	description=The Arch base build toolchain (gcc, make, sudo, and friends).
+    action	id=base-devel-install	name=Install	kind=install	command=pacman -S --noconfirm --needed base-devel && gcc --version | head -1
+    action	id=base-devel-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm base-devel
+  application	id=cmake	name=CMake
+    action	id=cmake-install	name=Install	kind=install	command=pacman -S --noconfirm --needed cmake && cmake --version | head -1
+    action	id=cmake-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm cmake
+  application	id=python3	name=Python 3 + pip
+    action	id=python3-install	name=Install	kind=install	command=pacman -S --noconfirm --needed python python-pip && python --version
+    action	id=python3-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm python-pip
+  application	id=nodejs	name=Node.js & npm
+    action	id=nodejs-install	name=Install	kind=install	command=pacman -S --noconfirm --needed nodejs npm && node --version
+    action	id=nodejs-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm nodejs npm
+  application	id=golang	name=Go
+    action	id=golang-install	name=Install	kind=install	command=pacman -S --noconfirm --needed go && go version
+    action	id=golang-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm go
+  application	id=rust	name=Rust
+    action	id=rust-install	name=Install	kind=install	command=pacman -S --noconfirm --needed rust && rustc --version
+    action	id=rust-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm rust
+  application	id=openjdk	name=Java (OpenJDK)
+    action	id=openjdk-install	name=Install	kind=install	command=pacman -S --noconfirm --needed jdk-openjdk && java --version
+    action	id=openjdk-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm jdk-openjdk
+  application	id=git	name=Git
+    action	id=git-install	name=Install	kind=install	command=pacman -S --noconfirm --needed git && git --version
+    action	id=git-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm git
+category	id=networking	name=Networking	description=Diagnostics and transfer tools.
+  application	id=net-tools	name=Network diagnostics	description=ping, dig and traceroute.
+    action	id=net-tools-install	name=Install	kind=install	command=pacman -S --noconfirm --needed iputils bind traceroute
+    action	id=net-tools-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm bind traceroute
+  application	id=curl-wget	name=curl & wget	description=Command-line HTTP clients (curl ships with Arch base; wget is included for completeness).
+    action	id=curl-wget-install	name=Install	kind=install	command=pacman -S --noconfirm --needed curl wget && curl --version | head -1
+    action	id=curl-wget-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm wget
+  application	id=openssh-client	name=SSH client
+    action	id=openssh-client-install	name=Install	kind=install	command=pacman -S --noconfirm --needed openssh && ssh -V 2>&1
+    action	id=openssh-client-remove	name=Uninstall	kind=remove	command=pacman -Rns --noconfirm openssh
+category	id=general-system	name=System Tools	description=Portable diagnostics that work on every distribution.
+  action	id=update-system	name=Update System	description=Updates packages via whichever package manager the guest actually ships.	icon=refresh	kind=update	command=if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get upgrade -y; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; elif command -v dnf >/dev/null 2>&1; then dnf upgrade -y; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive update -y; else echo 'no supported package manager found'; fi
+  action	id=system-info	name=System Info	description=Hardware and OS overview.	icon=info	kind=check	command=command -v fastfetch >/dev/null 2>&1 && fastfetch || (echo 'fastfetch is not installed — OS release:'; cat /etc/os-release)
+  action	id=hardware-info	name=Hardware Info	description=CPU cores, clocks and memory from the Android host.	icon=cpu	kind=check	command=(lscpu 2>/dev/null || head -25 /proc/cpuinfo); echo '---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '---'; linexa-hostinfo 2>/dev/null || echo '(host feed unavailable)'
+  action	id=disk-usage	name=Disk Usage	description=Free space per mount.	icon=storage	kind=check	command=df -h --exclude-type=tmpfs --exclude-type=devtmpfs 2>/dev/null || df -h
+  action	id=memory-usage	name=Memory	description=RAM and swap usage.	icon=memory	kind=check	command=free -h 2>/dev/null || head -12 /proc/meminfo
+  action	id=network-info	name=Network Info	description=Interfaces and current IP addresses.	icon=network	kind=check	command=ip -brief address show 2>/dev/null || hostname -I
+  action	id=clear-screen	name=Clear Screen	description=Clears the terminal display.	command=clear

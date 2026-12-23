@@ -12,12 +12,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.118 — end-to-end JVM tests for the declared `linexa.environment.shell`
+ * end-to-end JVM tests for the declared `linexa.environment.shell`
  * through the REAL [PRootContainerRuntime] launch path against the fake PRoot
  * stand-in ([FakeProot]).
  *
- * These exist because the declared shell is the one §1.118 consumer that can
- * make a workspace *worse* than it was: `launch.shell` (§1.73) is a user
+ * These exist because the declared shell is the one consumer that can
+ * make a workspace *worse* than it was: `launch.shell` is a user
  * override of a path the user chose, but `environment.shell` is a statement by
  * the archive's author about their own image — and if it is wrong, believing it
  * hands PRoot a command that cannot exec, on every launch, for a workspace that
@@ -103,7 +103,7 @@ class PRootOpenSessionDeclaredShellTest {
 
     @Test
     fun anExplicitLaunchOverrideStillWinsOverADeclaration() {
-        // §1.73's block exists to override launch behaviour; a statement of
+        // 's block exists to override launch behaviour; a statement of
         // fact must not beat it.
         writeConfig(
             "ws-1",
@@ -172,7 +172,7 @@ class PRootOpenSessionDeclaredShellTest {
 
     @Test
     fun anInvalidDeclarationFailsOpenToTheProbe() {
-        // Fail-open (§1.27): a config.yaml tampered with after import must not
+        // Fail-open: a config.yaml tampered with after import must not
         // stop the workspace from launching.
         writeConfig("ws-1", "linexa:\n  schema_version: 99\n  architecture: arm64\n")
         val rootfs = rootfsWith("/bin/sh")
@@ -205,7 +205,7 @@ class PRootOpenSessionDeclaredShellTest {
 
     @Test
     fun oneShotExecKeepsTheShBridgeRegardlessOfTheDeclaration() {
-        // Same rule §1.73 set for launch.shell: the shell choice is
+        // Same rule set for launch.shell: the shell choice is
         // interactive-only, and exec's `/bin/sh -c` bridge is fixed.
         writeConfig("ws-1", declaring("/bin/zsh"))
         val rootfs = rootfsWith("/bin/sh", "/bin/zsh")

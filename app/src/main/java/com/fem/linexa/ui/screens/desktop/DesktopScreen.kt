@@ -1,5 +1,7 @@
 package com.fem.linexa.ui.screens.desktop
 
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import android.content.pm.ActivityInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -15,12 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.fem.linexa.ui.icons.LinexaIcons
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,6 +32,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -40,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.fem.linexa.R
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.service.runtime.RuntimeBinder
@@ -48,6 +50,8 @@ import com.fem.linexa.service.runtime.features.FeatureSettings
 import com.fem.linexa.service.runtime.features.GuiBackend
 import kotlinx.coroutines.delay
 import com.fem.linexa.ui.components.GlobalAppBar
+import com.fem.linexa.ui.components.haven.HButton
+import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import com.fem.linexa.ui.components.haven.HavenScreen
 import com.fem.linexa.ui.components.StatusChip
 import com.fem.linexa.ui.components.workspaceAppBarState
@@ -81,7 +85,7 @@ fun DesktopScreen(
 ) {
     val desktopState by viewModel.desktopState.collectAsState()
 
-    // §1.153: the client owns its own Dispatchers.IO scope and is no longer handed
+    // the client owns its own Dispatchers.IO scope and is no longer handed
     // the composition's. `rememberCoroutineScope()` is Main-dispatched
     // (AndroidUiDispatcher.Main), so every RFB message the receive loop read and
     // every pointer/key event it wrote had to wait for a Main-queue turn — behind the
@@ -91,13 +95,13 @@ fun DesktopScreen(
     //
     // The lifecycle consequence: the client's coroutines no longer stop when this
     // composition goes away, so `DisposableEffect(vncClient)` below is now the only
-    // thing that stops them. It already existed (§1.140 added it because
+    // thing that stops them. It already existed (added it because
     // `disconnect()` was already the only thing that closed the socket), which is
     // why this is a scope change and not a lifecycle change.
     val vncClient = remember { VncClient() }
 
-    // §1.29: consume the graph's shared RuntimeService binder (owned by the
-    // graph-scoped RuntimeViewModel, §1.2) instead of binding the service
+    // consume the graph's shared RuntimeService binder (owned by the
+    // graph-scoped RuntimeViewModel,) instead of binding the service
     // from this screen. The binder can arrive after first composition, so
     // this depends on it — on a late arrival the screen recomposes with the
     // live binder and attaches then.
@@ -152,7 +156,7 @@ fun DesktopScreen(
     LaunchedEffect(desktopState) {
         when (desktopState) {
             is DesktopUiState.Running -> {
-                // §1.114: the endpoint comes from the ViewModel, which is what
+                // the endpoint comes from the ViewModel, which is what
                 // starts Xvnc — the screen previously hardcoded its own copy of
                 // 5901, so the two could drift apart silently.
                 //
@@ -164,11 +168,12 @@ fun DesktopScreen(
                     host = viewModel.vncHost,
                     port = viewModel.vncPort,
                     password = viewModel.vncPassword,
-                    preferZrleEncodings = viewModel.preferZrle
+                    preferZrleEncodings = viewModel.preferZrle,
+                    useRgb565 = viewModel.rgb565
                 )
             }
             is DesktopUiState.RunningExternal -> {
-                // §13: external transport — there is no RFB endpoint; make
+                // external transport — there is no RFB endpoint; make
                 // sure no viewer is connected and nothing reconnects.
                 vncClient.disconnect()
             }
@@ -178,7 +183,7 @@ fun DesktopScreen(
         }
     }
 
-    // Transformation spec §12/§C — bounded auto-reconnect for the RFB
+    // Transformation spec — bounded auto-reconnect for the RFB
     // transport. A mid-session socket drop used to strand the user inside a
     // half-dead viewer with only an error line: the daemons (Xvnc + session)
     // were still alive and serving, but the client never came back. Now a
@@ -208,15 +213,16 @@ fun DesktopScreen(
                     host = viewModel.vncHost,
                     port = viewModel.vncPort,
                     password = viewModel.vncPassword,
-                    preferZrleEncodings = viewModel.preferZrle
+                    preferZrleEncodings = viewModel.preferZrle,
+                    useRgb565 = viewModel.rgb565
                 )
             }
         }
     }
 
-    // §1.166 (§16.5 diagnostics): mirror the framebuffer geometry the server
+    //  (diagnostics): mirror the framebuffer geometry the server
     // announced into the workspace debug trace, so it can be read next to the
-    // `§16.5 Xvnc geometry` line the ViewModel records when it starts Xvnc. Answering
+    // ` Xvnc geometry` line the ViewModel records when it starts Xvnc. Answering
     // the audit's letterbox question needs BOTH numbers — what Xvnc was asked for and
     // what ServerInit came back with — and until now neither was reachable without
     // adb.
@@ -235,7 +241,7 @@ fun DesktopScreen(
         }
     }
 
-    // §1.140: the connection is also released when this screen leaves
+    // the connection is also released when this screen leaves
     // composition, not only when the state transitions away from Running.
     //
     // The effect above is keyed on the state, so its `else` branch runs only on
@@ -245,22 +251,40 @@ fun DesktopScreen(
     // socket, so every visit to a running desktop leaked an open socket, its two
     // buffered streams and the server-side client connection, and the next visit
     // opened another one on top (`resumeIfAlreadyRunning` → Running → connect).
-    // Same defect class as §1.125's fullscreen effect: that pass converted the
+    // Same defect class as 's fullscreen effect: that pass converted the
     // window-mode effect below to a DisposableEffect and left this one keyed on
     // a transition that may never happen.
     //
     // This closes the *client* only. Xvnc and the X session are guest daemons
-    // (§1.83) owned by the workspace, so they keep running and re-entry
-    // reattaches through `resumeIfAlreadyRunning` (§1.114) — disconnecting here
+    //  owned by the workspace, so they keep running and re-entry
+    // reattaches through `resumeIfAlreadyRunning` — disconnecting here
     // must not, and does not, stop the desktop.
     DisposableEffect(vncClient) {
         onDispose { vncClient.disconnect() }
     }
 
-    // § fullscreen: immersive mode while the desktop session is actually
+    // Lifecycle gating for backgrounding: stop asking the server for framebuffer
+    // updates while the host activity is stopped (the socket and desktop stay
+    // connected), and send one incremental request on return. Without the pause
+    // a backgrounded app kept demanding frames the server had to render and
+    // transmit, even though nothing on screen could consume them.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, vncClient) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> vncClient.pauseUpdates()
+                Lifecycle.Event.ON_START -> vncClient.resumeUpdates()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // immersive mode while the desktop session is actually
     // running, so no Android status/navigation bar overlays the remote screen.
     //
-    // §1.125: this is a DisposableEffect, which the pre-§1.125 comment claimed
+    // this is a DisposableEffect, which the pre- comment claimed
     // and the code did not do. A LaunchedEffect keyed on `isRunning` only ever
     // ran its `else` branch when the state *changed* while this screen was still
     // composed — so leaving the screen while the desktop was Running (system
@@ -269,10 +293,10 @@ fun DesktopScreen(
     // something else happened to show them. The bars must be restored on dispose,
     // not on a state transition that may never come.
     //
-    // §1.138 (UI/UX Phase 8): the window mode is now a value
+    //  (UI/UX): the window mode is now a value
     // ([DesktopWindowMode.forState]) covering orientation as well as the bars, and
     // both are restored on dispose. The desktop is landscape while a session runs
-    // — the framebuffer has been landscape since §1.125, so a portrait window drew
+    // the framebuffer has been landscape since, so a portrait window drew
     // it as a letterboxed strip using about a fifth of the screen. The activity's
     // *previous* requested orientation is captured and put back rather than being
     // cleared to UNSPECIFIED, because this activity is shared by every screen in
@@ -318,7 +342,7 @@ fun DesktopScreen(
     val barState = workspaceAppBarState(
         workspaceName = workspaceName,
         desktopEnabled = desktopEnabled,
-        // §1.133: Desktop is still a real destination (it is a different
+        // Desktop is still a real destination (it is a different
         // surface, not an overlay on the workspace content), so its bar keeps
         // the back arrow — that back is a within-workspace pop, not a
         // workspace exit, and needs no confirmation. Its subtitle names the
@@ -343,7 +367,7 @@ fun DesktopScreen(
             val padding = PaddingValues(0.dp)
             when (desktopState) {
             is DesktopUiState.Running -> {
-                // §1.138: no `padding(padding)` here, deliberately. The bar is
+                // no `padding(padding)` here, deliberately. The bar is
                 // hidden and the bars are hidden, so the desktop takes the whole
                 // window — insetting it would reintroduce the letterbox this phase
                 // removes, in the one state that is supposed to be fullscreen.
@@ -374,7 +398,7 @@ fun DesktopScreen(
                 )
             }
 
-            // Transformation spec §13: an external-transport desktop renders
+            // Transformation spec: an external-transport desktop renders
             // its pixels in the termux-x11 app — the screen shows a status
             // panel with an explicit "Open display" affordance instead of a
             // viewer that has nothing to connect to.
@@ -405,11 +429,11 @@ fun DesktopScreen(
                 )
             }
 
-            // §1.85: Xvnc is missing and the guest package manager is
+            // Xvnc is missing and the guest package manager is
             // installing it — a distinct progress state (install can take a
             // while) so the user isn't shown a dead "Starting…" forever.
             is DesktopUiState.InstallingDependencies -> {
-                // § shared live-progress (2026-09-02): the Xvnc auto-install
+                //  live-progress (2026-09-02): the Xvnc auto-install
                 // now shows the SAME visual language as the RootFS install
                 // flow (spinner + phase + big indeterminate rail), not a
                 // bare spinner. The rail stays indeterminate deliberately:
@@ -440,7 +464,7 @@ fun DesktopScreen(
                 )
             }
 
-            // Desktop Backends (§28): an X11 failure is reported explicitly
+            // Desktop Backends: an X11 failure is reported explicitly
             // and offers the VNC fallback as a visible, deliberate choice —
             // never a silent backend switch underneath the user.
             is DesktopUiState.X11Failed -> {
@@ -459,7 +483,7 @@ fun DesktopScreen(
                 )
             }
 
-            // §1.114: the workspace has an X server but no X client. Not an
+            // the workspace has an X server but no X client. Not an
             // Error — nothing failed, and Linexa deliberately does not choose a
             // desktop environment for the user, so this states what to install
             // rather than offering a retry that would fail identically.
@@ -520,7 +544,7 @@ private fun DesktopPlaceholder(
     modifier: Modifier = Modifier,
     fallbackLabel: String? = null,
     onFallback: (() -> Unit)? = null,
-    /** § shared live-progress (2026-09-02): the big indeterminate rail. */
+    /**  live-progress (2026-09-02): the big indeterminate rail. */
     progressRail: Boolean = false
 ) {
     Column(
@@ -532,13 +556,13 @@ private fun DesktopPlaceholder(
             modifier = Modifier
                 .fillMaxWidth()
                 .size(220.dp)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(32.dp)),
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 32.dp))),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
                     .size(88.dp)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(24.dp)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 24.dp))),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -567,7 +591,7 @@ private fun DesktopPlaceholder(
         Spacer(modifier = Modifier.height(20.dp))
 
         if (isStarting) {
-            // § progress unification (2026-08-28): the concept's desktop-start
+            //  unification (2026-08-28): the concept's desktop-start
             // state shows the ring spinner inline ("Starting desktop… +
             // .spin.sm") — the Haven spinner IS the canonical indicator now.
             com.fem.linexa.ui.components.haven.HSpinner()
@@ -576,7 +600,7 @@ private fun DesktopPlaceholder(
 
         StatusChip(text = stateLabel)
 
-        // § shared live-progress (2026-09-02): when real per-package or
+        //  live-progress (2026-09-02): when real per-package or
         // percentage data is unavailable (the Xvnc auto-install's apt/dpkg
         // output carries no parseable progress), the shared big
         // indeterminate rail communicates liveness without fabricating a
@@ -597,33 +621,29 @@ private fun DesktopPlaceholder(
         Row(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Button(
+            HButton(
+                label = stringResource(R.string.desktop_start),
                 onClick = onStart,
-                enabled = !isStarting,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(stringResource(R.string.desktop_start))
-            }
-            OutlinedButton(
+                enabled = !isStarting
+            )
+            HButton(
+                label = stringResource(R.string.desktop_stop),
                 onClick = onStop,
                 enabled = !isStarting,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(stringResource(R.string.desktop_stop))
-            }
+                variant = HavenButtonVariant.SECONDARY
+            )
         }
 
-        // Desktop Backends (§28): the X11-failure fallback — an explicit,
+        // Desktop Backends: the X11-failure fallback — an explicit,
         // user-chosen switch to the VNC compatibility path.
         if (fallbackLabel != null && onFallback != null) {
             Spacer(modifier = Modifier.height(12.dp))
-            FilledTonalButton(
+            HButton(
+                label = fallbackLabel,
                 onClick = onFallback,
                 enabled = !isStarting,
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(fallbackLabel)
-            }
+                variant = HavenButtonVariant.SECONDARY
+            )
         }
     }
 }

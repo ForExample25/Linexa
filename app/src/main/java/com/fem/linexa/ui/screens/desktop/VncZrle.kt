@@ -1,11 +1,11 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §1.151 — ZRLE tile decoding (RFB 3.8 §7.7.6), pure and JVM-testable.
+ * ZRLE tile decoding (RFB 3.8), pure and JVM-testable.
  *
  * ## Why ZRLE and not Hextile or RRE
  *
- * Pre-§1.151 the client advertised only Raw and CopyRect, so every changed pixel
+ * Pre- the client advertised only Raw and CopyRect, so every changed pixel
  * crossed the socket uncompressed: a full 1920×1080 repaint is 8.3 MB on the wire
  * per frame, and bandwidth scaled linearly with dirty-pixel count. ZRLE is the
  * cheapest real fix available here — it is *zlib* over a run-length/palette tile
@@ -24,7 +24,7 @@ package com.fem.linexa.ui.screens.desktop
  * arithmetic is exactly the part of a VNC client that fails silently — a
  * mis-packed palette index or an off-by-one run length produces a picture that
  * looks like a glitchy connection rather than an error. Same rule and same reason
- * as [VncPixels] (§1.114).
+ * as [VncPixels].
  *
  * ## Pixel format
  *
@@ -39,7 +39,7 @@ package com.fem.linexa.ui.screens.desktop
  */
 internal object VncZrle {
 
-    /** RFB fixes the ZRLE tile grid at 64×64 (§7.7.6). Not negotiable. */
+    /** RFB fixes the ZRLE tile grid at 64×64. Not negotiable. */
     const val TILE_SIZE = 64
 
     /** Bytes per CPIXEL in the format [VncClient] requests. See the class kdoc. */
@@ -138,7 +138,7 @@ internal object VncZrle {
 
                 !rle && paletteSize <= 16 -> decodePackedPaletteTile(x, y, width, height, paletteSize)
 
-                // §7.7.6 leaves 17..127 (non-RLE) unused, and RLE with a
+                //  leaves 17..127 (non-RLE) unused, and RLE with a
                 // one-entry palette (129) is meaningless — a solid tile already
                 // covers it. Both mean the stream is not what we think it is, and
                 // the remaining tile lengths are therefore unknowable: fail loud
@@ -305,7 +305,7 @@ internal object VncZrle {
          * Unlike an out-of-bounds *pixel* (dropped, see [decode]), running out of
          * tile bytes means the inflated stream is not the shape the tile headers
          * describe. There is no way to find the next tile boundary from there, so
-         * every pixel after it would be decoded from a wrong offset — the §1.114
+         * every pixel after it would be decoded from a wrong offset — the
          * silent-desync failure mode, which that section settled by failing loud.
          */
         private fun readByte(): Int {

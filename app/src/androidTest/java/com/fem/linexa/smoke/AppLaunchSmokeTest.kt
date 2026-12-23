@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 10B (OPT-TEST-002) smoke row 1: a cold `MainActivity` launch must reach the
+ * 10B smoke row 1: a cold `MainActivity` launch must reach the
  * home surface without crashing. A crash anywhere in composition, Hilt
  * injection, or the theme/view-model seeding surfaces either as a thrown
  * exception from [ActivityScenario.launch] or as an instrumentation process

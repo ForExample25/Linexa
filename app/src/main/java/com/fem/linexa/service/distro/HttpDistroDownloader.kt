@@ -2,7 +2,10 @@ package com.fem.linexa.service.distro
 
 import com.fem.linexa.core.logging.Logger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -32,7 +35,7 @@ import javax.inject.Singleton
  * general caution about unverified new dependencies — same reasoning
  * applies to build.gradle changes).
  *
- * Resume strategy (Phase 06 / OPT-SEC-005 — was "trust the 206 and append"):
+ * Resume strategy (/ — was "trust the 206 and append"):
  *
  * 1. When a download starts fresh, the response's `ETag`, `Last-Modified`
  *    and `Content-Length` — the representation identity — are persisted to a
@@ -76,7 +79,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
         var meta: DownloadSidecarMeta? = null
         var lastError = "Download did not complete"
 
-        // Phase 06: a partial without its identity sidecar (or without any
+        // a partial without its identity sidecar (or without any
         // validator in it) cannot be resumed safely — restart from zero
         // rather than append to an unverified representation.
         if (resumeFrom > 0) {
@@ -140,6 +143,20 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
             return AttemptOutcome.Retryable(e.message ?: "Connection failed")
         }
 
+        // Prompt coroutine cancellation: a blocking socket read cannot see
+        // Kotlin cancellation until the read timeout expires. Disconnecting
+        // the live connection from the cancellation handler closes the socket
+        // immediately, so Pause/Cancel in the notification stops the transfer
+        // instead of waiting up to READ_TIMEOUT_MS with bytes still arriving.
+        // `Job.invokeOnCancellation` does not exist in the pinned
+        // kotlinx-coroutines 1.8.1; `invokeOnCompletion` fires on every
+        // terminal state including cancellation, and disconnecting an
+        // already-closed socket is a no-op, so the intent (close the socket
+        // the moment the coroutine is cancelled) is preserved.
+        val cancellationHandle = currentCoroutineContext().job.invokeOnCompletion {
+            runCatching { connection.disconnect() }
+        }
+
         // Declared outside the try so the catch can tell WHICH response was
         // in flight when the I/O died: a mid-body death of a 200 (truncate)
         // response means the representation on disk is now the NEW one, and
@@ -166,7 +183,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
             // On a 206, Content-Length is only the remaining chunk's size, not the whole file's.
             val totalBytes = if (code == 206) contentLength?.let { it + startingOffset } else contentLength
 
-            // Phase 06: what THIS response says about the representation's
+            // what THIS response says about the representation's
             // identity. On a full-body (200) response the validators are the
             // new truth; on a 206 the sidecar already carries them (If-Range
             // certified the match) — only a previously-unknown total size is
@@ -208,8 +225,10 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
                     val buffer = ByteArray(BUFFER_SIZE)
                     var lastEmit = downloaded
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         val n = input.read(buffer)
                         if (n <= 0) break
+                        currentCoroutineContext().ensureActive()
                         out.write(buffer, 0, n)
                         digest.update(buffer, 0, n)
                         downloaded += n
@@ -253,12 +272,13 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
                 ) else null
             )
         } finally {
+            cancellationHandle.dispose()
             connection.disconnect()
         }
     }
 
     /**
-     * The 206 contract (Phase 06): `Content-Range` must parse as
+     * The 206 contract: `Content-Range` must parse as
      * `bytes <start>-<end>/<total|*>`, start exactly at [resumeFrom], end at
      * or after the start, and announce a total consistent with the sidecar's
      * recorded size. Returns the (startingOffset, truncateFirst=false) pair
@@ -326,7 +346,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
                 readTimeout = READ_TIMEOUT_MS
                 instanceFollowRedirects = false
                 requestMethod = "GET"
-                // Phase 06: a resume is only ever REQUESTED with an If-Range
+                // a resume is only ever REQUESTED with an If-Range
                 // validator. A Range without one invites an uncertified 206
                 // append (the representation identity is unknown the moment a
                 // sidecar write failed); with no validator no Range is sent,
@@ -335,7 +355,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
                 // enforced at the header level.
                 if (validator != null) {
                     setRequestProperty("Range", "bytes=$resumeFrom-")
-                    // Phase 06: If-Range is what turns a silent wrong-append
+                    // If-Range is what turns a silent wrong-append
                     // into a full re-download.
                     setRequestProperty("If-Range", validator)
                 }
@@ -384,7 +404,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
     }.getOrDefault(false)
 
     /**
-     * Phase 06: a restart removes BOTH artifacts — a zero-length partial
+     * a restart removes BOTH artifacts — a zero-length partial
      * with a stale sidecar would be treated as a resumable download by the
      * next process (and `destination.length() == 0` + a stale total could
      * pair a fresh body with the OLD resource's validators).
@@ -420,7 +440,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
         private const val BUFFER_SIZE = 64 * 1024
         private const val PROGRESS_EMIT_INTERVAL_BYTES = 512L * 1024L
 
-        /** Phase 06: identity sidecar suffix next to the partial download. */
+        /** identity sidecar suffix next to the partial download. */
         const val SIDECAR_SUFFIX = ".meta"
 
         private val CONTENT_RANGE_PATTERN = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""")
@@ -430,7 +450,7 @@ class HttpDistroDownloader @Inject constructor() : DistroDownloader {
 }
 
 /**
- * Phase 06 (OPT-SEC-005): the representation identity of the resource a
+ * the representation identity of the resource a
  * partial download came from. `ETag`/`Last-Modified` are the `If-Range`
  * validators exactly as the server sent them (weak ETags included — the
  * validator selection prefers strong ones); `totalBytes` is the recorded

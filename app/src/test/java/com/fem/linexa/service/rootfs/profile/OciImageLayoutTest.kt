@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.146 — OCI image layout resolution, modelled on the real Fedora image.
+ * OCI image layout resolution, modelled on the real Fedora image.
  *
  * Digests below are the actual ones from
  * `Fedora-Container-Base-Generic-42-1.1.aarch64.oci.tar.xz` (truncated to

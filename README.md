@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.2.0"><img src="https://img.shields.io/badge/release-0.2.0-2AD178?style=flat-square" alt="Release 0.2.0"></a>
+  <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-0.3.0-2AD178?style=flat-square" alt="Release 0.3.0"></a>
   <img src="https://img.shields.io/badge/Android-9%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 9 or newer">
   <img src="https://img.shields.io/badge/Kotlin-2.1.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.1.20">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square" alt="GPL-3.0-only"></a>
@@ -19,7 +19,7 @@
 <p align="center">
   <a href="#english">English</a> ·
   <a href="#فارسی">فارسی</a> ·
-  <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.2.0">Download</a> ·
+  <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">Download</a> ·
   <a href="./docs/README.md">Documentation</a>
 </p>
 
@@ -29,46 +29,69 @@
 
 Linexa brings Linux environments to Android. It creates isolated Linux
 workspaces on top of PRoot, so you can install a root filesystem, open a real
-terminal, manage files and packages, and run a graphical desktop without root
-access or a separate Linux device.
+terminal, manage files and packages, run catalog applications, and run a
+graphical desktop without root access or a separate Linux device.
 
-> **Beta status.** `0.2.0` is an early public release. Interfaces,
-> supported guests, and device behaviour may change between releases. Back up
-> important workspace data before upgrading.
+### What's new in 0.3.0
 
-### What's new in 0.2.0
-
-- **In-app updates** — Linexa checks the published GitHub releases, shows the
-  release notes and download size, verifies the APK's package, signing
-  identity, size, and SHA-256, then hands it to Android's installer.
-- **Persian interface** — right-to-left typography and a per-app language
-  choice in Global Settings.
-- **76% smaller download** — release builds now use R8 shrinking,
-  optimization, and resource shrinking: 13.5 MB instead of 57.3 MB.
-- **Faster workspace re-entry** — median 2,536 ms before and 243 ms after the
-  fix on the test device, with the previous size shown immediately after Stop.
-- **More reliable terminal** — stable first-frame layout, structured exit
-  explanations, a silent-output watchdog, and hardened PTY cleanup.
-- **Safer file handling** — workspace deletion and install cleanup no longer
-  follow guest-authored directory symlinks outside the workspace.
+- **Redesigned RootFS setup** — a remote distribution catalog with a 24-hour
+  refresh, guided and manual install paths, multi-release entries, clearer
+  download progress, and a fail-closed installability check.
+- **Expanded app details** — catalog applications now show metadata,
+  prerequisites, install/update progress, logs, version verification (including
+  checks for self-updating tools), pending-operation recovery, and a security
+  warning for AI-agent entries. App tiles have a compact long-press menu:
+  Pin/Unpin for uninstalled apps, plus Uninstall for installed apps.
+- **Two design styles** — Prompt Native (the new default: monospace,
+  rectangular geometry, dashed hairlines, command-bar navigation) and Haven
+  Evolved (the previous rounded Haven look), switchable independently from
+  light/dark mode and accent color.
+- **Eleven interface languages** — English, Persian, Simplified Chinese, Hindi,
+  Russian, Arabic, German, French, Spanish, Portuguese and Japanese, with a
+  per-app language selector. Persian and Arabic use right-to-left layouts;
+  terminal, code, paths and remote desktops stay left-to-right.
+- **Guided first-run introduction** — an onboarding flow that offers guided
+  setup or manual RootFS import, shown on first launch and skippable.
+- **Workspace access profiles and Permissions & Integrations** — choose
+  Restricted, Recommended or Extended defaults and review optional capabilities
+  such as shared storage, clipboard, URL opening, notifications and network
+  exposure.
+- **Safer guest integration** — a validated `open-url` bridge (http/https only,
+  bounded queue, per-workspace rate limit), per-app launch profiles with
+  encrypted environment values, and a catalog install-command policy.
+- **Reliability and background-work improvements** — more dependable update
+  verification before install, reduced background persistence and polling work,
+  Alpine package-detection fixes, and hardened workspace teardown and archive
+  validation.
+- **Desktop smooth mode and VNC improvements** — scale the VNC desktop
+  uniformly to 100%, 75% or 67% (preserving aspect ratio and DPI) and
+  optionally use 16-bit RGB565 frames; input writes are serialized, frames
+  stream directly to the surface, Raw buffers are reused, update requests
+  pause while the app is backgrounded, first-run XFCE starts disable
+  compositing only when unset, and APT desktop presets install a lighter
+  explicit package set. All defaults remain unchanged.
 
 ### Features
 
 | 🐧 **Linux workspaces** | 📦 **RootFS installer** | 💻 **Real terminal** |
 |:---|:---|:---|
-| Create multiple isolated Linux workspaces and switch between them. Each workspace keeps its own root filesystem, sessions, and settings. | Install from a local `.tar.gz`, `.tar.xz`, or `.tar.zst` archive, or download Alpine, Ubuntu, Arch Linux ARM, Debian, or Fedora from the built-in catalog. | A persistent PTY terminal with ANSI/cursor rendering, scrollback, selection, copy/paste, pinch-to-zoom, and an extra-keys row. |
+| Create multiple isolated Linux workspaces and switch between them. Each workspace keeps its own root filesystem, sessions, and settings. | Install from a local `.tar.gz`, `.tar.xz`, or `.tar.zst` archive, or download Alpine, Ubuntu, Arch Linux ARM, Debian, or Fedora from the RootFS catalog. | A persistent PTY terminal with ANSI/cursor rendering, scrollback, selection, copy/paste, pinch-to-zoom, tabs, a window overview, and an extra-keys row. |
 
 | 🖥️ **Desktop access** | 📦 **Package manager** | 📁 **File manager** |
 |:---|:---|:---|
 | Open a graphical desktop through the built-in VNC client or a WebView pointed at a guest web server. VNC mode needs an `Xvnc` binary in the guest; Debian and Ubuntu have a guided installer. | Search, install, update, and remove packages through apt, pacman, apk, dnf, or zypper, with a per-workspace operation queue. | Browse, copy, rename, delete, import, and edit files, with syntax highlighting and a Storage Access Framework provider. |
 
-| 🧭 **Sessions and tasks** | 🌐 **Workspace networking** | 🔒 **Local-first and transparent** |
+| 🚀 **App launcher** | 🎨 **Design styles** | 🌍 **Languages** |
 |:---|:---|:---|
-| Manage multiple terminal sessions per workspace, keep long-running work in the background, and inspect or stop workspace processes with the task manager. | Configure per-workspace DNS, `/etc/hosts`, package mirrors, and a RootFS download mirror. Checksums still come from the official source. | Workspace metadata lives in Room on your device. No account, no cloud dependency, and no root. Bundled third-party programs stay under their own licenses in **Settings → About**. |
+| Install and launch catalog applications from the workspace. Inspect app metadata, prerequisites, logs, and run settings; verify installed versions; and recover pending operations. | Prompt Native or Haven Evolved, combined freely with dark/light mode and four accent palettes. | Eleven languages, including right-to-left Persian and Arabic, with a per-app language selector and platform per-app language support on Android 13+. |
 
-| 🔄 **In-app updates** | 🌍 **Bilingual interface** | 🛡️ **Verified APKs** |
+| 🔐 **Access profiles** | 🌐 **Workspace networking** | 🔒 **Local-first and transparent** |
 |:---|:---|:---|
-| Check GitHub releases from Global Settings, read the notes, and install an update without leaving the app. | English and Persian, with right-to-left typography and a per-app language choice. | Every downloaded update is checked for the expected package, signing certificate, version, size, and SHA-256 before Android's installer sees it. |
+| Choose a Restricted, Recommended, or Extended access profile per workspace and manage Permissions & Integrations from the Features tab. | Configure per-workspace DNS, `/etc/hosts`, package mirrors, and a RootFS download mirror. Checksums still come from the official source. | Workspace metadata lives in Room on your device. No account, no cloud dependency, and no root. Bundled third-party programs stay under their own licenses in **Settings → About**. |
+
+| 🧭 **Sessions and tasks** | 🔄 **In-app updates** | 🛡️ **Verified APKs** |
+|:---|:---|:---|
+| Manage multiple terminal sessions per workspace, keep long-running work in the background, and inspect or stop workspace processes with the task manager. | Check GitHub releases from Global Settings, read the notes, and install an update without leaving the app. | Every downloaded update must publish a file size and SHA-256; Linexa also verifies package, signing certificate, version, size, and hash before Android's installer sees it. |
 
 ### Screenshots
 
@@ -111,26 +134,78 @@ access or a separate Linux device.
   </tr>
 </table>
 
-### Installation
+### Installation and upgrade
 
 1. Download the signed `app-release.apk` from the
-   [v0.2.0 release](https://github.com/ForExample25/Linexa/releases/tag/v0.2.0).
+   [v0.3.0 release](https://github.com/ForExample25/Linexa/releases/tag/v0.3.0).
+   The release page also publishes `SHA256SUMS` and the signing certificate
+   fingerprint.
 2. Allow installation from your browser or file manager when Android asks.
 3. Open the APK and install it.
-4. Launch Linexa, choose **Add a Workspace**, then import a RootFS archive or
-   download a distribution.
+4. Launch Linexa. On a fresh install the introduction offers guided setup or
+   manual RootFS import; afterwards choose **Add a Workspace**.
 
-**Requirements:** Android 9 (API 28) or newer, an `arm64-v8a` or
-`armeabi-v7a` device, and about 14 MB for the APK plus space for your
-workspaces. The release page publishes the APK SHA-256 checksum and signing
-certificate fingerprint.
+**Requirements:** Android 9 (API 28) or newer. The universal APK packages
+native binaries for `arm64-v8a` and `armeabi-v7a`; `arm64-v8a` is the tested and
+supported runtime architecture. `armeabi-v7a` binaries are included but remain
+unverified on hardware. x86_64 devices and emulators are not supported because
+no x86_64 PRoot binary is bundled. Plan for about 16 MB for the APK plus
+several gigabytes for workspaces, depending on the distribution.
 
-This build uses the same signing key as `0.1.0-beta` and its `versionCode`
-(`1002`) is greater than `0.1.0`'s (`1`), so it installs as an in-place
-upgrade. Your workspaces are kept.
+This build is signed with the same project key as `0.1.0-beta` and `0.2.0`.
+Its `versionCode` (`1003`) is greater than `0.2.0`'s (`1002`), so it installs as
+an in-place upgrade and keeps existing workspaces. Back up important workspace
+data before major upgrades. Settings, workspaces, and the new design-style
+preference survive the upgrade; an existing installation is shown the
+introduction once because it has not recorded that it was viewed.
 
 Linexa does not require root. PRoot provides a user-space guest environment;
 the Android app itself runs with ordinary app permissions.
+
+### Known limitations
+
+- **PRoot is not a sandbox.** Guest processes run as the Android app UID and
+  are separated by path translation, not kernel namespaces or cgroups.
+- **No app-death recovery yet.** A fresh app process inventories unresolved
+  runtime state and isolates marked workspaces, but it does not signal or
+  reattach to surviving guest processes. Durable ownership recovery is
+  deferred.
+- **Architecture scope.** Only `arm64-v8a` is tested; `armeabi-v7a` packaging is
+  present but unverified. No x86_64 runtime exists.
+- **Native library alignment.** The bundled `libtermux.so` is not yet 16 KB
+  page-aligned; very recent devices that require 16 KB-aligned native
+  libraries may be affected. Rebuilding it is planned for 0.3.x.
+- **Desktop support varies by guest.** VNC requires an X server and `Xvnc` in
+  the guest; loopback-only binding and post-start verification depend on the
+  installed Xvnc version and guest networking tools.
+- **Desktop optimization validation.** Smooth mode, RGB565, background pause,
+  the first-run XFCE compositor guard, lightweight APT presets and the
+  serialized VNC writer are source/JVM-verified only and need live XFCE/Xvnc/apt
+  checks; no new desktop performance measurements were recorded. Removing
+  `PROOT_NO_SECCOMP=1`, Baseline Profiles, VirGL (required native libraries are
+  not bundled) and `-rfbunixpath` are deferred to 0.3.x.
+- **Download verification gaps.** Some catalog entries still download without a
+  pinned digest, and RootFS downloads from some upstream mirrors rely on the
+  upstream transport/checksum source rather than an app-side pinned digest.
+  The catalog install policy reports these findings.
+- **Package-manager partial upgrades.** Some provisioning flows still run
+  `pacman -Sy <package>` rather than a full system upgrade, which can leave
+  partially upgraded Arch guests.
+- **Translation review.** Arabic, German, French, Spanish, Portuguese and
+  Japanese are machine-assisted drafts reviewed for terminology and format, not
+  yet by native speakers. Persian, Chinese, Hindi and Russian had earlier
+  translation review; a full native editorial and device-fit pass is still
+  pending.
+- **Shared-storage sync is not implemented.** SAF folder grant records exist,
+  but guests do not yet receive a synchronized mirror of a selected folder.
+- **Device coverage is incomplete.** Release verification covers one arm64
+  Android 17 device (API 37) and JVM/CI tests; Android 9–16, 32-bit devices and
+  a full desktop/SSH teardown matrix still need device acceptance.
+
+See [`docs/engineering/TROUBLESHOOTING.md`](./docs/engineering/TROUBLESHOOTING.md),
+[`docs/engineering/DEVICE_COMPATIBILITY.md`](./docs/engineering/DEVICE_COMPATIBILITY.md),
+and [`docs/features/SECURITY_AND_PERMISSIONS.md`](./docs/features/SECURITY_AND_PERMISSIONS.md)
+for details and follow-up work.
 
 ### Build from source
 
@@ -139,8 +214,9 @@ build-tools 34.0.0.
 
 ```bash
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-./gradlew :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest
 ./gradlew :app:assembleDebug
+./gradlew :app:lintDebug
 ./gradlew :app:assembleRelease   # requires signing properties in local.properties
 ```
 
@@ -148,7 +224,8 @@ Release builds read `signing.storeFile`, `signing.storePassword`,
 `signing.keyAlias`, and `signing.keyPassword` from `local.properties`. The task
 fails when signing material is missing; it never silently emits an unsigned
 release APK. See [`docs/engineering/BUILD_AND_DEVELOPMENT.md`](./docs/engineering/BUILD_AND_DEVELOPMENT.md)
-for the full toolchain notes.
+for the full toolchain notes and [`docs/engineering/TESTING_STRATEGY.md`](./docs/engineering/TESTING_STRATEGY.md)
+for test layers.
 
 ### License
 
@@ -193,6 +270,7 @@ state `GPL-3.0-only` for Linexa's own source.
 
 - [GitHub repository](https://github.com/ForExample25/Linexa)
 - [Releases](https://github.com/ForExample25/Linexa/releases)
+- [Release changelog](./CHANGELOG.md)
 - [Issue tracker](https://github.com/ForExample25/Linexa/issues)
 - [Documentation index](./docs/README.md)
 - [System architecture](./docs/architecture/SYSTEM_ARCHITECTURE.md)
@@ -207,34 +285,35 @@ No signing credentials, keystores, or API keys are committed.
 report a vulnerability, open a private security advisory on GitHub; do not put
 secrets or personal data in a public issue.
 
-Before opening a change, run `./gradlew :app:testDebugUnitTest`. If you add or
-remove a native binary or dependency, update `AttributionCatalog.kt`,
-`THIRD_PARTY_NOTICES.md`, and `app/src/main/jniLibs/BINARY-MANIFEST.md`. Room
-schema changes must follow [`docs/ROOM_MIGRATIONS.md`](./docs/ROOM_MIGRATIONS.md)
-and include the exported schema JSON.
+Before opening a change, run
+`./gradlew :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest` and
+`./gradlew :app:lintDebug`. If you add or remove a native binary or dependency,
+update `AttributionCatalog.kt`, `THIRD_PARTY_NOTICES.md`, and
+`app/src/main/jniLibs/BINARY-MANIFEST.md`. Room schema changes must follow
+[`docs/ROOM_MIGRATIONS.md`](./docs/ROOM_MIGRATIONS.md) and include the exported
+schema JSON.
 
 ---
 
 ## فارسی
 
 <p dir="rtl" align="right">
-Linexa محیط‌های لینوکس را به اندروید می‌آورد. این برنامه با استفاده از PRoot محیط‌های کاری لینوکس را به‌صورت ایزوله روی دستگاه شما ایجاد می‌کند؛ بنابراین می‌توانید بدون دسترسی روت یا نیاز به یک دستگاه لینوکس جداگانه، یک سیستم‌فایل ریشه نصب کنید، ترمینال واقعی باز کنید، فایل‌ها و بسته‌ها را مدیریت کنید و یک میزکار گرافیکی اجرا کنید.
+Linexa محیط‌های لینوکس را به اندروید می‌آورد. این برنامه با استفاده از PRoot محیط‌های کاری لینوکس را به‌صورت ایزوله روی دستگاه شما ایجاد می‌کند؛ بنابراین می‌توانید بدون دسترسی روت یا نیاز به یک دستگاه لینوکس جداگانه، یک سیستم‌فایل ریشه نصب کنید، ترمینال واقعی باز کنید، فایل‌ها و بسته‌ها را مدیریت کنید، برنامه‌های فهرست را اجرا کنید و یک میزکار گرافیکی داشته باشید.
 </p>
 
-<p dir="rtl" align="right">
-<strong>وضعیت بتا:</strong> نسخه <code>0.2.0</code> یک انتشار عمومی اولیه است. رابط کاربری، توزیع‌های پشتیبانی‌شده و رفتار برنامه ممکن است بین نسخه‌ها تغییر کند. پیش از به‌روزرسانی از داده‌های مهم فضای کاری نسخه پشتیبان بگیرید.
-</p>
-
-### چه چیزی در ۰.۲.۰ تازه است
+### چه چیزی در ۰.۳.۰ تازه است
 
 <div dir="rtl" align="right">
 
-- **به‌روزرسانی درون‌برنامه‌ای** — Linexa انتشارهای GitHub را بررسی می‌کند، یادداشت‌های نسخه و حجم دانلود را نشان می‌دهد، بسته، امضا، حجم و SHA-256 فایل APK را بررسی می‌کند و سپس آن را به نصب‌کننده اندروید می‌سپارد.
-- **رابط فارسی** — چیدمان راست‌به‌چپ و انتخاب زبان مستقل برای برنامه در تنظیمات کلی.
-- **دانلود ۷۶٪ کوچک‌تر** — ساخت‌های انتشار اکنون از R8 برای کوچک‌سازی، بهینه‌سازی و حذف منابع استفاده می‌کنند: ۱۳.۵ مگابایت به‌جای ۵۷.۳ مگابایت.
-- **بازگشت سریع‌تر به فضای کاری** — میانه ۲٬۵۳۶ میلی‌ثانیه پیش از اصلاح و ۲۴۳ میلی‌ثانیه پس از آن در دستگاه آزمایش.
-- **ترمینال مطمئن‌تر** — چیدمان پایدار فریم اول، توضیح ساختاریافته خروج، نگهبان خروجی خاموش و پاک‌سازی سخت‌گیرانه PTY.
-- **مدیریت امن‌تر فایل** — حذف فضای کاری و پاک‌سازی نصب دیگر پیوندهای نمادین پوشه‌ای ساخته‌شده در مهمان را بیرون از فضای کاری دنبال نمی‌کند.
+- **راه‌اندازی بازطراحی‌شده RootFS** — فهرست توزیع‌های راه‌دور با بازتازه‌سازی ۲۴ساعته، مسیرهای نصب راهنما و دستی، پشتیبانی از چند انتشار برای یک خانواده، نمایش روشن‌تر پیشرفت دانلود و بررسی سخت‌گیرانه قابلیت نصب.
+- **جزئیات کامل‌تر برنامه‌ها** — فراداده، پیش‌نیازها، پیشرفت نصب/به‌روزرسانی، گزارش‌ها، بررسی نسخه نصب‌شده (از جمله ابزارهای خودبه‌روزرسان)، بازیابی عملیات معلق و هشدار امنیتی برای عامل‌های هوش مصنوعی. منوی فشردهٔ فشار طولانی برنامه‌ها برای برنامه‌های نصب‌شده سنجاق/جداکردن و حذف و برای برنامه‌های نصب‌نشده فقط سنجاق/جداکردن را نشان می‌دهد.
+- **دو سبک طراحی** — Prompt Native (پیش‌فرض جدید: تک‌فاصله، گوشه‌های مستطیلی، خط‌چین‌ها و ناوبری نوار فرمان) و Haven Evolved (ظاهر گرد پیشین)، قابل تغییر مستقل از حالت روشن/تاریک و رنگ تأکید.
+- **یازده زبان رابط** — انگلیسی، فارسی، چینی ساده‌شده، هندی، روسی، عربی، آلمانی، فرانسوی، اسپانیایی، پرتغالی و ژاپنی، با انتخاب زبان مستقل برای برنامه. فارسی و عربی راست‌به‌چپ هستند؛ ترمینال، کد، مسیرها و میزکارهای راه‌دور چپ‌به‌راست می‌مانند.
+- **معرفی راهنمای نخستین اجرا** — جریان آشنایی که راه‌اندازی راهنما یا ورود دستی RootFS را پیشنهاد می‌دهد و در اجرای اول نمایش داده می‌شود و قابل ردشدن است.
+- **نمایه‌های دسترسی فضای کاری و مجوزها و یکپارچه‌سازی‌ها** — انتخاب نمایه محدود، پیشنهادی یا گسترده و بررسی قابلیت‌های اختیاری مانند حافظه مشترک، کلیپ‌بورد، بازکردن نشانی، اعلان‌ها و دسترسی شبکه.
+- **یکپارچه‌سازی امن‌تر مهمان** — پل بررسی‌شده `open-url` (فقط http/https، صف محدود و محدودیت نرخ برای هر فضای کاری)، نمایه‌های اجرای هر برنامه با مقدارهای محیطی رمزگذاری‌شده و سیاست فرمان‌های نصب فهرست.
+- **بهبود پایداری و کار پس‌زمینه** — بررسی مطمئن‌تر به‌روزرسانی پیش از نصب، کاهش نوشتن و نمونه‌برداری پس‌زمینه، اصلاح تشخیص بسته‌های Alpine و سخت‌گیری بیشتر در پایان‌دادن فضای کاری و اعتبارسنجی آرشیو.
+- **حالت روان میزکار و بهبودهای VNC** — مقیاس یکنواخت میزکار VNC روی ۱۰۰٪، ۷۵٪ یا ۶۷٪ (با حفظ نسبت ابعاد و DPI) و امکان استفاده از فریم‌های ۱۶بیتی RGB565؛ نوشتن ورودی‌ها سریال‌شده، ارسال مستقیم فریم‌ها به سطح، بازاستفاده از بافرهای Raw، توقف درخواست‌های به‌روزرسانی در پس‌زمینه بدون قطع اتصال، غیرفعال‌سازی ترکیب‌گر XFCE فقط در اجرای اول در صورت نبود تنظیم کاربر و نصب سبک‌تر پیش‌تنظیم‌های APT با فهرست صریح بسته‌ها. پیش‌فرض‌ها تغییری نکرده‌اند.
 
 </div>
 
@@ -242,19 +321,23 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
 
 | 🐧 **فضاهای کاری لینوکس** | 📦 **نصب‌کننده RootFS** | 💻 **ترمینال واقعی** |
 |:---|:---|:---|
-| چند فضای کاری لینوکس ایزوله بسازید و بین آن‌ها جابه‌جا شوید. هر فضا سیستم‌فایل ریشه، نشست‌ها و تنظیمات مستقل خود را دارد. | از آرشیو محلی `.tar.gz`، `.tar.xz` یا `.tar.zst` نصب کنید، یا Alpine، Ubuntu، Arch Linux ARM، Debian یا Fedora را از فهرست داخلی دانلود کنید. | ترمینال PTY پایدار با رندر ANSI و مکان‌نما، اسکرول‌بک، انتخاب متن، کپی/چسباندن، بزرگ‌نمایی با دو انگشت و ردیف کلیدهای اضافی. |
+| چند فضای کاری لینوکس ایزوله بسازید و بین آن‌ها جابه‌جا شوید. هر فضا سیستم‌فایل ریشه، نشست‌ها و تنظیمات مستقل خود را دارد. | از آرشیو محلی `.tar.gz`، `.tar.xz` یا `.tar.zst` نصب کنید، یا Alpine، Ubuntu، Arch Linux ARM، Debian یا Fedora را از فهرست RootFS دانلود کنید. | ترمینال PTY پایدار با رندر ANSI و مکان‌نما، اسکرول‌بک، انتخاب متن، کپی/چسباندن، بزرگ‌نمایی با دو انگشت، زبانه‌ها، نمای کلی پنجره‌ها و ردیف کلیدهای اضافی. |
 
 | 🖥️ **دسترسی به میزکار** | 📦 **مدیر بسته** | 📁 **مدیر فایل** |
 |:---|:---|:---|
 | میزکار گرافیکی را از طریق کلاینت VNC داخلی یا WebView متصل به سرور وب مهمان باز کنید. حالت VNC به فایل اجرایی `Xvnc` در مهمان نیاز دارد؛ Debian و Ubuntu نصب‌کننده راهنما دارند. | بسته‌ها را با apt، pacman، apk، dnf یا zypper جست‌وجو، نصب، به‌روزرسانی و حذف کنید؛ هر فضا صف عملیات مستقل دارد. | فایل‌ها را مرور، کپی، تغییر نام، حذف، وارد و ویرایش کنید؛ با برجسته‌سازی نحو و ارائه‌دهنده Storage Access Framework. |
 
-| 🧭 **نشست‌ها و فرایندها** | 🌐 **شبکه فضای کاری** | 🔒 **محلی و شفاف** |
+| 🚀 **اجراکننده برنامه‌ها** | 🎨 **سبک‌های طراحی** | 🌍 **زبان‌ها** |
 |:---|:---|:---|
-| چند نشست ترمینال برای هر فضا مدیریت کنید، کارهای طولانی را در پس‌زمینه نگه دارید و فرایندهای فضا را با مدیر وظایف بررسی یا متوقف کنید. | DNS، فایل `/etc/hosts`، آینه‌های بسته و آینه دانلود RootFS را برای هر فضا تنظیم کنید. checksum همچنان از منبع رسمی گرفته می‌شود. | فراداده فضاها در Room روی دستگاه شما ذخیره می‌شود. بدون حساب کاربری، بدون وابستگی ابری و بدون روت. برنامه‌های شخص ثالث تحت پروانه‌های خودشان در **Settings → About** فهرست شده‌اند. |
+| برنامه‌های فهرست را در فضای کاری نصب و اجرا کنید. فراداده، پیش‌نیازها، گزارش‌ها و تنظیمات اجرا را ببینید؛ نسخه نصب‌شده را بررسی کنید و عملیات معلق را بازیابی کنید. منوی فشردهٔ فشار طولانی برای برنامه‌های نصب‌شده سنجاق/جداکردن و حذف و برای برنامه‌های نصب‌نشده فقط سنجاق/جداکردن را نشان می‌دهد. | Prompt Native یا Haven Evolved، همراه با حالت تاریک/روشن و چهار رنگ تأکید. | یازده زبان از جمله فارسی و عربی راست‌به‌چپ، با انتخاب زبان مستقل برای برنامه و پشتیبانی زبان برنامه در اندروید ۱۳+. |
 
-| 🔄 **به‌روزرسانی درون‌برنامه‌ای** | 🌍 **رابط دوزبانه** | 🛡️ **APK تأییدشده** |
+| 🔐 **نمایه‌های دسترسی** | 🌐 **شبکه فضای کاری** | 🔒 **محلی و شفاف** |
 |:---|:---|:---|
-| انتشارهای GitHub را از تنظیمات کلی بررسی کنید، یادداشت‌ها را بخوانید و بدون خروج از برنامه به‌روزرسانی را نصب کنید. | انگلیسی و فارسی، با چیدمان راست‌به‌چپ و انتخاب زبان مستقل برای برنامه. | هر به‌روزرسانی دانلودشده از نظر بسته، گواهی امضا، نسخه، حجم و SHA-256 پیش از رسیدن به نصب‌کننده اندروید بررسی می‌شود. |
+| نمایه دسترسی محدود، پیشنهادی یا گسترده را برای هر فضا انتخاب کنید و مجوزها و یکپارچه‌سازی‌ها را از زبانه امکانات مدیریت کنید. | DNS، فایل `/etc/hosts`، آینه‌های بسته و آینه دانلود RootFS را برای هر فضا تنظیم کنید. checksum همچنان از منبع رسمی گرفته می‌شود. | فراداده فضاها در Room روی دستگاه شما ذخیره می‌شود. بدون حساب کاربری، بدون وابستگی ابری و بدون روت. برنامه‌های شخص ثالث تحت پروانه‌های خودشان در **Settings → About** فهرست شده‌اند. |
+
+| 🧭 **نشست‌ها و فرایندها** | 🔄 **به‌روزرسانی درون‌برنامه‌ای** | 🛡️ **APK تأییدشده** |
+|:---|:---|:---|
+| چند نشست ترمینال برای هر فضا مدیریت کنید، کارهای طولانی را در پس‌زمینه نگه دارید و فرایندهای فضا را با مدیر وظایف بررسی یا متوقف کنید. | انتشارهای GitHub را از تنظیمات کلی بررسی کنید، یادداشت‌ها را بخوانید و بدون خروج از برنامه به‌روزرسانی را نصب کنید. | هر به‌روزرسانی دانلودشده باید حجم و SHA-256 منتشرشده داشته باشد؛ Linexa بسته، گواهی امضا، نسخه، حجم و هش را پیش از رسیدن به نصب‌کننده اندروید بررسی می‌کند. |
 
 ### تصاویر برنامه
 
@@ -297,29 +380,43 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
   </tr>
 </table>
 
-### نصب
+### نصب و به‌روزرسانی
 
 ۱. فایل امضاشده `app-release.apk` را از
-[صفحه انتشار v0.2.0](https://github.com/ForExample25/Linexa/releases/tag/v0.2.0)
-دانلود کنید.
+[صفحه انتشار v0.3.0](https://github.com/ForExample25/Linexa/releases/tag/v0.3.0)
+دانلود کنید. صفحه انتشار همچنین `SHA256SUMS` و اثر انگشت گواهی امضا را منتشر می‌کند.
 
 ۲. وقتی اندروید درخواست کرد، نصب از مرورگر یا مدیر فایل را مجاز کنید.
 
 ۳. فایل APK را باز و نصب کنید.
 
-۴. Linexa را اجرا کنید، **Add a Workspace** را بزنید و یک آرشیو RootFS وارد
-کنید یا یک توزیع دانلود کنید.
+۴. Linexa را اجرا کنید. در نصب تازه، معرفی نخستین اجرا راه‌اندازی راهنما یا ورود دستی RootFS را پیشنهاد می‌دهد؛ سپس **Add a Workspace** را بزنید.
 
-**پیش‌نیازها:** اندروید ۹ (API 28) یا جدیدتر، دستگاه `arm64-v8a` یا
-`armeabi-v7a`، و حدود ۱۴ مگابایت برای APK به‌علاوه فضای موردنیاز فضای کاری.
-صفحه انتشار، checksum SHA-256 و اثر انگشت گواهی امضای APK را منتشر می‌کند.
+**پیش‌نیازها:** اندروید ۹ (API 28) یا جدیدتر. APK همگانی کتابخانه‌های بومی را برای `arm64-v8a` و `armeabi-v7a` دارد؛ `arm64-v8a` معماری آزموده‌شده و پشتیبانی‌شده است. کتابخانه‌های `armeabi-v7a` همراه بسته‌اند اما روی دستگاه واقعی تأیید نشده‌اند. دستگاه‌ها و شبیه‌سازهای x86_64 پشتیبانی نمی‌شوند چون PRoot برای x86_64 همراه نیست. حدود ۱۶ مگابایت برای APK و چند گیگابایت برای فضاهای کاری (بسته به توزیع) در نظر بگیرید.
 
-این نسخه با همان کلید امضای `0.1.0-beta` امضا شده و `versionCode` آن (۱۰۰۲)
-از نسخه ۰.۱.۰ (۱) بزرگ‌تر است؛ بنابراین به‌صورت به‌روزرسانی درجا نصب می‌شود و
-فضاهای کاری شما حفظ می‌شوند.
+این نسخه با همان کلید پروژه برای `0.1.0-beta` و `0.2.0` امضا شده و `versionCode` آن (۱۰۰۳) از نسخه ۰.۲.۰ (۱۰۰۲) بزرگ‌تر است؛ بنابراین به‌صورت به‌روزرسانی درجا نصب می‌شود و فضاهای کاری موجود حفظ می‌شوند. پیش از به‌روزرسانی‌های مهم از داده‌های مهم فضای کاری نسخه پشتیبان بگیرید.
 
-Linexa به روت نیاز ندارد. PRoot یک محیط مهمان در فضای کاربر فراهم می‌کند و
-خود برنامه اندروید با مجوزهای معمول برنامه اجرا می‌شود.
+Linexa به روت نیاز ندارد. PRoot یک محیط مهمان در فضای کاربر فراهم می‌کند و خود برنامه اندروید با مجوزهای معمول برنامه اجرا می‌شود.
+
+### محدودیت‌های شناخته‌شده
+
+- **PRoot جعبه شنی نیست.** فرایندهای مهمان با UID برنامه اندروید اجرا می‌شوند و جداسازی آن‌ها ترجمه مسیر است، نه namespace یا cgroup کرنل.
+- **بازیابی پس از مرگ برنامه هنوز نیست.** فرایند تازه برنامه وضعیت حل‌نشده را فهرست و فضاهای علامت‌خورده را ایزوله می‌کند، اما به فرایندهای مهمان زنده سیگنال نمی‌دهد و دوباره متصل نمی‌شود. بازیابی مالکیت پایدار به نسخه ۰.۳.x موکول شده است.
+- **دامنه معماری.** فقط `arm64-v8a` آزموده شده است؛ بسته‌بندی `armeabi-v7a` وجود دارد اما تأیید نشده است و runtime برای x86_64 وجود ندارد.
+- **هم‌ترازی کتابخانه بومی.** `libtermux.so` همراه هنوز برای صفحه‌های ۱۶ کیلوبایتی هم‌تراز نشده است؛ دستگاه‌های بسیار جدیدی که کتابخانه‌های بومی ۱۶ کیلوبایتی را الزام می‌کنند ممکن است تحت تأثیر قرار بگیرند. بازسازی آن برای ۰.۳.x برنامه‌ریزی شده است.
+- **پشتیبانی میزکار به مهمان وابسته است.** VNC به سرور X و `Xvnc` در مهمان نیاز دارد؛ اتصال فقط به loopback و بررسی پس از شروع به نسخه Xvnc و ابزارهای شبکه مهمان وابسته است.
+- **اعتبارسنجی میزکار و بهینه‌سازی‌های موکول‌شده.** حالت روان، RGB565، توقف در پس‌زمینه، ترکیب‌گر XFCE، پیش‌تنظیم‌های سبک APT و نویسندهٔ سریال VNC فقط با بررسی کد/JVM تأیید شده‌اند و نیازمند آزمایش زنده روی دستگاه‌اند؛ اندازه‌گیری کارایی VNC ثبت نشده است. حذف `PROOT_NO_SECCOMP=1`، Baseline Profile، VirGL (کتابخانه‌های بومی لازم همراه نیستند) و `-rfbunixpath` به ۰.۳.x موکول شده‌اند.
+- **شکاف‌های بررسی دانلود.** برخی ورودی‌های فهرست هنوز بدون digest ثابت دانلود می‌شوند و دانلود RootFS از برخی آینه‌های بالادستی به انتقال/منبع checksum بالادست تکیه دارد. سیاست نصب فهرست این موارد را گزارش می‌کند.
+- **به‌روزرسانی ناقص بسته‌ها.** برخی جریان‌های آماده‌سازی هنوز `pacman -Sy <package>` اجرا می‌کنند نه به‌روزرسانی کامل سیستم؛ این می‌تواند مهمان Arch را نیمه‌به‌روز بگذارد.
+- **بازبینی ترجمه‌ها.** عربی، آلمانی، فرانسوی، اسپانیایی، پرتغالی و ژاپنی پیش‌نویس‌های ماشینی بازبینی‌شده از نظر اصطلاحات و قالب هستند، نه بازبینی گویشور بومی؛ فارسی، چینی، هندی و روسی بازبینی پیشین داشته‌اند اما بازبینی کامل بومی و بررسی نمایش روی دستگاه هنوز مانده است.
+- **همگام‌سازی حافظه مشترک پیاده‌سازی نشده است.** رکوردهای مجوز پوشه SAF وجود دارند اما مهمان‌ها هنوز نسخه همگام‌شده‌ای از پوشه انتخاب‌شده دریافت نمی‌کنند.
+- **پوشش دستگاه ناقص است.** تأیید نسخه شامل یک دستگاه arm64 با اندروید ۱۷ (API 37) و آزمون‌های JVM/CI است؛ اندروید ۹ تا ۱۶، دستگاه‌های ۳۲بیتی و ماتریس کامل پایان‌دادن میزکار/SSH هنوز به تأیید دستگاهی نیاز دارند.
+
+جزئیات و کارهای بعدی در
+[`docs/engineering/TROUBLESHOOTING.md`](./docs/engineering/TROUBLESHOOTING.md)،
+[`docs/engineering/DEVICE_COMPATIBILITY.md`](./docs/engineering/DEVICE_COMPATIBILITY.md)
+و [`docs/features/SECURITY_AND_PERMISSIONS.md`](./docs/features/SECURITY_AND_PERMISSIONS.md)
+آمده است.
 
 ### ساخت از کد منبع
 
@@ -328,8 +425,9 @@ build-tools 34.0.0 نیاز دارید.
 
 ```bash
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-./gradlew :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest
 ./gradlew :app:assembleDebug
+./gradlew :app:lintDebug
 ./gradlew :app:assembleRelease   # نیازمند ویژگی‌های امضا در local.properties
 ```
 
@@ -338,6 +436,8 @@ printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
 اگر مواد امضا موجود نباشد، وظیفه ساخت با خطا متوقف می‌شود و هرگز APK بدون امضا
 تولید نمی‌کند. راهنمای کامل ابزارها در
 [`docs/engineering/BUILD_AND_DEVELOPMENT.md`](./docs/engineering/BUILD_AND_DEVELOPMENT.md)
+و لایه‌های آزمون در
+[`docs/engineering/TESTING_STRATEGY.md`](./docs/engineering/TESTING_STRATEGY.md)
 آمده است.
 
 ### پروانه
@@ -380,6 +480,7 @@ Linexa نرم‌افزار آزاد است: می‌توانید آن را تحت
 
 - [مخزن GitHub](https://github.com/ForExample25/Linexa)
 - [انتشارها](https://github.com/ForExample25/Linexa/releases)
+- [تغییرات نسخه](./CHANGELOG.md)
 - [پیگیری مشکلات](https://github.com/ForExample25/Linexa/issues)
 - [فهرست مستندات](./docs/README.md)
 - [معماری سیستم](./docs/architecture/SYSTEM_ARCHITECTURE.md)
@@ -394,12 +495,13 @@ Linexa نرم‌افزار آزاد است: می‌توانید آن را تحت
 برای گزارش آسیب‌پذیری، یک security advisory خصوصی در GitHub باز کنید؛
 اطلاعات محرمانه یا داده شخصی را در گزارش عمومی قرار ندهید.
 
-پیش از ارسال تغییر، `./gradlew :app:testDebugUnitTest` را اجرا کنید. اگر
-کتابخانه یا فایل اجرایی بومی اضافه یا حذف می‌کنید، `AttributionCatalog.kt`،
-`THIRD_PARTY_NOTICES.md` و `app/src/main/jniLibs/BINARY-MANIFEST.md` را
-به‌روزرسانی کنید. تغییرات اسکیمای Room باید مطابق
-[`docs/ROOM_MIGRATIONS.md`](./docs/ROOM_MIGRATIONS.md) باشد و فایل JSON
-اسکیمای صادرشده را همراه داشته باشد.
+پیش از ارسال تغییر،
+`./gradlew :app:testDebugUnitTest :terminal-emulator:testDebugUnitTest` و
+`./gradlew :app:lintDebug` را اجرا کنید. اگر کتابخانه یا فایل اجرایی بومی اضافه
+یا حذف می‌کنید، `AttributionCatalog.kt`، `THIRD_PARTY_NOTICES.md` و
+`app/src/main/jniLibs/BINARY-MANIFEST.md` را به‌روزرسانی کنید. تغییرات
+اسکیمای Room باید مطابق [`docs/ROOM_MIGRATIONS.md`](./docs/ROOM_MIGRATIONS.md)
+باشد و فایل JSON اسکیمای صادرشده را همراه داشته باشد.
 
 ---
 

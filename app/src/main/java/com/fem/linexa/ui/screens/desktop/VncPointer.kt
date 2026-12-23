@@ -3,12 +3,12 @@ package com.fem.linexa.ui.screens.desktop
 /**
  * Pointer-button masks and gesture thresholds for the embedded VNC client.
  *
- * §1.125 introduced this file to name the RFB button masks (§1.114 had already
+ *  introduced this file to name the RFB button masks (had already
  * shipped a bug where wheel button *numbers* were written into a bit *mask*, and
  * the same mistake was one edit away for the primary buttons because nothing
  * named them). Those masks are unchanged.
  *
- * **UI/UX Phase 8 (§1.138)** replaced the classification that used to live here.
+ * **UI/UX ** replaced the classification that used to live here.
  * The old model was a single pure `classify(elapsedMs, travelPx)` returning
  * `PENDING` / `DRAG` / `LONG_PRESS`, which encoded two decisions that turned out
  * to be wrong for a touchscreen VNC client:
@@ -35,7 +35,7 @@ package com.fem.linexa.ui.screens.desktop
  */
 internal object VncPointer {
 
-    /** RFB 3.8 §7.5.5 button mask bits for the three primary buttons. */
+    /** RFB 3.8 button mask bits for the three primary buttons. */
     const val BUTTON_MASK_NONE = 0x00
     const val BUTTON_MASK_LEFT = 0x01
     const val BUTTON_MASK_MIDDLE = 0x02
@@ -43,7 +43,7 @@ internal object VncPointer {
 
     /**
      * How long a **stationary** finger must stay down before the left button is
-     * pressed and the gesture becomes a drag (§1.138).
+     * pressed and the gesture becomes a drag.
      *
      * This is no longer the right-click delay (that gesture is a two-finger tap
      * now), so it is free to be short: it is the delay before a deliberate

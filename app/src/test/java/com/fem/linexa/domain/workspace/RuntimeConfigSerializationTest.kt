@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.73 — Roadmap Item 7: `RuntimeConfig` (persisted on `WorkspaceMetadata`
+ * Roadmap Item 7: `RuntimeConfig` (persisted on `WorkspaceMetadata`
  * as JSON in a single Room column via [RuntimeConfigConverter]) must stay
  * backward-compatible with workspaces created before the launch fields
  * existed. The Room schema/columns do not change — only the JSON inside the
@@ -19,7 +19,7 @@ class RuntimeConfigSerializationTest {
 
     @Test
     fun legacyJsonDeserializesWithDefaults() {
-        // The exact JSON a pre-§1.73 RuntimeConfigConverter would have
+        // The exact JSON a pre- RuntimeConfigConverter would have
         // persisted: only bindMounts + environmentVars.
         val legacy = """{"bindMounts":[],"environmentVars":{}}"""
 

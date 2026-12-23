@@ -52,7 +52,7 @@ import javax.inject.Singleton
  * A byte-source seam mirrors [com.fem.linexa.service.rootfs.profile.ProfileByteSource]:
  * the production source reads `rootfs/metadata/<fileName>` from assets, JVM
  * tests point it at the very same files on disk, so the SHIPPED files are
- * what the unit tests validate (a bundled profile that fails the §1.118
+ * what the unit tests validate (a bundled profile that fails the
  * schema fails a test, not a user's install).
  *
  * @see com.fem.linexa.service.installer.RootFsInstaller.analyze — the
@@ -130,7 +130,7 @@ class BundledRootfsMetadataProvider @Inject constructor(
         /** Assets directory holding the bundled profiles (trailing slash). */
         const val ASSET_DIR = "rootfs/metadata/"
 
-        /** Canonical per-distro file name suffix (§1.118 native spelling). */
+        /** Canonical per-distro file name suffix (native spelling). */
         const val FILE_SUFFIX = ".linexa.yaml"
 
         /** Distros ship lower-case ids; the guard keeps asset paths closed. */

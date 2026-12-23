@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 import androidx.test.ext.junit.runners.AndroidJUnit4
 
 /**
- * 10B (OPT-TEST-002) smoke row 2: the three top-level Haven tabs (see
+ * 10B smoke row 2: the three top-level Haven tabs (see
  * `HavenDestination` — WORKSPACES / ACTIVITY / SETTINGS) each render their own
  * surface and the navigation round-trips back to Workspaces.
  *

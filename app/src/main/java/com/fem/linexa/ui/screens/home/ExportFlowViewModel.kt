@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import javax.inject.Inject
 
 /**
- * § export — the Home screen's RootFS-export flow ViewModel.
+ * the Home screen's RootFS-export flow ViewModel.
  *
  * Deliberately its own [ViewModel] rather than a growth of [HomeViewModel]:
  * the Workspaces tab already hosts more than one (the management terminal's),

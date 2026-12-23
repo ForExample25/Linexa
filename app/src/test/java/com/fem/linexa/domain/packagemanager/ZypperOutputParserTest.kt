@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 / §1.146 — JVM tests for the zypper output parsers.
+ *  / — JVM tests for the zypper output parsers.
  *
  * Every fixture below is verbatim output captured from zypper 1.14.98 on
  * openSUSE Leap 16.0 (aarch64), not hand-written approximations. The previous
@@ -239,7 +239,7 @@ class ZypperOutputParserTest {
     }
 
     /**
-     * §1.147 — the OPEN action's URL. This capture labels the field
+     * the OPEN action's URL. This capture labels the field
      * `Upstream URL`; older zypper prints plain `URL`. Both must be read, and
      * the `://` in the value must survive the `Key : value` split.
      */
@@ -275,7 +275,7 @@ class ZypperOutputParserTest {
         assertNull(ZypperOutputParser.parseInfo(out)["foo"]!!.homepageUrl)
     }
 
-    // ── zypper list-updates / locks (§1.147) ───────────────────────────────
+    // ── zypper list-updates / locks ───────────────────────────────
 
     /**
      * `zypper --quiet list-updates` — the only source for the UP action. The

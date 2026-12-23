@@ -3,7 +3,7 @@ package com.fem.linexa.ui.misc
 import com.fem.linexa.domain.workspace.WorkspaceStatus
 
 /**
- * Pure, framework-free mapping between SAF document IDs (§1.74) and Linexa's
+ * Pure, framework-free mapping between SAF document IDs and Linexa's
  * on-disk layout, plus the display-name rules for the "Containers" root.
  * Deliberately android-free so every rule here is unit-testable on the JVM.
  *
@@ -25,6 +25,14 @@ object LinexaDocumentsMapping {
 
     const val ROOT_CONTAINERS = "containers"
     const val ROOT_PUBLIC = "public"
+
+    /**
+     * The guest path PRoot bind-mounts `{externalFilesDir}/shared` over. The
+     * SAF provider and the binary-I/O layer both special-case this prefix:
+     * writes go to the real external folder, never to its shadow inside the
+     * rootfs.
+     */
+    const val SHARED_GUEST_PATH = "/mnt/shared"
 
     /** Display-name cap — generous, still file-manager friendly. */
     private const val MAX_DISPLAY_NAME_LENGTH = 64

@@ -1,6 +1,14 @@
 # Task Manager
 
-**Source locations:** `app/src/main/java/com/fem/linexa/ui/screens/taskmanager/`,
+> **2026-12-11 — the dedicated Task Manager screen was removed.** Activity now
+> owns the live view: one bounded card with Active Operations, Host Process and
+> Terminal Sessions tabs. The shared pieces this document describes — the
+> resource sampler, `WorkspaceProcessSample`, session attribution, per-process
+> termination and the read-only `/proc` conventions — remain in use behind that
+> card. References below to a separate `taskmanager` screen describe the former
+> surface and are kept for the measurement and safety rules.
+
+**Source locations:** `app/src/main/java/com/fem/linexa/ui/screens/activity/`,
 `app/src/main/java/com/fem/linexa/ui/screens/terminal/SessionTaskManagerViewModel.kt`,
 `app/src/main/java/com/fem/linexa/domain/resource/`,
 `app/src/main/java/com/fem/linexa/data/resource/`

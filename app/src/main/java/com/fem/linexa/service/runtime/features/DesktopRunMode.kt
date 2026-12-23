@@ -25,7 +25,7 @@ package com.fem.linexa.service.runtime.features
  *
  * - [VNC] — the pre-Desktop-Modes behaviour, retained and tightened: start
  *   `Xvnc` inside the workspace as a supervised guest daemon, probe a desktop
- *   session (§1.114), and stream the framebuffer through the embedded RFB 3.8
+ *  session, and stream the framebuffer through the embedded RFB 3.8
  *   client on a per-workspace loopback port. Needs an X client (DE/WM/xterm)
  *   inside the guest.
  * - [WEBVIEW] — start a **guest-side web server** (a user-supplied command:
@@ -57,7 +57,7 @@ enum class DesktopRunMode(
         /**
          * Fail-open resolution of a persisted mode id: anything unknown —
          * including null and blank — degrades to [DEFAULT] rather than
-         * refusing to start, the same stance §1.27 takes for config.yaml
+         * refusing to start, the same stance takes for config.yaml
          * values and [FeatureSettings.from] takes for every attribute.
          */
         fun fromId(raw: String?): DesktopRunMode =
@@ -105,5 +105,37 @@ enum class DesktopResolution(
         /** Fail-open resolution of a persisted id, defaulting to [AUTO]. */
         fun fromId(raw: String?): DesktopResolution =
             entries.firstOrNull { it.id == raw?.trim()?.lowercase() } ?: AUTO
+    }
+}
+
+/**
+ * Smooth mode: a uniform percentage scale applied to the framebuffer geometry.
+ *
+ * The fixed [DesktopResolution] presets are 16:9 and therefore letterbox on
+ * tall phones, while [DesktopResolution.AUTO] is 1:1 with the panel (the
+ * deliberate sharpness default). This scale preserves whatever aspect ratio the
+ * chosen geometry already has — the panel's own shape for AUTO — while asking
+ * the guest for fewer pixels, which shrinks every Raw frame on the wire and
+ * every pixel the client decodes and uploads. [DesktopGeometry.dpiFor] scales
+ * the X server DPI by the same ratio, so the desktop's physical text size does
+ * not shrink with the framebuffer.
+ */
+enum class DesktopScale(
+    /** The stable persisted id. Never renamed — it is stored in Room attributes. */
+    val id: String,
+    /** Percentage of the base geometry, 100 = unchanged. */
+    val percent: Int
+) {
+    P100("100", 100),
+    P75("75", 75),
+    P67("67", 67);
+
+    companion object {
+        /** The default: keep the chosen geometry 1:1 (the pre-smooth-mode behaviour). */
+        val DEFAULT: DesktopScale = P100
+
+        /** Fail-open resolution of a persisted scale id, defaulting to [P100]. */
+        fun fromId(raw: String?): DesktopScale =
+            entries.firstOrNull { it.id == raw?.trim()?.lowercase() } ?: DEFAULT
     }
 }

@@ -3,7 +3,7 @@ package com.fem.linexa.domain.hostinfo
 /**
  * One network interface as observed through app-accessible Android APIs —
  * the unit of exposure for the guest's `/proc/net/{dev,route,if_inet6}`
- * synthesis (Phase 8 of the host-bridge expansion).
+ * synthesis (of the host-bridge expansion).
  *
  * Every counter here is REAL kernel-accounted data obtained via public
  * platform surfaces: [android.net.LinkProperties] for names/addresses/MTU,
@@ -22,7 +22,7 @@ package com.fem.linexa.domain.hostinfo
  * Security envelope (why this is SAFE_READ_ONLY / READ_ONLY_SANITIZED and
  * not more): interface NAMES and COUNTERS describe transport, not identity —
  * no SSID/BSSID/MAC is ever carried here, per the standing no-position-data
- * rule of docs/HOST_SYSTEM_INFO.md §10.
+ * rule of docs/HOST_SYSTEM_INFO.md
  */
 data class HostNetInterface(
     /** Kernel-visible name from LinkProperties ("wlan0", "rmnet_data0"…). */

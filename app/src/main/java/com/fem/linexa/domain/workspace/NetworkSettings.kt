@@ -2,7 +2,7 @@ package com.fem.linexa.domain.workspace
 
 /**
  * Network Configuration — the per-workspace network settings as a pure value
- * plus its persistence encoding (§19/§26/§27 of the Core Runtime & Desktop
+ * plus its persistence encoding (of the Core Runtime & Desktop
  * Transformation spec).
  *
  * Replaces the hardcoded `nameserver 8.8.8.8 / 8.8.4.4` story with an
@@ -12,7 +12,7 @@ package com.fem.linexa.domain.workspace
  *   redesign). The Workspace → Network section exposes it as an
  *   **Enabled/Disabled** switch: [DnsMode.CUSTOM] = enabled — [dnsServers]
  *   are applied at every workspace start, so the setting is *repeatable
- *   boot-time provisioning*, not a one-time install seed (§20); servers
+ *  boot-time provisioning*, not a one-time install seed; servers
  *   configured while disabled are ignored. [DnsMode.SYSTEM] = disabled (the
  *   default, and what every workspace that never recorded the setting
  *   resolves to) — no custom servers are forced and the guest resolver
@@ -83,7 +83,7 @@ data class NetworkSettings(
         KEY_ROOTFS_MIRROR_URL to rootfsMirrorUrl.trim()
     )
 
-    /** DNS resolution mode for a workspace's guest (§19). */
+    /** DNS resolution mode for a workspace's guest. */
     enum class DnsMode(val id: String) {
         /**
          * Custom DNS **disabled** (default): the guest resolver follows the
@@ -107,7 +107,7 @@ data class NetworkSettings(
         }
     }
 
-    /** Guest package-mirror selection (§22). */
+    /** Guest package-mirror selection. */
     enum class PackageMirrorMode(val id: String) {
         /** Keep the guest's own repository configuration. */
         DEFAULT("default"),

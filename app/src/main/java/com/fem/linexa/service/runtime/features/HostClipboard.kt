@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.112 — the narrow seam [WorkspaceClipboardSupervisor] uses to reach the
+ * the narrow seam [WorkspaceClipboardSupervisor] uses to reach the
  * Android system clipboard.
  *
  * Exists for the same reason [GuestFeatureHost] and [GuestNotificationBridge]

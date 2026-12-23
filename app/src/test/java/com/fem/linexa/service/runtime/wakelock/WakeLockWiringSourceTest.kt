@@ -7,10 +7,10 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.142 structural guard: the wake lock is actually reachable, actually
+ *  structural guard: the wake lock is actually reachable, actually
  * permitted, and released from the one path every stop funnels through.
  *
- * This is the §1.19 defect class applied to a feature where the failure is
+ * This is the defect class applied to a feature where the failure is
  * invisible in the worst direction. [WorkspaceWakeLockManager] and
  * [AndroidWakeLock] can both be perfectly correct while:
  *
@@ -28,7 +28,7 @@ import org.junit.Test
  * `DebugInfoWiringSourceTest`/`AboutWiringSourceTest`: the pieces that must be
  * connected are a manifest, a Hilt module, a `Service` and a `PowerManager` —
  * none of which this repo can instantiate in a JVM test (no Robolectric,
- * §1.124(a)).
+ * (a)).
  */
 class WakeLockWiringSourceTest {
 

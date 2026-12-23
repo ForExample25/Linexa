@@ -25,7 +25,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.145 — the terminal-freeze fix is a **dispatch** fix, and this is the only
+ * the terminal-freeze fix is a **dispatch** fix, and this is the only
  * suite that can fail if it regresses.
  *
  * `openTerminal` is reached on `Dispatchers.Main` from both of its callers
@@ -53,7 +53,7 @@ import org.junit.rules.TemporaryFolder
  * caller" would approve a broken fix.
  *
  * Every other runtime suite here asserts the *product* of a launch — argv, env,
- * binds, the session map — all of which §1.145 leaves byte-identical. They pass
+ * binds, the session map — all of which leaves byte-identical. They pass
  * before and after the fix and would pass again if it were reverted. Dispatch is
  * observed through the production log lines that each step already emits (see
  * [ThreadRecordingLogSink]) rather than a test-only hook, so what is asserted is

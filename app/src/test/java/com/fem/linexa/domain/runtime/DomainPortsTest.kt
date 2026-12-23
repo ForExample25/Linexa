@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase 9A (OPT-ARCH-001) — the port pins.
+ * the port pins.
  *
  * The ArchUnit rules in `ImportBoundaryTest` forbid `domain → service`
  * dependencies; these tests pin the OTHER half of the same claim: the service

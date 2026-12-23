@@ -2,7 +2,7 @@ package com.fem.linexa.service.runtime.features
 
 /**
  * Desktop Backends — which GUI delivery backend a workspace's Desktop uses
- * (§11/§13/§15 of the Core Runtime & Desktop Transformation spec).
+ * (of the Core Runtime & Desktop Transformation spec).
  *
  * `X11` is the *preferred* local backend: the guest runs a real X11 stack
  * (X server + session manager + `DISPLAY` exported to the whole workspace),
@@ -10,7 +10,7 @@ package com.fem.linexa.service.runtime.features
  * alone, and the embedded viewer renders the X server's framebuffer. `VNC`
  * remains the compatibility fallback: the pre-Desktop-Backends path exactly
  * (probe → Xvnc → session), unchanged, so an X11 failure never costs the
- * user their desktop (§28's fallback rule).
+ * user their desktop ('s fallback rule).
  *
  * Both backends are *Linexa-native*: the X server itself is the Xvnc the
  * guest already provisions (an X11 server in its own right), and no
@@ -28,7 +28,7 @@ enum class GuiBackend(val id: String) {
     VNC("vnc");
 
     companion object {
-        /** §11: X11 is the preferred backend — the default for new sessions. */
+        /** X11 is the preferred backend — the default for new sessions. */
         val DEFAULT = X11
 
         /** Stable persisted id, for [FeatureSettings.KEY_DESKTOP_BACKEND]. */

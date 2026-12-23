@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.111 — the narrow seam [WorkspaceNotificationSupervisor] uses to surface a
+ * the narrow seam [WorkspaceNotificationSupervisor] uses to surface a
  * guest notification on Android.
  *
  * Exists for the same reason [GuestFeatureHost] does: the real implementation

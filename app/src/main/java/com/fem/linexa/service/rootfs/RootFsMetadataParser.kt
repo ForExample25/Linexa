@@ -1,10 +1,10 @@
 package com.fem.linexa.service.rootfs
 
 /**
- * §1.118 — Structural parse of the `linexa.yaml` metadata block.
+ * Structural parse of the `linexa.yaml` metadata block.
  *
  * Split deliberately in two stages, matching the pipeline recorded in
- * §1.118 (`RootFsMetadataParser` → [RootFsMetadataValidator] →
+ *  (`RootFsMetadataParser` → [RootFsMetadataValidator] →
  * [RootFsDescriptor]):
  *
  *  - **This class is shape-only.** It walks the already-loaded YAML mapping
@@ -246,7 +246,7 @@ object RootFsMetadataParser {
 
     private fun parsePackageManager(block: Map<*, *>?): PackageManagerDraft? {
         if (block == null) return null
-        // §1.118: `commands:` is intentionally NOT part of the schema (see
+        // `commands:` is intentionally NOT part of the schema (see
         // DeclaredPackageManager's kdoc). Name it explicitly in the error so
         // an author porting a tiny_container-style file learns *why* rather
         // than just "unknown key".
@@ -398,7 +398,7 @@ object RootFsMetadataParser {
                 block[PRESENTATION_DESCRIPTION],
                 path(KEY_PRESENTATION, PRESENTATION_DESCRIPTION)
             ),
-            // §1.121: shape-only here (a non-empty string). Whether the path is
+            // shape-only here (a non-empty string). Whether the path is
             // *safe* is a semantic rule and belongs to the validator, via
             // RootFsPreviewImage.normalize — keeping it out of the shape walk
             // means the traversal rule has exactly one implementation.
@@ -410,7 +410,7 @@ object RootFsMetadataParser {
     }
 
     /**
-     * §1.120 — `linexa.shortcuts`, a **list** rather than a mapping.
+     * `linexa.shortcuts`, a **list** rather than a mapping.
      *
      * A list is what makes the Shortcuts screen a template: order is the
      * author's, ids are explicit, and adding an entry needs no agreement with
@@ -594,7 +594,7 @@ object RootFsMetadataParser {
 }
 
 /**
- * §1.118 — raw, untyped metadata straight out of the YAML shape walk. Every
+ * raw, untyped metadata straight out of the YAML shape walk. Every
  * field is nullable because "absent" and "invalid" are different answers and
  * only [RootFsMetadataValidator] is allowed to conflate them into a failure.
  */
@@ -611,7 +611,7 @@ data class RootFsMetadataDraft(
     val init: InitDraft? = null,
     val healthCheck: HealthCheckDraft? = null,
     val presentation: PresentationDraft? = null,
-    /** §1.120: null = key absent, empty list = author declared none. */
+    /** null = key absent, empty list = author declared none. */
     val shortcuts: List<ShortcutDraft>? = null
 )
 
@@ -669,11 +669,11 @@ data class HealthCheckDraft(
 data class PresentationDraft(
     val displayName: String? = null,
     val description: String? = null,
-    /** §1.121: raw `linexa.metadata.preview`, still unnormalized. */
+    /** raw `linexa.metadata.preview`, still unnormalized. */
     val preview: String? = null
 )
 
-/** §1.120: one raw `linexa.shortcuts[]` entry. */
+/** one raw `linexa.shortcuts` entry. */
 data class ShortcutDraft(
     val id: String? = null,
     val label: String? = null,

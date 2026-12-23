@@ -6,7 +6,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.147 — real-archive entry-name inventory guard for [RealArchiveValidator].
+ * real-archive entry-name inventory guard for [RealArchiveValidator].
  *
  * A Fedora/Arch install failure was a host-side
  * validator rejecting a legitimate entry name. Nothing in the suite fed the
@@ -111,7 +111,7 @@ class RealRootFsEntryNameInventoryTest {
             "./usr/lib/systemd/system/systemd-mute-console@.service",
             "./usr/lib/systemd/system/getty@.service",
             "./usr/lib/aarch64-linux-gnu/libc.so.6",
-            // Dot-bearing names that are NOT traversal (audit §6.4). No
+            // Dot-bearing names that are NOT traversal (audit). No
             // sampled image ships one, but they are legal filenames and the
             // substring-vs-segment distinction is the same error class as the
             // root cause, so they are pinned here as well.
@@ -126,7 +126,7 @@ class RealRootFsEntryNameInventoryTest {
 
         /**
          * Symlinks present in the sampled images. No sampled image has a
-         * backslash in a *target* (audit §6.1), so the escaped-name symlink
+         * backslash in a *target* (audit), so the escaped-name symlink
          * here is the name-side case; the rest are the absolute-target shapes
          * Alpine and Debian rely on heavily.
          */

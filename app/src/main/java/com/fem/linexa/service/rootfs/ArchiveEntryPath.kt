@@ -3,7 +3,7 @@ package com.fem.linexa.service.rootfs
 import java.util.Locale
 
 /**
- * §1.146 — normalization of a tar entry name into the guest-absolute path it
+ * normalization of a tar entry name into the guest-absolute path it
  * will occupy after extraction, so every stage that *matches* on a path
  * matches on the same string.
  *
@@ -15,7 +15,7 @@ import java.util.Locale
  * invoked as `tar -czf out.tar.gz *` from inside the directory it writes them
  * bare (`etc/os-release`). Both archives extract to a byte-identical rootfs.
  *
- * Before §1.146 the scan pass compared raw entry names against a literal set
+ * Before the scan pass compared raw entry names against a literal set
  * (`"etc/os-release"`, `"etc/alpine-release"`, …). That silently split the
  * distro world in two along a line that has nothing to do with the distro:
  *
@@ -47,7 +47,7 @@ object ArchiveEntryPath {
 
     /**
      * Normalizes [entryName] to a guest-absolute path **without** its leading
-     * slash — the form `etc/os-release`, matching what the pre-§1.146 literals
+     * slash — the form `etc/os-release`, matching what the pre- literals
      * already expected for Debian/Ubuntu.
      *
      * Handles, in order:

@@ -1,12 +1,12 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * UI/UX Phase 8 (§1.138) — the composing-region tracker for the VNC client's IME
+ * UI/UX — the composing-region tracker for the VNC client's IME
  * path.
  *
  * ## The defect this exists for
  *
- * §1.125 handled `setComposingText` by typing the whole string it received:
+ *  handled `setComposingText` by typing the whole string it received:
  *
  * ```
  * override fun setComposingText(text: CharSequence?, …) {

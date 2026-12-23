@@ -1,7 +1,7 @@
 package com.fem.linexa.service.rootfs
 
 /**
- * §1.147 — decides whether an archive wraps its rootfs in a single top-level
+ * decides whether an archive wraps its rootfs in a single top-level
  * directory, and therefore whether extraction must strip one path component.
  *
  * Many publishers pack `tar -cf rootfs.tar rootfs/` instead of

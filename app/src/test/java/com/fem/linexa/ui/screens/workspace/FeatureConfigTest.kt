@@ -13,10 +13,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 6 — the Features tab's configuration rules.
+ * UI/UX — the Features tab's configuration rules.
  *
  * The rule this file exists for is the one a screenshot cannot check: **which**
- * features may expand at all. Phase 6's binding constraint is "do not add
+ * features may expand at all. 's binding constraint is "do not add
  * configuration options that are not actually supported by the backend", and the
  * only durable enforcement of that is a whitelist plus a test that every other
  * built-in feature is *deliberately* absent from it — so adding a sixth feature,

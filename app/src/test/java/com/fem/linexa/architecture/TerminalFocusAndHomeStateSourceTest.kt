@@ -183,8 +183,10 @@ class TerminalFocusAndHomeStateSourceTest {
                 lazyBody.contains("items(motionWorkspaces, key = { it.key })")
         )
         assertTrue(
-            "the What's New banner must still render in the loaded list",
-            lazyBody.contains("whats-new-")
+            "the removed Home What's New deck must not return to the loaded list",
+            !workspacesScreen.contains("WhatsNewDeck") &&
+                !workspacesScreen.contains("HavenWhatsNewBanner") &&
+                !workspacesScreen.contains("whats-new-")
         )
     }
 

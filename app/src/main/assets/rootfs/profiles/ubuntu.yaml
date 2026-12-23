@@ -1,4 +1,4 @@
-# §1.146 — Ubuntu built-in RootFS profile.
+# Ubuntu built-in RootFS profile.
 #
 # Verified against an Ubuntu rootfs tarball (ub.tgz): entries are packed
 # WITHOUT a leading "./", `etc/debian_version` is present (Ubuntu is

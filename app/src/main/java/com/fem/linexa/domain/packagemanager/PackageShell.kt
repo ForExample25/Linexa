@@ -1,9 +1,9 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Shared shell-safety guards for package-manager commands.
+ * Shared shell-safety guards for package-manager commands.
  *
- * Phase 0 hardening required every user-supplied value to be validated
+ *  hardening required every user-supplied value to be validated
  * before it is interpolated into a shell command; this is that guard,
  * extracted so every [PackageProvider] uses the identical rules instead of
  * each provider re-implementing (and possibly drifting on) its own regex.

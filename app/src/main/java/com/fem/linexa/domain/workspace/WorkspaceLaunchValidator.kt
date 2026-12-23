@@ -18,7 +18,7 @@ import javax.inject.Singleton
  *
  * Deliberately does not trust the persisted [WorkspaceStatus] by itself even
  * when it says [WorkspaceStatus.Ready] — it re-checks against
- * [RootfsInspector] (the domain port `WorkspaceFileManager` implements, §9A)
+ * [RootfsInspector] (the domain port `WorkspaceFileManager` implements,)
  * every time, because the DB row and the actual
  * on-disk rootfs can drift apart (storage cleared externally, a previous
  * process death mid-write that [com.fem.linexa.service.installer.InstallRecoveryManager]

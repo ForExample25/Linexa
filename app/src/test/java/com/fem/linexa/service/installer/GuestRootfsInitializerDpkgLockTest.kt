@@ -5,6 +5,10 @@ import android.content.pm.ApplicationInfo
 import com.fem.linexa.core.logging.DiagnosticLogManager
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
 import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -15,7 +19,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * F-6 (2026-08-25 audit) regression tests for
+ *  (2026-08-25 audit) regression tests for
  * [GuestRootfsInitializer.ensureDpkgHealthy]'s lock-cleanup gate.
  *
  * The audit proved the historical implementation deleted
@@ -169,5 +173,97 @@ class GuestRootfsInitializerDpkgLockTest {
 
         assertTrue("apt partial state must be detected regardless of the gate", report.needsConfigure)
         assertTrue("the partial file must not be touched", File(partial, "unzip_6.0-28.deb.part").exists())
+    }
+
+    // ── : probe the lock, not only the registry ──────────
+
+    @Test
+    fun liveFcntlHolderPreservesEveryLockEvenWhenCleanupIsAllowed() {
+        plantInterruptedDpkgState()
+        val lock = File(rootfs, "var/lib/dpkg/lock")
+
+        FileChannel.open(
+            lock.toPath(),
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE
+        ).use { channel ->
+            val held = channel.lock()
+            try {
+                val report = initializer.ensureDpkgHealthy(rootfs, "ws-live", allowLockCleanup = true)
+
+                assertEquals("no lock may be freed under a live fcntl holder", 0, report.freedLocks)
+                assertTrue("the report must surface the live lock", report.locksBusy)
+                assertTrue("the held lock must be preserved", lock.exists())
+                assertTrue(
+                    "a stale sibling must not be deleted while another lock is live",
+                    File(rootfs, "var/lib/dpkg/lock-frontend").exists()
+                )
+            } finally {
+                held.release()
+            }
+        }
+    }
+
+    @Test
+    fun symlinkLockIsUnknownAndPreserved() {
+        val dpkgDir = File(rootfs, "var/lib/dpkg")
+        require(dpkgDir.mkdirs())
+        val real = File(dpkgDir, "real-lock")
+        real.writeText("held")
+        Files.createSymbolicLink(File(dpkgDir, "lock").toPath(), Path.of("real-lock"))
+        File(dpkgDir, "lock-frontend").writeText("held")
+
+        val report = initializer.ensureDpkgHealthy(rootfs, "ws-unknown", allowLockCleanup = true)
+
+        assertEquals(0, report.freedLocks)
+        assertTrue("an unprovable lock shape must set locksBusy", report.locksBusy)
+        assertTrue(Files.isSymbolicLink(File(dpkgDir, "lock").toPath()))
+        assertTrue(File(dpkgDir, "lock-frontend").exists())
+    }
+
+    @Test
+    fun staleSiblingIsNotDeletedWhileTheOtherLockIsLive() {
+        plantInterruptedDpkgState()
+        val heldLock = File(rootfs, "var/lib/dpkg/lock-frontend")
+
+        FileChannel.open(
+            heldLock.toPath(),
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE
+        ).use { channel ->
+            val held = channel.lock()
+            try {
+                val report = initializer.ensureDpkgHealthy(rootfs, "ws-all-or-nothing", allowLockCleanup = true)
+                assertEquals(0, report.freedLocks)
+                assertTrue(report.locksBusy)
+                assertTrue(File(rootfs, "var/lib/dpkg/lock").exists())
+                assertTrue(heldLock.exists())
+            } finally {
+                held.release()
+            }
+        }
+    }
+
+    @Test
+    fun recoveryReturnsAfterTheLiveHolderIsReleased() {
+        plantInterruptedDpkgState()
+        val lock = File(rootfs, "var/lib/dpkg/lock")
+        FileChannel.open(
+            lock.toPath(),
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE
+        ).use { channel ->
+            val held = channel.lock()
+            try {
+                assertTrue(initializer.ensureDpkgHealthy(rootfs, "ws-release", true).locksBusy)
+            } finally {
+                held.release()
+            }
+        }
+
+        val report = initializer.ensureDpkgHealthy(rootfs, "ws-release", allowLockCleanup = true)
+        assertFalse("the released locks are now provably stale", report.locksBusy)
+        assertEquals(2, report.freedLocks)
+        assertTrue(lockFiles().none { it.exists() })
     }
 }

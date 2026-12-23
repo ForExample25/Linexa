@@ -3,7 +3,7 @@ package com.fem.linexa.domain.packagemanager
 import java.net.URI
 
 /**
- * §24 — Per-package-manager mirror switching for the guest's package repos.
+ * Per-package-manager mirror switching for the guest's package repos.
  *
  * Users behind slow or filtered routes (the gap analysis' top P0: "DNS /
  * mirror configurable") need the workspace's package repo base URL pointed

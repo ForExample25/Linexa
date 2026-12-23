@@ -11,10 +11,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
+import com.fem.linexa.ui.components.haven.HIconGhost
+import com.fem.linexa.ui.i18n.EmbeddedLinuxSurface
 import com.fem.linexa.ui.icons.LinexaIcons
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.HavenType
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -170,7 +171,7 @@ internal object DesktopWebMode {
  *   panel was created with (a guest page cannot steer the WebView to a
  *   remote site or a file: URL).
  * - The header stays visible in every state. Unlike the VNC run mode, whose
- *   fullscreen desktop hides the app bar (§1.138), a web page has its own
+ *  fullscreen desktop hides the app bar, a web page has its own
  *   chrome and needs the app's back arrow reachable at all times.
  *
  * Back-press: the WebView keeps its own history, but the system back pops the
@@ -199,16 +200,18 @@ fun DesktopWebViewPanel(
                 .padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val h = HavenTheme.colors
             Text(
                 text = url,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = HavenType.descMono,
+                color = h.text2,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(
-                enabled = shareUrl != null,
+            HIconGhost(
+                imageVector = Icons.Filled.Share,
+                contentDescription = stringResource(R.string.desktop_web_share_lan),
                 onClick = {
                     shareUrl?.let { shared ->
                         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -219,79 +222,75 @@ fun DesktopWebViewPanel(
                             android.content.Intent.createChooser(send, null)
                         )
                     }
-                }
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Share,
-                    contentDescription = stringResource(R.string.desktop_web_share_lan),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(
+                },
+                enabled = shareUrl != null,
+                tint = h.text2
+            )
+            HIconGhost(
+                imageVector = LinexaIcons.OpenInBrowser,
+                contentDescription = stringResource(R.string.desktop_web_open_browser),
                 onClick = {
                     context.startActivity(
                         android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
                     )
-                }
-            ) {
-                Icon(
-                    imageVector = LinexaIcons.OpenInBrowser,
-                    contentDescription = stringResource(R.string.desktop_web_open_browser),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+                },
+                tint = h.text2
+            )
         }
-        AndroidView(
-            factory = { appContext ->
-                WebView(appContext).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.loadWithOverviewMode = true
-                    settings.useWideViewPort = true
-                    // Security S7 (2026-09-02): explicit hard denies — the
-                    // API-28/29 default for allowFileAccess is true, and
-                    // allowContentAccess defaults to true everywhere. The
-                    // from-file URL switches are false by default on modern
-                    // targets but are pinned here so the guarantee does not
-                    // silently depend on targetSdk defaults.
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.allowFileAccessFromFileURLs = false
-                    settings.allowUniversalAccessFromFileURLs = false
-                    // Desktop C3: pin navigation to the loopback origin this
-                    // panel was opened for. Everything else (remote https,
-                    // file:, content:) is refused — the header's
-                    // open-in-browser button is the supported escape hatch.
-                    webViewClient = object : WebViewClient() {
-                        override fun shouldOverrideUrlLoading(
-                            view: WebView,
-                            request: WebResourceRequest
-                        ): Boolean = !DesktopWebMode.isPinnedNavigation(
-                            initialUrl = url,
-                            targetUrl = request.url.toString()
+        // LTR island: the WebView renders a remote/guest web desktop whose
+        // own document direction belongs to that page. Browser chrome above
+        // still mirrors; the page surface must not be reversed by the app.
+        EmbeddedLinuxSurface(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            AndroidView(
+                factory = { appContext ->
+                    WebView(appContext).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
                         )
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadWithOverviewMode = true
+                        settings.useWideViewPort = true
+                        // Security S7 (2026-09-02): explicit hard denies — the
+                        // API-28/29 default for allowFileAccess is true, and
+                        // allowContentAccess defaults to true everywhere. The
+                        // from-file URL switches are false by default on modern
+                        // targets but are pinned here so the guarantee does not
+                        // silently depend on targetSdk defaults.
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.allowFileAccessFromFileURLs = false
+                        settings.allowUniversalAccessFromFileURLs = false
+                        // Desktop C3: pin navigation to the loopback origin this
+                        // panel was opened for. Everything else (remote https,
+                        // file:, content:) is refused — the header's
+                        // open-in-browser button is the supported escape hatch.
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView,
+                                request: WebResourceRequest
+                            ): Boolean = !DesktopWebMode.isPinnedNavigation(
+                                initialUrl = url,
+                                targetUrl = request.url.toString()
+                            )
+                        }
+                        loadUrl(url)
+                        loadedUrl = url
                     }
-                    loadUrl(url)
+                },
+                update = { web -> if (loadedUrl != url) {
+                    web.loadUrl(url)
                     loadedUrl = url
-                }
-            },
-            update = { web -> if (loadedUrl != url) {
-                web.loadUrl(url)
-                loadedUrl = url
-            } },
-            onRelease = { web ->
-                // Desktop C3 (2026-09-02): the WebView (and its renderer
-                // process) was never destroyed before — every visit to web
-                // mode leaked it for the remaining process lifetime.
-                web.destroy()
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        )
+                } },
+                onRelease = { web ->
+                    // Desktop C3 (2026-09-02): the WebView (and its renderer
+                    // process) was never destroyed before — every visit to web
+                    // mode leaked it for the remaining process lifetime.
+                    web.destroy()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }

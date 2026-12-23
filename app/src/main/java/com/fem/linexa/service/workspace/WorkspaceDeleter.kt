@@ -4,12 +4,13 @@ import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.domain.workspace.WorkspaceDeletionResult
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.domain.workspace.WorkspaceStatus
+import com.fem.linexa.service.installer.AppInstallCoordinator
 import com.fem.linexa.service.runtime.RuntimeLifecycleManager
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.117 — the ONE path every workspace deletion funnels through:
+ * the ONE path every workspace deletion funnels through:
  * **stop the runtime first, then delete the disk.**
  *
  * ## Why this exists
@@ -52,6 +53,11 @@ import javax.inject.Singleton
  * 3. [WorkspaceRepository.deleteWorkspace], which removes the on-disk tree
  *    (tolerating read-only directories) and deletes the row only after the
  *    disk result is known. A disk failure keeps the row so Retry is possible.
+ * 4. Only after the workspace is genuinely gone,
+ *    [AppInstallCoordinator.clearWorkspace] cancels its launcher install jobs
+ *    and drops their pending markers. A failed teardown or a disk failure
+ *    leaves that state untouched: the workspace still exists, so its jobs and
+ *    retry affordances must survive with it.
  *
  * **A failed teardown aborts the delete.** `requestStop` returns false when
  * teardown failed or hit its bound (`DEFAULT_TEARDOWN_TIMEOUT_MS`), which
@@ -65,6 +71,7 @@ import javax.inject.Singleton
 class WorkspaceDeleter @Inject constructor(
     private val lifecycleManager: RuntimeLifecycleManager,
     private val repository: WorkspaceRepository,
+    private val appInstallCoordinator: AppInstallCoordinator,
 ) {
 
     /**
@@ -114,12 +121,14 @@ class WorkspaceDeleter @Inject constructor(
 
         when (val result = repository.deleteWorkspace(workspaceId)) {
             WorkspaceDeletionResult.Deleted -> {
+                appInstallCoordinator.clearWorkspace(workspaceId)
                 Logger.i(TAG, "delete($workspaceId): DB row + disk removed")
                 return Outcome.Deleted
             }
             WorkspaceDeletionResult.NotFound -> {
                 // The confirm dialog can be double-tapped; the second call must
                 // behave like the first from the user's point of view.
+                appInstallCoordinator.clearWorkspace(workspaceId)
                 Logger.i(TAG, "delete($workspaceId): already gone")
                 return Outcome.Deleted
             }

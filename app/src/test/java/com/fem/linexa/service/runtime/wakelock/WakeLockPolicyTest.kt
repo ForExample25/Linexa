@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.142 — [WakeLockPolicy] is pure arithmetic + a total decision function, so
+ * [WakeLockPolicy] is pure arithmetic + a total decision function, so
  * the bound and the toggle semantics are assertable without a device or a clock.
  *
  * The point of testing this separately from [WorkspaceWakeLockManager] is that
@@ -108,7 +108,7 @@ class WakeLockPolicyTest {
 
     @Test
     fun aDifferentWorkspaceReplacesRatherThanAdds() {
-        // Rule 1: never two holders (§3.2 runs one workspace at a time, so a
+        // Rule 1: never two holders (runs one workspace at a time, so a
         // second holder could only be a leak from a workspace already gone).
         assertEquals(
             WakeLockPolicy.Decision.Replace(release = "ws-a", acquire = "ws-b"),

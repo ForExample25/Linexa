@@ -170,6 +170,55 @@ class AdaptiveLayoutSourceTest {
     }
 
     @Test
+    fun `card headers keep status pills out of the title row`() {
+        val install = source("java/com/fem/linexa/ui/screens/install/InstallFlowScreen.kt")
+        val complete = functionBody(install, "CompleteStage")
+        assertTrue(
+            "the completion status pill must sit below the distro title row",
+            complete.contains(
+                "            }\n" +
+                    "            HPill(\n" +
+                    "                text = stringResource(R.string.install_readiness_complete),"
+            )
+        )
+        assertTrue("the completion pill stays compact", complete.contains("compact = true"))
+
+        val reuse = functionBody(install, "ReuseArchiveCard")
+        assertFalse(
+            "the reuse title must not share its row with the Ready pill",
+            reuse.contains("modifier = Modifier.weight(1f)")
+        )
+        assertTrue("the reuse pill stays compact", reuse.contains("compact = true"))
+
+        val workspaces = source("java/com/fem/linexa/ui/screens/home/WorkspacesScreen.kt")
+        val releaseRow = functionBody(workspaces, "DistroReleaseRow")
+        assertFalse(
+            "the release title must not be squeezed beside badges",
+            releaseRow.contains("weight(1f, fill = false)")
+        )
+        val nameAt = releaseRow.indexOf("text = distro.displayName")
+        val badgeAt = releaseRow.indexOf("R.string.catalog_bundled")
+        assertTrue("the release title precedes its badge row", nameAt >= 0 && badgeAt > nameAt)
+
+        val update = source("java/com/fem/linexa/ui/screens/settings/AppUpdateSection.kt")
+        val updateGroup = functionBody(update, "AppUpdateGroup")
+        assertFalse(
+            "the update header must not keep its status pill as a trailing row branch",
+            updateGroup.contains("                } else {\n                    StatusPill")
+        )
+        assertTrue(
+            "the update status pill sits below the identity copy",
+            updateGroup.indexOf("R.string.app_update_identity_desc") >= 0 &&
+                updateGroup.indexOf("R.string.app_update_identity_desc") <
+                updateGroup.indexOf("StatusPill(")
+        )
+        assertTrue(
+            "the update status pill stays compact",
+            functionBody(update, "StatusPill").contains("compact = true")
+        )
+    }
+
+    @Test
     fun `dialogs scroll a long body while pinning the action row`() {
         val surfaces = source("java/com/fem/linexa/ui/components/haven/HavenSurfaces.kt")
         val dialog = functionBody(surfaces, "HDialog")
@@ -184,12 +233,12 @@ class AdaptiveLayoutSourceTest {
 
         val material = source("java/com/fem/linexa/ui/components/LinexaAlertDialog.kt")
         assertTrue(
-            "Alert-dialog messages scroll when they outgrow the dialog",
-            material.contains("private fun ScrollableDialogMessage(")
+            "The shared dialog family must route through the style-aware HDialog",
+            material.contains("HDialog(")
         )
-        assertTrue(
-            "The message cap is measured, not a hard-coded dp value",
-            material.contains("heightIn(max = cap)")
+        assertFalse(
+            "No raw Material 3 AlertDialog may remain in the shared dialog family (D6)",
+            Regex("(?<!Linexa)AlertDialog\\(").containsMatchIn(material)
         )
     }
 }

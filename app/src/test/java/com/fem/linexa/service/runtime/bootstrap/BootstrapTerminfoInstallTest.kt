@@ -16,7 +16,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * §1.75 — host-side terminfo for the bundled tmux. JVM tests driving the
+ * host-side terminfo for the bundled tmux. JVM tests driving the
  * REAL [BootstrapManager.setup()] against a mock [Application] only (like
  * the other bootstrap tests), fed through the test seam
  * ([BootstrapManager.TerminfoTestSeam]) since `Application.getAssets()` is final and cannot

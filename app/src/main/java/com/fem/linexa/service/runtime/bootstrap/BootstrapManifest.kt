@@ -7,7 +7,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /**
- * §1.71 — Roadmap Item 5: the versioned, machine-readable record of the
+ * Roadmap Item 5: the versioned, machine-readable record of the
  * bundled bootstrap binaries, extending `jniLibs/BINARY-MANIFEST.md`'s
  * human-readable provenance into something the app checks itself.
  *
@@ -20,10 +20,10 @@ import java.security.MessageDigest
  * Per-artifact fields:
  * - `file` — the `lib*.so` name as packaged in `jniLibs/{abi}/` and
  *   extracted to `nativeLibraryDir` (the `lib__bin__*.so` / `lib__lib__*.so`
- *   re-mapped names from §1.45).
+ *  re-mapped names from).
  * - `abi` — `arm64-v8a` | `armeabi-v7a`.
  * - `version` — human-readable upstream version (mirrors BINARY-MANIFEST.md).
- * - `buildId` — identifies the build line (e.g. §1.55's linexa static-musl
+ * - `buildId` — identifies the build line (e.g. 's linexa static-musl
  *   rebuild vs the termux lineage); paired artifacts must share one.
  * - `sha256` — of the file bytes as committed under `jniLibs/{abi}/`.
  *
@@ -54,10 +54,10 @@ data class BootstrapManifest(
     )
 }
 
-/** §1.71: parsing + hashing helpers for the bootstrap manifest. */
+/** parsing + hashing helpers for the bootstrap manifest. */
 object BootstrapManifestSupport {
 
-    /** The only schema version [BootstrapManager] accepts (§1.71). */
+    /** The only schema version [BootstrapManager] accepts. */
     const val SCHEMA_VERSION = 1
 
     /** Asset path of the bundled manifest (relative to the app's `assets/`). */
@@ -66,7 +66,7 @@ object BootstrapManifestSupport {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * §1.71: parse manifest JSON; null on any malformed input (never throws —
+     * parse manifest JSON; null on any malformed input (never throws
      * a corrupt manifest must degrade to a loud validation failure, not a
      * new crash source).
      */
@@ -76,7 +76,7 @@ object BootstrapManifestSupport {
         null
     }
 
-    /** §1.71: lowercase hex SHA-256 of a file; null when the file is unreadable. */
+    /** lowercase hex SHA-256 of a file; null when the file is unreadable. */
     fun sha256Hex(file: File): String? = try {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
@@ -94,7 +94,7 @@ object BootstrapManifestSupport {
 }
 
 /**
- * §1.71: JVM-test seam — supplies the manifest JSON instead of reading the
+ * JVM-test seam — supplies the manifest JSON instead of reading the
  * bundled asset, because `Application.getAssets()` is final and cannot be
  * stubbed with plain Mockito. Test-only; production never writes it.
  */

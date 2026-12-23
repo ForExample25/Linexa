@@ -8,9 +8,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.93 — Regression tests for the infinite-Loading bug.
+ * Regression tests for the infinite-Loading bug.
  *
- * The pre-§1.93 `updateInstalledState` guard only wrote a new
+ * The pre- `updateInstalledState` guard only wrote a new
  * [InstalledState] when the current state was already
  * [InstalledState.Loaded]. Because the initial load starts at
  * [InstalledState.Loading] (set by `detectAndLoad`), every terminal fetch
@@ -99,7 +99,7 @@ class PackageManagerViewModelStateTest {
         assertEquals(InstalledState.Loaded(listOf(bash), refreshing = true), onLoaded)
     }
 
-    // ── §1.147 installed-tab ordering ──────────────────────────────────────
+    // ── installed-tab ordering ──────────────────────────────────────
 
     private fun pkg(
         name: String,
@@ -168,7 +168,7 @@ class PackageManagerViewModelStateTest {
     }
 
     /**
-     * §1.147 — the fetch reducer applies the ordering itself, so the state can
+     * the fetch reducer applies the ordering itself, so the state can
      * never hold a list in a different order than the one the UI renders.
      */
     @Test

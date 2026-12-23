@@ -22,7 +22,7 @@ package com.fem.linexa.domain.hostinfo
  *    this snapshot describes the Android device. Workspace-scoped facts
  *    (per-workspace CPU/memory/storage) live in
  *    [com.fem.linexa.domain.resource] and are NOT merged here — see docs/
- *    HOST_SYSTEM_INFO.md §"host-authoritative vs rootfs-local".
+ *  HOST_SYSTEM_INFO.md.
  *
  * @property collectedAtEpochMs wall-clock time the refresh cycle started.
  * @property cpu / gpu / memory / swap / storage / device / battery / thermal /

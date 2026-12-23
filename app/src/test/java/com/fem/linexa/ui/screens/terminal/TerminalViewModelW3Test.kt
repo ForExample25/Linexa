@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.screens.terminal
 
+import com.fem.linexa.test.support.FakeSettingsRepository
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
 import com.fem.linexa.domain.runtime.TerminalState
 import com.fem.linexa.service.runtime.RuntimeBinder
@@ -35,13 +36,13 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.97/W3 — integration tests for the terminal-screen lifecycle invariant:
+ * integration tests for the terminal-screen lifecycle invariant:
  * **a terminal SCREEN does not own the terminal PROCESS.** Runs the REAL
  * [WorkspaceTerminalManager] over the fake-PRoot harness (controllable stub
  * ptys) and a real [RuntimeBinder], and drives [TerminalViewModel] against
  * it on a shared test dispatcher.
  *
- * Covers (§11 matrix + audit §18 W3 tests):
+ * Covers (matrix + audit W3 tests):
  *  - detach clears only the UI reference; the pty/session stays alive;
  *  - re-attach resolves the same live session (Terminal → Desktop → Terminal);
  *  - T0 and T1 never share a pty;
@@ -75,13 +76,13 @@ class TerminalViewModelW3Test {
         )
         harness.create()
         harness.ptyFactory.controllable = true
-        manager = WorkspaceTerminalManager(harness.runtime, RuntimeTrace())
+        manager = WorkspaceTerminalManager(harness.runtime, RuntimeTrace(), FakeSettingsRepository())
         binder = RuntimeBinder(
             sessionManager = Mockito.mock(SessionManager::class.java),
             containerRuntime = harness.runtime,
             fileManager = Mockito.mock(WorkspaceFileManager::class.java),
             workspaceTerminalManager = manager,
-            // §1.110: feature methods are delegated; unused by this test.
+            // feature methods are delegated; unused by this test.
             guestFeatureHost = RecordingGuestFeatureHost(),
             events = MutableSharedFlow(),
             healthRegistry = WorkspaceHealthRegistry()
@@ -104,7 +105,7 @@ class TerminalViewModelW3Test {
         vm.detachBinder()
         assertNull(vm.ptySession.value)
 
-        // The session + pty must still be alive in the manager (§11 matrix:
+        // The session + pty must still be alive in the manager (matrix:
         // screen pop = detach UI only, never destroy).
         assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get("T1"))
         assertSame(pty, manager.getPtySession("ws-1", "T1"))
@@ -148,7 +149,7 @@ class TerminalViewModelW3Test {
     fun switchingViaReattachKeepsPreviousTerminalAlive() = runBlocking {
         // Bottom-bar switch T0 → T1 on the SAME screen/ViewModel: re-attach
         // only (new terminal id, same binder) — the previous pty is never
-        // closed (§11 matrix), and nothing new is opened for the target id.
+        // closed (matrix), and nothing new is opened for the target id.
         val t0 = open("ws-1", "T0")
         val t1 = open("ws-1", "T1")
         val vm = TerminalViewModel(RuntimeTrace())

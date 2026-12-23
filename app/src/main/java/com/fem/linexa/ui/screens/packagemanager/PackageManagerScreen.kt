@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -59,7 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import com.fem.linexa.ui.components.haven.LocalHavenMotions
-import com.fem.linexa.ui.components.haven.swipeNavigation
+import com.fem.linexa.ui.components.haven.forwardBackwardSwipe
 import com.fem.linexa.ui.components.haven.motionItem
 import com.fem.linexa.ui.components.haven.rememberMotionItems
 import com.fem.linexa.R
@@ -67,11 +68,14 @@ import com.fem.linexa.core.format.FileSizeFormatter
 import com.fem.linexa.domain.packagemanager.AvailablePkg
 import com.fem.linexa.domain.packagemanager.InstalledPkg
 import com.fem.linexa.domain.packagemanager.PackageOperation
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryPhase
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoverySnapshot
 import com.fem.linexa.ui.components.haven.HBadge
 import com.fem.linexa.ui.components.haven.HButton
 import com.fem.linexa.ui.components.haven.HCard
 import com.fem.linexa.ui.components.haven.HChip
 import com.fem.linexa.ui.components.haven.HChipRow
+import com.fem.linexa.ui.components.haven.HDialog
 import com.fem.linexa.ui.components.haven.HEmpty
 import com.fem.linexa.ui.components.haven.HError
 import com.fem.linexa.ui.components.haven.HavenScreen
@@ -118,7 +122,11 @@ fun PackageManagerScreen(
     val uiState by viewModel.uiState.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val installedSort by viewModel.installedSort.collectAsState()
-    // PKG-1: a read-only projection of PackageOperationCoordinator.snapshotOf.
+    // the recovery projection. Null until the first host-only
+    // inspection completes; the card simply does not render before that.
+    val recovery by viewModel.recovery.collectAsState()
+    val recoveryBusy by viewModel.recoveryBusy.collectAsState()
+    // a read-only projection of PackageOperationCoordinator.snapshotOf.
     // Plain collectAsState is the app-wide pattern (see DeviceInfoScreen's
     // 2026-08-27 crash note); the ViewModel's own collector is cancelled on
     // detach, so nothing observes the queue after the screen goes away.
@@ -150,7 +158,10 @@ fun PackageManagerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshInstalled()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshInstalled()
+                viewModel.refreshRecovery()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -181,6 +192,26 @@ fun PackageManagerScreen(
                         }
                     }
                 )
+                // the compact recovery card sits above the tabs so a
+                // blocked or interrupted package database is visible before
+                // the user starts another operation. It renders the service
+                // projection only; no success is inferred locally.
+                //
+                // A healthy database is not news: the CLEAN card repeated
+                // "no interrupted operation" above every tab on every visit,
+                // so the card is now reserved for phases the user must act on
+                // (plus a check/repair that is actually running).
+                recovery
+                    ?.takeIf { recoveryBusy || it.phase.needsRecoveryCard() }
+                    ?.let { snapshot ->
+                        PackageRecoveryCard(
+                            snapshot = snapshot,
+                            busy = recoveryBusy,
+                            onCheck = viewModel::checkPackages,
+                            onRepair = viewModel::repairPackages,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp)
+                        )
+                    }
                 when (val state = uiState) {
                     is PackageManagerUiState.Unbound, PackageManagerUiState.Detecting -> HLoading(fill = true)
                     // `no_pm` is the honest outcome: none of the five managers
@@ -210,7 +241,18 @@ fun PackageManagerScreen(
                                 onSelect = { tab = it },
                                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 12.dp)
                             )
-                            // PKG-1: operations started by OTHER surfaces
+                            // LIN-AUD-010: `-Sy` then `-S` is a partial upgrade.
+                            // The commands stay; upgrading everything on each
+                            // install would be a surprise of its own.
+                            if (state.manager.name == "pacman") {
+                                Text(
+                                    text = stringResource(R.string.pkg_manager_pacman_partial_upgrade),
+                                    style = HavenType.desc,
+                                    color = HavenTheme.colors.muted,
+                                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)
+                                )
+                            }
+                            // operations started by OTHER surfaces
                             // (feature provisioners, shortcuts, the app
                             // installer) hold the same workspace queue. When
                             // this screen has no operation of its own, a
@@ -218,7 +260,7 @@ fun PackageManagerScreen(
                             // does, the count lives in OperationPanel instead
                             // so the same queue is never shown twice.
                             if (queue.hasOtherActivity &&
-                                state.operation?.status != OperationStatus.RUNNING
+                                state.operation?.status?.isActive != true
                             ) {
                                 PackageQueueStrip(
                                     activeCommand = queue.activeCommand,
@@ -227,26 +269,29 @@ fun PackageManagerScreen(
                                 )
                             }
                             val tabsMotions = LocalHavenMotions.current
+                            val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
+                                androidx.compose.ui.unit.LayoutDirection.Rtl
                             AnimatedContent(
                                 targetState = tab,
                                 transitionSpec = {
                                     val forward = targetState > initialState
+                                    val sign = if (isRtl) -1 else 1
                                     (fadeIn(animationSpec = tabsMotions.fade) +
                                         slideInHorizontally(animationSpec = tabsMotions.segment) {
-                                            if (forward) it / 4 else -it / 4
+                                            if (forward) it / 4 * sign else -it / 4 * sign
                                         }) togetherWith
                                         (fadeOut(animationSpec = tabsMotions.fade) +
                                             slideOutHorizontally(animationSpec = tabsMotions.segment) {
-                                                if (forward) -it / 4 else it / 4
+                                                if (forward) -it / 4 * sign else it / 4 * sign
                                             })
                                 },
                                 label = "pkg-tab",
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
-                                    .swipeNavigation(
-                                        onSwipeLeft = { if (tab < 1) tab = 1 },
-                                        onSwipeRight = { if (tab > 0) tab = 0 }
+                                    .forwardBackwardSwipe(
+                                        onForward = { if (tab < 1) tab = 1 },
+                                        onBackward = { if (tab > 0) tab = 0 }
                                     )
                             ) { which ->
                                 when (which) {
@@ -278,10 +323,11 @@ fun PackageManagerScreen(
             (uiState as? PackageManagerUiState.Ready)?.operation?.let { op ->
                 OperationPanel(
                     op = op,
-                    // Only a RUNNING own operation can be waiting; a settled
+                    // Only an active own operation can be waiting; a settled
                     // panel must not keep showing a stale count.
-                    queued = if (op.status == OperationStatus.RUNNING) queue.waiting else 0,
+                    queued = if (op.status.isActive) queue.waiting else 0,
                     onDismiss = viewModel::dismissOperation,
+                    onCancel = viewModel::cancelOperation,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(start = 20.dp, end = 20.dp)
@@ -371,7 +417,7 @@ private fun InstalledTab(
 }
 
 /**
- * §1.147 — Sort selector + "Upgrade all" above the Installed list.
+ * Sort selector + "Upgrade all" above the Installed list.
  *
  * The three sorts are Haven [HChip]s rather than a dropdown: there are only
  * three, all fit one row on a phone, and the selected one stays visible
@@ -439,7 +485,7 @@ private fun InstalledSort.labelRes(): Int = when (this) {
 }
 
 /**
- * §1.147 — One installed package as a concept `.row`.
+ * One installed package as a concept `.row`.
  *
  * Name / mono metadata / description occupy the weighted text column (every
  * line ellipsised — package names like `fonts-noto-cjk-extra` exceed a
@@ -550,7 +596,7 @@ private fun StoreTab(
         }
 
         when (state) {
-            // §1.147: the pre-search state shows the search affordance and
+            // the pre-search state shows the search affordance and
             // nothing else — no catalog, no package count.
             is StoreState.Idle -> Box(
                 Modifier.fillMaxSize(),
@@ -627,7 +673,7 @@ private fun StoreTab(
 }
 
 /**
- * §1.147 — One Store result. Same row geometry as the Installed card so the
+ * One Store result. Same row geometry as the Installed card so the
  * two tabs read as one design. OPEN is only rendered when the manager's
  * metadata carried a real `http(s)` project URL ([AvailablePkg.openableUrl]);
  * INSTALL is always offered. Both render as concept `.badge` verb pills.
@@ -729,7 +775,7 @@ private fun PackageRow(
 }
 
 /**
- * §1.147 — The compact `name • version • size • category` metadata line, e.g.
+ * The compact `name • version • size • category` metadata line, e.g.
  * `apt • 2.6.1 • 4 MB • admin`.
  *
  * Fields the provider did not report are omitted rather than rendered as a
@@ -749,10 +795,177 @@ private fun packageMetadata(
     category?.takeIf { it.isNotBlank() }?.let { add(it) }
 }.joinToString(" • ")
 
+// ── package recovery ────────────────────────────────────────────────
+
+/**
+ * Whether the recovery card carries anything the user needs.
+ *
+ * `CLEAN` and `COMPLETED` are success projections; rendering them turned the
+ * card into permanent chrome that only said "looks clean" on every visit.
+ * `UNSUPPORTED` means there is no dpkg database to recover. Every other phase
+ * is a blocked or interrupted database, a repair in flight, or a failure that
+ * must be surfaced before the next package operation.
+ */
+private fun DpkgRecoveryPhase.needsRecoveryCard(): Boolean = when (this) {
+    DpkgRecoveryPhase.CLEAN,
+    DpkgRecoveryPhase.COMPLETED,
+    DpkgRecoveryPhase.UNSUPPORTED -> false
+    DpkgRecoveryPhase.INTERRUPTED,
+    DpkgRecoveryPhase.BLOCKED_LIVE,
+    DpkgRecoveryPhase.BLOCKED_UNKNOWN,
+    DpkgRecoveryPhase.BLOCKED_IDENTITY,
+    DpkgRecoveryPhase.READY,
+    DpkgRecoveryPhase.RUNNING,
+    DpkgRecoveryPhase.FAILED,
+    DpkgRecoveryPhase.MANUAL_INTERVENTION_REQUIRED -> true
+}
+
+/**
+ * The compact recovery card.
+ *
+ * It is a pure projection of [DpkgRecoverySnapshot]: the state label and the
+ * two actions are localized; `reason`, `findings`, and `proposedCommands`
+ * are the coordinator's diagnostic text (English by design, like the rest of
+ * the journal evidence). The repair action always opens a confirmation
+ * dialog — a tap is consent, but it must be an informed one.
+ */
+@Composable
+private fun PackageRecoveryCard(
+    snapshot: DpkgRecoverySnapshot,
+    busy: Boolean,
+    onCheck: () -> Unit,
+    onRepair: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val h = HavenTheme.colors
+    var confirmRepair by remember { mutableStateOf(false) }
+    val accent = when (snapshot.phase) {
+        DpkgRecoveryPhase.CLEAN,
+        DpkgRecoveryPhase.COMPLETED -> h.primary
+        DpkgRecoveryPhase.INTERRUPTED,
+        DpkgRecoveryPhase.READY,
+        DpkgRecoveryPhase.RUNNING -> h.text
+        DpkgRecoveryPhase.MANUAL_INTERVENTION_REQUIRED,
+        DpkgRecoveryPhase.BLOCKED_LIVE,
+        DpkgRecoveryPhase.BLOCKED_UNKNOWN,
+        DpkgRecoveryPhase.BLOCKED_IDENTITY -> h.amber
+        DpkgRecoveryPhase.FAILED -> h.red
+        DpkgRecoveryPhase.UNSUPPORTED -> h.muted
+    }
+    HCard(tight = true, color = h.surface2, modifier = modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (busy) HSpinner(small = true)
+                Text(
+                    text = stringResource(R.string.pkg_manager_recovery_title),
+                    style = HavenType.desc.copy(fontWeight = FontWeight.SemiBold),
+                    color = h.text,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = stringResource(snapshot.phase.labelRes()),
+                    style = HavenType.mono12.copy(fontWeight = FontWeight.SemiBold),
+                    color = accent,
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = if (busy) {
+                    stringResource(R.string.pkg_manager_recovery_busy)
+                } else {
+                    snapshot.reason
+                },
+                style = HavenType.mono12,
+                color = h.muted,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (snapshot.proposedCommands.isNotEmpty() && !busy) {
+                Text(
+                    text = snapshot.proposedCommands.joinToString(" · "),
+                    style = HavenType.mono12,
+                    color = h.text2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (snapshot.canCheck || snapshot.canRepair) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (snapshot.canCheck) {
+                        HButton(
+                            label = stringResource(R.string.pkg_manager_recovery_check),
+                            onClick = onCheck,
+                            enabled = !busy,
+                            variant = HavenButtonVariant.SECONDARY,
+                            size = HavenButtonSize.SMALL
+                        )
+                    }
+                    if (snapshot.canRepair) {
+                        HButton(
+                            label = stringResource(R.string.pkg_manager_recovery_repair),
+                            onClick = { confirmRepair = true },
+                            enabled = !busy,
+                            variant = HavenButtonVariant.DANGER,
+                            size = HavenButtonSize.SMALL
+                        )
+                    }
+                }
+            }
+        }
+    }
+    if (confirmRepair) {
+        HDialog(
+            title = stringResource(R.string.pkg_manager_recovery_repair_confirm_title),
+            body = stringResource(R.string.pkg_manager_recovery_repair_confirm_body),
+            onDismiss = { confirmRepair = false },
+            actions = {
+                HButton(
+                    label = stringResource(R.string.common_cancel),
+                    onClick = { confirmRepair = false },
+                    variant = HavenButtonVariant.SECONDARY,
+                    size = HavenButtonSize.SMALL
+                )
+                HButton(
+                    label = stringResource(R.string.pkg_manager_recovery_repair),
+                    onClick = {
+                        confirmRepair = false
+                        onRepair()
+                    },
+                    variant = HavenButtonVariant.DANGER,
+                    size = HavenButtonSize.SMALL
+                )
+            }
+        )
+    }
+}
+
+private fun DpkgRecoveryPhase.labelRes(): Int = when (this) {
+    DpkgRecoveryPhase.CLEAN -> R.string.pkg_manager_recovery_clean
+    DpkgRecoveryPhase.INTERRUPTED -> R.string.pkg_manager_recovery_interrupted
+    DpkgRecoveryPhase.BLOCKED_LIVE -> R.string.pkg_manager_recovery_blocked_live
+    DpkgRecoveryPhase.BLOCKED_UNKNOWN -> R.string.pkg_manager_recovery_blocked_unknown
+    DpkgRecoveryPhase.BLOCKED_IDENTITY -> R.string.pkg_manager_recovery_blocked_identity
+    DpkgRecoveryPhase.READY -> R.string.pkg_manager_recovery_ready
+    DpkgRecoveryPhase.RUNNING -> R.string.pkg_manager_recovery_running
+    DpkgRecoveryPhase.COMPLETED -> R.string.pkg_manager_recovery_completed
+    DpkgRecoveryPhase.FAILED -> R.string.pkg_manager_recovery_failed
+    DpkgRecoveryPhase.MANUAL_INTERVENTION_REQUIRED -> R.string.pkg_manager_recovery_manual
+    DpkgRecoveryPhase.UNSUPPORTED -> R.string.pkg_manager_recovery_unsupported
+}
+
 // ── Operation panel ─────────────────────────────────────────────────────────
 
 /**
- * PKG-1 — a compact read-only row for queue activity this screen did not
+ * a compact read-only row for queue activity this screen did not
  * start. The active command label and the waiter count come straight from
  * [com.fem.linexa.domain.packagemanager.PackageOperationCoordinator.Snapshot];
  * nothing here fabricates progress.
@@ -808,7 +1021,7 @@ private fun PackageQueueStrip(
  * scrollable mono block of the live output. [OperationUi] carries the output
  * tail but no numeric fraction, so the rail renders the indeterminate sweep.
  *
- * PKG-1 adds [queued]: the coordinator's waiting count while THIS operation
+ *  adds [queued]: the coordinator's waiting count while THIS operation
  * runs. It is shown inside the existing panel rather than as a second strip.
  */
 @Composable
@@ -816,9 +1029,11 @@ private fun OperationPanel(
     op: OperationUi,
     queued: Int,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val h = HavenTheme.colors
+    val active = op.status.isActive
     HCard(tight = true, color = h.surface2, modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
             Row(
@@ -826,36 +1041,67 @@ private fun OperationPanel(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 when (op.status) {
-                    OperationStatus.RUNNING -> HSpinner(small = true)
                     OperationStatus.SUCCESS -> Icon(
                         painter = painterResource(R.drawable.ic_haven_checkc),
                         contentDescription = null,
                         tint = h.primary,
                         modifier = Modifier.size(20.dp)
                     )
-                    OperationStatus.FAILED -> Icon(
+                    OperationStatus.FAILED,
+                    OperationStatus.TIMED_OUT -> Icon(
                         painter = painterResource(R.drawable.ic_haven_warning),
                         contentDescription = null,
                         tint = h.red,
                         modifier = Modifier.size(20.dp)
                     )
+                    OperationStatus.CANCELLED -> Icon(
+                        painter = painterResource(R.drawable.ic_haven_close),
+                        contentDescription = null,
+                        tint = h.text2,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    else -> HSpinner(small = true)
                 }
-                Text(
-                    text = operationLabel(op.operation, op.packageName),
-                    style = HavenType.rowTitle,
-                    color = when (op.status) {
-                        OperationStatus.FAILED -> h.red
-                        OperationStatus.SUCCESS -> h.primary
-                        OperationStatus.RUNNING -> h.text
-                    },
-                    modifier = Modifier.weight(1f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                // Dismissable only once the operation settled (the ViewModel
-                // guards this too, matching the pre-Haven behaviour).
-                if (op.status != OperationStatus.RUNNING) {
-                    HIconGhost(
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = operationLabel(op.operation, op.packageName),
+                        style = HavenType.rowTitle,
+                        color = when (op.status) {
+                            OperationStatus.FAILED,
+                            OperationStatus.TIMED_OUT -> h.red
+                            OperationStatus.SUCCESS -> h.primary
+                            else -> h.text
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    // WAITING / ACQUIRING_LOCK / CANCELLING are
+                    // distinct, user-visible states — the panel must not show
+                    // a bare spinner for "queued behind another operation".
+                    Text(
+                        text = operationStatusLabel(op.status),
+                        style = HavenType.desc,
+                        color = when (op.status) {
+                            OperationStatus.FAILED,
+                            OperationStatus.TIMED_OUT -> h.red
+                            OperationStatus.SUCCESS -> h.primary
+                            OperationStatus.CANCELLED -> h.text2
+                            else -> h.muted
+                        },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                when {
+                    // Cancelling is already the bounded stop window; the
+                    // action is no longer useful and no dismiss exists yet.
+                    op.status == OperationStatus.CANCELLING -> Unit
+                    active -> HButton(
+                        label = stringResource(R.string.pkg_manager_cancel),
+                        onClick = onCancel,
+                        variant = HavenButtonVariant.DANGER,
+                        size = HavenButtonSize.SMALL
+                    )
+                    else -> HIconGhost(
                         iconRes = R.drawable.ic_haven_close,
                         contentDescription = stringResource(R.string.pkg_manager_dismiss),
                         onClick = onDismiss,
@@ -884,7 +1130,7 @@ private fun OperationPanel(
                     modifier = Modifier.padding(top = 8.dp)
                 )
             }
-            if (op.status == OperationStatus.RUNNING) {
+            if (active) {
                 Spacer(modifier = Modifier.height(12.dp))
                 HProgress(fraction = null)
             }
@@ -901,6 +1147,20 @@ private fun OperationPanel(
         }
     }
 }
+
+@Composable
+private fun operationStatusLabel(status: OperationStatus): String = stringResource(
+    when (status) {
+        OperationStatus.WAITING -> R.string.pkg_manager_status_waiting
+        OperationStatus.ACQUIRING_LOCK -> R.string.pkg_manager_status_acquiring_lock
+        OperationStatus.RUNNING -> R.string.pkg_manager_status_running
+        OperationStatus.CANCELLING -> R.string.pkg_manager_status_cancelling
+        OperationStatus.SUCCESS -> R.string.pkg_manager_status_success
+        OperationStatus.FAILED -> R.string.pkg_manager_status_failed
+        OperationStatus.CANCELLED -> R.string.pkg_manager_status_cancelled
+        OperationStatus.TIMED_OUT -> R.string.pkg_manager_status_timed_out
+    }
+)
 
 @Composable
 private fun operationLabel(operation: PackageOperation, packageName: String?): String = when (operation) {

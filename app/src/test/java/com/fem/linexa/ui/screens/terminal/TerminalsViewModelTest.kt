@@ -1,7 +1,12 @@
 package com.fem.linexa.ui.screens.terminal
 
+import androidx.lifecycle.viewModelScope
+import com.fem.linexa.test.support.FakeSettingsRepository
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
+import com.fem.linexa.domain.runtime.TerminalLimitReachedException
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.runtime.TerminalState
+import com.fem.linexa.domain.runtime.WorkspaceNotRunningException
 import com.fem.linexa.domain.terminal.TerminalWindowIdentity
 import com.fem.linexa.domain.terminal.TerminalWindowIdentityRegistry
 import com.fem.linexa.domain.terminal.TerminalWindowUiState
@@ -18,6 +23,7 @@ import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.test.support.ControllableStubPtySession
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -42,7 +48,7 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito
 
 /**
- * §1.97/W3 — [TerminalsViewModel] (the workspace terminal selector) tests,
+ * [TerminalsViewModel] (the workspace terminal selector) tests,
  * against a real [RuntimeBinder] + [WorkspaceTerminalManager] over a
  * recording [ContainerRuntime] fake (controllable stub ptys). The terminal
  * selector's surface is the per-terminal state the manager already exposes,
@@ -57,15 +63,27 @@ class TerminalsViewModelTest {
 
     private lateinit var dispatcher: TestDispatcher
     private lateinit var fakeRuntime: RecordingContainerRuntime
+    private lateinit var settings: FakeSettingsRepository
     private lateinit var manager: WorkspaceTerminalManager
     private lateinit var binder: RuntimeBinder
+
+    /**
+     * Every ViewModel built by [newViewModel]. Its collectors/probes are
+     * cancelled before [Dispatchers.resetMain], so no viewModelScope coroutine
+     * outlives the test that created it and races the next setMain/resetMain.
+     */
+    private val createdViewModels = mutableListOf<TerminalsViewModel>()
 
     @Before
     fun setUp() {
         dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
         fakeRuntime = RecordingContainerRuntime()
-        manager = WorkspaceTerminalManager(fakeRuntime, RuntimeTrace())
+        settings = FakeSettingsRepository()
+        manager = WorkspaceTerminalManager(fakeRuntime, RuntimeTrace(), settings)
+        // Part 15/16: a workspace session is begun explicitly (by the lifecycle
+        // manager in production); creating a terminal requires it.
+        runBlocking { manager.beginWorkspaceSession("ws-1") }
         val fileManager = Mockito.mock(WorkspaceFileManager::class.java)
         Mockito.`when`(fileManager.getRootfsPath(anyString())).thenReturn(File("/tmp/rootfs"))
         binder = RuntimeBinder(
@@ -73,7 +91,7 @@ class TerminalsViewModelTest {
             containerRuntime = fakeRuntime,
             fileManager = fileManager,
             workspaceTerminalManager = manager,
-            // §1.110: feature methods are delegated; unused by this test.
+            // feature methods are delegated; unused by this test.
             guestFeatureHost = RecordingGuestFeatureHost(),
             events = MutableSharedFlow(),
             healthRegistry = WorkspaceHealthRegistry()
@@ -82,12 +100,31 @@ class TerminalsViewModelTest {
 
     @After
     fun tearDown() {
+        createdViewModels.forEach { vm ->
+            vm.viewModelScope.cancel()
+            vm.detachBinder()
+        }
+        createdViewModels.clear()
+        dispatcher.scheduler.advanceUntilIdle()
         Dispatchers.resetMain()
+    }
+
+    /**
+     * Builds a ViewModel wired to the test dispatcher's IO seam, so foreground
+     * probes and preview refreshes run on the controlled scheduler instead of
+     * a real Dispatchers.IO worker that can outlive the test and resume on
+     * Main while tearDown resets it.
+     */
+    private fun newViewModel(
+        identities: TerminalWindowIdentityRegistry = TerminalWindowIdentityRegistry()
+    ): TerminalsViewModel = TerminalsViewModel(identities).also {
+        it.ioDispatcher = dispatcher
+        createdViewModels += it
     }
 
     @Test
     fun duplicateCreateOpensOnlyOneTerminal() = runBlocking {
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
 
         vm.createTerminal()
@@ -107,13 +144,41 @@ class TerminalsViewModelTest {
     }
 
     @Test
+    fun openTerminalOrCreateReusesTheLiveWindowInsteadOfCreating() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, fakeRuntime.openTerminalCalls)
+
+        // Task 1: the Terminal action restores the active window. It must not
+        // go through Recent Sessions and must not open a second pty.
+        assertTrue(vm.openTerminalOrCreate())
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, fakeRuntime.openTerminalCalls)
+        assertEquals(listOf("T0"), vm.items.value.map { it.terminalId })
+    }
+
+    @Test
+    fun openTerminalOrCreateCreatesOnlyWhenTheDesktopIsEmpty() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        assertEquals(0, fakeRuntime.openTerminalCalls)
+
+        assertFalse(vm.openTerminalOrCreate())
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, fakeRuntime.openTerminalCalls)
+        assertEquals(listOf("T0"), vm.items.value.map { it.terminalId })
+    }
+
+    @Test
     fun newTerminalAllocatesNextIdPreservingT0() = runBlocking {
         // Real flow: RuntimeService opens T0 first; a "New terminal" from the
         // bottom bar must allocate the next id (T1) and leave T0 untouched.
         val t0 = openDirect("ws-1", "T0")
         assertEquals(1, fakeRuntime.openTerminalCalls)
 
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals(listOf("T0"), vm.items.value.map { it.terminalId })
@@ -122,7 +187,7 @@ class TerminalsViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
 
         // The created id is the next allocator id, never a re-open of the
-        // default T0 (§9.1 allocator — T0 is the live launch session).
+        // default T0 (allocator — T0 is the live launch session).
         assertEquals("T1", vm.createdTerminal.value)
         assertEquals(listOf("T0", "T1"), vm.items.value.map { it.terminalId })
         assertEquals(2, fakeRuntime.openTerminalCalls)
@@ -135,7 +200,7 @@ class TerminalsViewModelTest {
         val t0 = openDirect("ws-1", "T0")
         val t1 = openDirect("ws-1", "T1")
 
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -157,52 +222,244 @@ class TerminalsViewModelTest {
         openDirect("ws-1", "T0")
         openDirect("ws-1", "T1")
 
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals(listOf("T0", "T1"), vm.items.value.map { it.terminalId })
 
-        vm.closeTerminal("T1")
+        closeNow(vm, "T1")
         dispatcher.scheduler.advanceUntilIdle()
 
         // T1 is gone from the list; T0 (the sibling) stays.
         assertEquals(listOf("T0"), vm.items.value.map { it.terminalId })
         assertNull(manager.getPtySession("ws-1", "T1"))
         assertNotNull(manager.getPtySession("ws-1", "T0"))
-        // §1.106: a sibling remained, so no replacement is announced.
+        // A sibling remained, and nothing is ever announced for a close.
         assertNull(vm.createdTerminal.value)
     }
 
     @Test
-    fun closingLastTerminalAnnouncesTheReplacementToSwitchTo() = runBlocking {
-        // §1.106: a Running workspace never has zero terminal sessions. Closing
-        // the last one opens a replacement, and the ViewModel publishes its id
-        // through the same one-shot channel a user-created terminal uses so the
-        // screen switches to a live session instead of the closed id.
+    fun closingTheLastTerminalLeavesAStableEmptyStateAndOpensNoReplacement() = runBlocking {
+        // Part 15: zero terminals is a valid, stable state. Closing the last
+        // terminal opens nothing, announces nothing and does not stop the
+        // workspace session.
         openDirect("ws-1", "T0")
 
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals(listOf("T0"), vm.items.value.map { it.terminalId })
+        val opensBefore = fakeRuntime.openTerminalCalls
 
-        vm.closeTerminal("T0")
+        closeNow(vm, "T0")
         dispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals("T1", vm.createdTerminal.value)
-        assertEquals(listOf("T1"), vm.items.value.map { it.terminalId })
-        assertEquals(TerminalState.Running, vm.items.value.single().state)
-        assertNotNull("the replacement must be a live session", manager.getPtySession("ws-1", "T1"))
-        assertNull("the closed terminal must stay closed", manager.getPtySession("ws-1", "T0"))
+        assertEquals("the list is simply empty", emptyList<String>(), vm.items.value.map { it.terminalId })
+        assertNull("nothing is announced for a close", vm.createdTerminal.value)
+        assertNull("the close is not a failure", vm.createFailure.value)
+        assertEquals("no replacement pty was opened", opensBefore, fakeRuntime.openTerminalCalls)
+        assertNull(manager.getPtySession("ws-1", "T0"))
+        assertNull(manager.getPtySession("ws-1", "T1"))
+        assertTrue("the workspace session stays live", manager.isWorkspaceSessionLive("ws-1"))
+        assertNull("no window remains", vm.desktop.value.activeWindow)
+        assertTrue(vm.desktop.value.windows.none { !it.isClosing })
 
-        vm.consumeCreatedTerminal()
+        // The empty state is stable across further emissions and the user can
+        // explicitly open a terminal again.
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(emptyList<String>(), vm.items.value.map { it.terminalId })
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, vm.items.value.size)
+        assertEquals(TerminalState.Running, vm.items.value.single().state)
+    }
+
+    @Test
+    fun closeAllLeavesZeroTerminalsAndNoReplacement() = runBlocking {
+        openDirect("ws-1", "T0")
+        openDirect("ws-1", "T1")
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+        val opensBefore = fakeRuntime.openTerminalCalls
+
+        vm.closeAll()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(emptyList<String>(), vm.items.value.map { it.terminalId })
+        assertNull(vm.createdTerminal.value)
+        assertEquals(opensBefore, fakeRuntime.openTerminalCalls)
+        assertTrue(manager.isWorkspaceSessionLive("ws-1"))
+    }
+
+    @Test
+    fun createBeyondTheLimitIsRefusedAndExplainedWithoutDisturbingSessions() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        repeat(vm.maxTerminals) {
+            vm.createTerminal()
+            dispatcher.scheduler.advanceUntilIdle()
+            vm.consumeCreatedTerminal()
+        }
+        assertEquals(TerminalLimits.DEFAULT_PER_WORKSPACE, vm.maxTerminals)
+        assertEquals(vm.maxTerminals, vm.items.value.size)
+        val opensBefore = fakeRuntime.openTerminalCalls
+        val selectionBefore = vm.desktop.value.activeWindow?.terminalId
+
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val failure = vm.createFailure.value
+        assertTrue("the typed limit failure is surfaced: $failure", failure is TerminalLimitReachedException)
+        assertEquals(vm.maxTerminals, (failure as TerminalLimitReachedException).limit)
+        assertEquals("no pty was started for the refused request", opensBefore, fakeRuntime.openTerminalCalls)
+        assertEquals("the previous sessions are untouched", vm.maxTerminals, vm.items.value.size)
+        assertEquals("the selection is untouched", selectionBefore, vm.desktop.value.activeWindow?.terminalId)
+        assertNull("a refused create selects nothing", vm.createdTerminal.value)
+        assertFalse(vm.isCreating.value)
+
+        vm.clearCreateFailure()
+        assertNull(vm.createFailure.value)
+        // Closing one frees exactly one slot.
+        closeNow(vm, vm.items.value.first().terminalId)
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(vm.createFailure.value)
+        assertEquals(vm.maxTerminals, vm.items.value.size)
+    }
+
+    @Test
+    fun maxTerminalsMirrorsTheSettingWithoutRecreatingTheViewModel() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(TerminalLimits.DEFAULT_PER_WORKSPACE, vm.maxTerminals)
+
+        // raising the cap updates the display mirror live and the very
+        // next create is allowed through to the new value.
+        settings.setTerminalLimit(7)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(7, vm.maxTerminals)
+        assertEquals(7, vm.maxTerminalsFlow.value)
+
+        repeat(7) {
+            vm.createTerminal()
+            dispatcher.scheduler.advanceUntilIdle()
+            vm.consumeCreatedTerminal()
+        }
+        assertNull(vm.createFailure.value)
+        assertEquals(7, vm.items.value.size)
+
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+        val failure = vm.createFailure.value
+        assertTrue("the eighth create is refused at 7: $failure", failure is TerminalLimitReachedException)
+        assertEquals(7, (failure as TerminalLimitReachedException).limit)
+    }
+
+    @Test
+    fun atTheCapOnlyIdleShellsAreOfferedAndClosingOneFreesTheSlot() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+        repeat(vm.maxTerminals) { index ->
+            val pty = openDirect("ws-1", "T$index")
+            pty.foregroundProcess = when (index) {
+                0 -> "bash"
+                1 -> "/usr/bin/vim"
+                2 -> null
+                3 -> "python3"
+                else -> "-ZSH"
+            }
+        }
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(vm.maxTerminals, vm.items.value.size)
+        vm.ioDispatcher = dispatcher
+
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.createFailure.value is TerminalLimitReachedException)
+        assertEquals(
+            "busy terminals are never suggested",
+            listOf("T0", "T2", "T4"),
+            vm.idleTerminals.value.map { it.terminalId }
+        )
+
+        // Closing an idle suggestion uses the normal requestClose path; a
+        // shell foreground closes immediately and frees exactly one slot.
+        vm.closeIdleTerminal("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(4, vm.items.value.size)
+        assertNull(vm.closePrompt.value)
+
+        vm.clearCreateFailure()
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNull(vm.createFailure.value)
+        assertEquals(vm.maxTerminals, vm.items.value.size)
+    }
+
+    @Test
+    fun closeIdleWindowsClosesTheIdleBatchAndRepromptsForANowBusyShell() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+        openDirect("ws-1", "T0").foregroundProcess = "bash"
+        openDirect("ws-1", "T1").foregroundProcess = "/usr/bin/vim"
+        openDirect("ws-1", "T2").foregroundProcess = null
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.ioDispatcher = dispatcher
+
+        // The overview classified all three from cached previews; the bulk
+        // action must still re-probe and prompt for the busy one instead of
+        // killing vim with the idle batch.
+        vm.closeIdleWindows(listOf("T0", "T2", "T1"))
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(listOf("T1"), vm.items.value.map { it.terminalId })
+        assertEquals("T1", vm.closePrompt.value?.terminalId)
+        assertEquals(2, fakeRuntime.closeTerminalCalls)
+        assertTrue(fakeRuntime.isTerminalAlive("ws-1", "T1"))
+    }
+
+    @Test
+    fun createAfterTheWorkspaceStoppedIsRefusedAsNotRunning() = runBlocking {
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        manager.closeWorkspace("ws-1")
+
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.createFailure.value is WorkspaceNotRunningException)
+        assertEquals(0, fakeRuntime.openTerminalCalls)
+        assertTrue(vm.items.value.isEmpty())
+    }
+
+    @Test
+    fun aFailedCreateKeepsExistingTerminalsAndReleasesItsSlot() = runBlocking {
+        openDirect("ws-1", "T0")
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+        fakeRuntime.failNextOpen = IllegalStateException("pty boom")
+
+        vm.createTerminal()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertTrue(vm.createFailure.value is IllegalStateException)
+        assertEquals("the previous session is retained", listOf("T0"), vm.items.value.map { it.terminalId })
+        assertEquals(TerminalState.Running, vm.items.value.single().state)
+        assertEquals(1, manager.terminalCount("ws-1"))
         assertNull(vm.createdTerminal.value)
     }
 
     @Test
     fun minimizingAWindowKeepsItsPtyAliveAndLeavesTheDesktopIdle() = runBlocking {
         val t0 = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -224,7 +481,7 @@ class TerminalsViewModelTest {
     fun restoringAWindowReusesTheSamePtyInsteadOfRecreatingIt() = runBlocking {
         val t0 = openDirect("ws-1", "T0")
         val opensBefore = fakeRuntime.openTerminalCalls
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -241,7 +498,7 @@ class TerminalsViewModelTest {
     @Test
     fun maximizeAndRestoreOnlyChangePresentation() = runBlocking {
         val t0 = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -259,32 +516,135 @@ class TerminalsViewModelTest {
     }
 
     @Test
-    fun closingAWindowNeedsConfirmationOnlyWhileTheProcessIsLive() = runBlocking {
+    fun anIdleShellClosesImmediatelyWithoutAPrompt() = runBlocking {
         val t0 = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        t0.foregroundProcess = "bash"
+        val vm = newViewModel()
+        vm.ioDispatcher = dispatcher
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
-        assertTrue(vm.requiresCloseConfirmation("T0"))
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
 
+        assertNull("an idle shell is not a user program", vm.closePrompt.value)
+        assertNull("the terminal closes immediately", manager.getPtySession("ws-1", "T0"))
+    }
+
+    @Test
+    fun anUnobservableForegroundClosesImmediately() = runBlocking {
+        val t0 = openDirect("ws-1", "T0")
+        t0.foregroundProcess = null
+        val vm = newViewModel()
+        vm.ioDispatcher = dispatcher
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertNull(vm.closePrompt.value)
+        assertNull(manager.getPtySession("ws-1", "T0"))
+    }
+
+    @Test
+    fun aMeaningfulForegroundRequiresConfirmationAndClosesOnlyOnConfirm() = runBlocking {
+        val t0 = openDirect("ws-1", "T0")
+        t0.foregroundProcess = "/usr/bin/vim"
+        val vm = newViewModel()
+        vm.ioDispatcher = dispatcher
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val prompt = vm.closePrompt.value
+        assertNotNull("a real foreground program must prompt", prompt)
+        assertEquals("T0", prompt!!.terminalId)
+        assertEquals("vim", prompt.foregroundProcess)
+        assertNotNull("nothing may be closed before confirmation", manager.getPtySession("ws-1", "T0"))
+
+        vm.dismissClosePrompt()
+        assertNull(vm.closePrompt.value)
+        assertNotNull("dismiss must leave the terminal running", manager.getPtySession("ws-1", "T0"))
+
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+        vm.confirmClose()
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertNull("confirm closes exactly the captured terminal", manager.getPtySession("ws-1", "T0"))
+    }
+
+    @Test
+    fun aTerminalThatDisappearsBeforeConfirmationIsNotClosedAgain() = runBlocking {
+        val t0 = openDirect("ws-1", "T0")
+        val t1 = openDirect("ws-1", "T1")
+        t0.foregroundProcess = "vim"
+        val vm = newViewModel()
+        vm.ioDispatcher = dispatcher
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNotNull(vm.closePrompt.value)
+
+        // The terminal exits while the dialog is open.
         t0.completeExit(0)
-        awaitManagerState("ws-1", "T0") { it == null || it is TerminalState.Stopped }
-        // The window list is synced by a separate Main-dispatcher collector.
-        // Under a loaded full-suite run its resumption can land after the
-        // manager's state has already changed, so one advanceUntilIdle() is
-        // not a reliable barrier; advance until the ViewModel has observed it.
         withTimeout(2_000) {
-            while (vm.desktop.value.window("T0")?.hasLiveProcess == true) {
+            while (vm.closePrompt.value != null) {
                 dispatcher.scheduler.advanceUntilIdle()
                 delay(5)
             }
         }
+
+        vm.confirmClose()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertSame("the sibling must never be substituted", t1, manager.getPtySession("ws-1", "T1"))
+    }
+
+    @Test
+    fun theLatestCloseRequestReplacesThePreviousPrompt() = runBlocking {
+        val t0 = openDirect("ws-1", "T0")
+        val t1 = openDirect("ws-1", "T1")
+        t0.foregroundProcess = "vim"
+        t1.foregroundProcess = "htop"
+        val vm = newViewModel()
+        vm.ioDispatcher = dispatcher
+        vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
-        assertFalse(
-            "a session that already exited is not a running process",
-            vm.requiresCloseConfirmation("T0")
-        )
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals("T0", vm.closePrompt.value?.terminalId)
+
+        vm.requestClose("T1")
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals("T1", vm.closePrompt.value?.terminalId)
+
+        vm.confirmClose()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertNotNull("the superseded terminal stays open", manager.getPtySession("ws-1", "T0"))
+        assertNull("only the latest prompt's terminal closes", manager.getPtySession("ws-1", "T1"))
+    }
+
+    @Test
+    fun closingTheLastWindowReportsItForNavigation() = runBlocking {
+        openDirect("ws-1", "T0")
+        val vm = newViewModel()
+        vm.ioDispatcher = dispatcher
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        vm.requestClose("T0")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("T0", vm.closedWindow.value?.terminalId)
+        assertTrue(vm.closedWindow.value?.lastOpenWindow == true)
+        vm.consumeClosedWindow()
+        assertNull(vm.closedWindow.value)
     }
 
     @Test
@@ -302,7 +662,7 @@ class TerminalsViewModelTest {
             )
         )
         openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(identities)
+        val vm = newViewModel(identities)
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -314,7 +674,7 @@ class TerminalsViewModelTest {
 
         // A runtime OSC title never overrides the app identity.
         vm.restoreTerminal("T0")
-        vm.closeTerminal("T0")
+        closeNow(vm, "T0")
         dispatcher.scheduler.advanceUntilIdle()
 
         assertNull("a closed id must not keep app metadata", identities.get("ws-1", "T0"))
@@ -324,7 +684,7 @@ class TerminalsViewModelTest {
     fun anIdentityRecordedAfterTheWindowAppearsUpdatesItsTitleImmediately() = runBlocking {
         val identities = TerminalWindowIdentityRegistry()
         openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(identities)
+        val vm = newViewModel(identities)
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals("Terminal T1", vm.desktop.value.window("T0")?.title)
@@ -348,13 +708,13 @@ class TerminalsViewModelTest {
     fun closingTheFocusedWindowFocusesALiveSibling() = runBlocking {
         openDirect("ws-1", "T0")
         openDirect("ws-1", "T1")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         vm.restoreTerminal("T1")
         assertEquals("T1", vm.desktop.value.activeWindow?.terminalId)
 
-        vm.closeTerminal("T1")
+        closeNow(vm, "T1")
         dispatcher.scheduler.advanceUntilIdle()
 
         assertEquals("T0", vm.desktop.value.activeWindow?.terminalId)
@@ -364,7 +724,7 @@ class TerminalsViewModelTest {
     @Test
     fun restartingADeadTerminalKeepsTheSameWindowAndOpensOneFreshPty() = runBlocking {
         val dead = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -393,7 +753,7 @@ class TerminalsViewModelTest {
     @Test
     fun aDoubleRestartTapOpensOnlyOneReplacement() = runBlocking {
         val dead = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -413,7 +773,7 @@ class TerminalsViewModelTest {
     @Test
     fun restartingALiveTerminalIsRefusedAndLeavesItRunning() = runBlocking {
         val live = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         val opensBefore = fakeRuntime.openTerminalCalls
@@ -439,7 +799,7 @@ class TerminalsViewModelTest {
     @Test
     fun restartingALiveTerminalWithTheBannerOptInOpensOneReplacement() = runBlocking {
         val live = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         val opensBefore = fakeRuntime.openTerminalCalls
@@ -466,7 +826,7 @@ class TerminalsViewModelTest {
     @Test
     fun aRootSelectionRequestedBeforeTheSelectorSyncsIsProtectedAndThenApplied() = runBlocking {
         val t0 = openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals("T0", vm.desktop.value.activeWindow?.terminalId)
@@ -505,7 +865,7 @@ class TerminalsViewModelTest {
      */
     @Test
     fun aSelectionMadeBeforeAnyTerminalListExistsIsAppliedWhenTheFirstWindowAppears() = runBlocking {
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
         assertTrue(vm.desktop.value.windows.isEmpty())
@@ -530,7 +890,7 @@ class TerminalsViewModelTest {
         openDirect("ws-1", "T0")
         openDirect("ws-1", "T1")
         val identities = TerminalWindowIdentityRegistry()
-        val vm = TerminalsViewModel(identities)
+        val vm = newViewModel(identities)
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -557,7 +917,7 @@ class TerminalsViewModelTest {
     @Test
     fun aStaleSelectionFallsBackToTheLiveWindowImmediately() = runBlocking {
         openDirect("ws-1", "T0")
-        val vm = TerminalsViewModel(TerminalWindowIdentityRegistry())
+        val vm = newViewModel()
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -576,7 +936,7 @@ class TerminalsViewModelTest {
     fun anIdentityRecordedBeforeItsWindowSyncsSurvivesAndTitlesTheLateWindow() = runBlocking {
         openDirect("ws-1", "T0")
         val identities = TerminalWindowIdentityRegistry()
-        val vm = TerminalsViewModel(identities)
+        val vm = newViewModel(identities)
         vm.attachBinder("ws-1", binder)
         dispatcher.scheduler.advanceUntilIdle()
 
@@ -601,12 +961,85 @@ class TerminalsViewModelTest {
         dispatcher.scheduler.advanceUntilIdle()
         assertEquals("Root shell", vm.desktop.value.window("T1")?.title)
 
-        vm.closeTerminal("T1")
+        closeNow(vm, "T1")
         dispatcher.scheduler.advanceUntilIdle()
         assertNull(
             "a terminal that really disappears must still drop its identity",
             identities.get("ws-1", "T1")
         )
+    }
+
+    /**
+     * the 900 ms overview preview loop is a UI-only operation and
+     * must follow the screen activation gate, not just the overview flag.
+     *
+     * The session itself is never touched: stopping the loop only stops
+     * reading preview snapshots, so the pty and its process stay alive.
+     */
+    @Test
+    fun previewPollingFollowsOverviewAndScreenActivation() = runBlocking {
+        openDirect("ws-1", "T0")
+        val vm = newViewModel()
+        vm.attachBinder("ws-1", binder)
+        dispatcher.scheduler.advanceUntilIdle()
+
+        // Overview open, but the screen is not active yet (backgrounded).
+        vm.setOverviewVisible(true)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertFalse("an inactive screen must not start preview work", vm.isPreviewPollingForTest)
+        assertEquals(0L, vm.previewRefreshesForTest)
+
+        // Activation starts exactly one loop with one immediate refresh.
+        //
+        // `runCurrent()` — not `advanceUntilIdle()` — because this loop never
+        // ends: advancing virtual time would replay iteration after iteration.
+        // One iteration is exactly what a start-of-loop counter needs.
+        vm.setScreenActive(true)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.isPreviewPollingForTest)
+        assertEquals(1L, vm.previewRefreshesForTest)
+
+        // Duplicate activation signals must not create a second job.
+        vm.setScreenActive(true)
+        vm.setOverviewVisible(true)
+        dispatcher.scheduler.runCurrent()
+        assertEquals(1L, vm.previewRefreshesForTest)
+
+        // Backgrounding stops the loop; no refresh happens while inactive.
+        vm.setScreenActive(false)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertFalse(vm.isPreviewPollingForTest)
+        val stoppedAt = vm.previewRefreshesForTest
+        dispatcher.scheduler.advanceTimeBy(5_000)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals("inactive screens must not poll", stoppedAt, vm.previewRefreshesForTest)
+
+        // Returning refreshes immediately, then resumes the loop.
+        vm.setScreenActive(true)
+        dispatcher.scheduler.runCurrent()
+        assertTrue(vm.isPreviewPollingForTest)
+        assertEquals(stoppedAt + 1, vm.previewRefreshesForTest)
+
+        // Minimizing the overview stops it again.
+        vm.setOverviewVisible(false)
+        dispatcher.scheduler.advanceUntilIdle()
+        assertFalse(vm.isPreviewPollingForTest)
+
+        // Runtime safety: preview gating never closes or detaches a session.
+        assertEquals(listOf("T0"), vm.items.value.map { it.terminalId })
+        assertNotNull(manager.getPtySession("ws-1", "T0"))
+        assertEquals("preview gating must not close terminals", 0, fakeRuntime.closeTerminalCalls)
+    }
+
+    /**
+     * Drives the production close decision path in tests. The controlled
+     * dispatcher keeps the foreground probe deterministic; a null/default
+     * foreground makes the policy close immediately.
+     */
+    private fun closeNow(vm: TerminalsViewModel, terminalId: String) {
+        vm.ioDispatcher = dispatcher
+        vm.requestClose(terminalId)
+        dispatcher.scheduler.advanceUntilIdle()
     }
 
     private fun openDirect(workspaceId: String, terminalId: String): ControllableStubPtySession = runBlocking {
@@ -621,6 +1054,16 @@ class TerminalsViewModelTest {
         withTimeout(2_000) {
             manager.terminalStates.first { states -> predicate(states[workspaceId]?.get(terminalId)) }
         }
+        // The exit observer publishes TerminalState.Error while it still holds
+        // the manager mutex (it finishes bookkeeping, logging and the trace
+        // afterwards). A restart launched right after this returns suspends on
+        // that mutex, and its continuation is queued by the real
+        // Dispatchers.Default — something the virtual-time test scheduler
+        // cannot observe. advanceUntilIdle() would then return with the restart
+        // still pending, which made aDoubleRestartTapOpensOnlyOneReplacement
+        // flaky. Taking the same mutex through a harmless manager call is the
+        // barrier: when it returns, the observer has released it.
+        withTimeout(2_000) { manager.markTerminalActive(workspaceId, terminalId) }
     }
 
     /**
@@ -629,6 +1072,10 @@ class TerminalsViewModelTest {
      */
     private class RecordingContainerRuntime : ContainerRuntime {
         var openTerminalCalls = 0
+        var closeTerminalCalls = 0
+
+        /** Makes the next open throw once (a failed pty launch). */
+        var failNextOpen: Exception? = null
         private val sessions = mutableMapOf<Pair<String, String>, PtySession>()
 
         override suspend fun openTerminal(
@@ -637,6 +1084,10 @@ class TerminalsViewModelTest {
         terminalId: String,
         asRoot: Boolean
     ): PtySession {
+            failNextOpen?.let { failure ->
+                failNextOpen = null
+                throw failure
+            }
             openTerminalCalls++
             val pty = ControllableStubPtySession(
                 id = "pty-$openTerminalCalls",
@@ -654,6 +1105,7 @@ class TerminalsViewModelTest {
             sessions.containsKey(workspaceId to terminalId)
 
         override suspend fun closeTerminal(workspaceId: String, terminalId: String) {
+            closeTerminalCalls++
             sessions.remove(workspaceId to terminalId)
         }
 

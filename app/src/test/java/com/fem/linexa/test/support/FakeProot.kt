@@ -3,7 +3,7 @@ package com.fem.linexa.test.support
 import java.io.File
 
 /**
- * §1.70 — Roadmap Item 1: a standing-in for the real `libproot.so` used by
+ * Roadmap Item 1: a standing-in for the real `libproot.so` used by
  * [com.fem.linexa.service.runtime.container.PRootContainerRuntime] at test
  * time.
  *
@@ -18,7 +18,7 @@ import java.io.File
  * fully under test control — the thing every PRoot bug in this project's
  * history required an on-device round trip to observe.
  *
- * Design constraints (see roadmap §1.70):
+ * Design constraints (see roadmap):
  *  - The substitution point is `ApplicationInfo.nativeLibraryDir` on a
  *    Mockito-faked `Application`. That path only ever points into a
  *    temporary test directory *constructed inside test code* — production
@@ -33,7 +33,7 @@ object FakeProot {
     /** The exact file name production resolves for the PRoot binary. */
     const val BINARY_NAME = "libproot.so"
 
-    /** The exact §1.50 marker substring — must match the production constant. */
+    /** The exact marker substring — must match the production constant. */
     const val SECCOMP_MARKER = "It seems your kernel contains this bug"
 
     /**
@@ -58,10 +58,10 @@ object FakeProot {
         /**
          * ONLY invocation #3 emits the marker and exits 1; #1, #2 and #4+
          * exit 0. Used by the extraction fallback tests:
-         * `RootfsExtractor.extract()` launches the fake twice for the §1.46
+         * `RootfsExtractor.extract` launches the fake twice for the
          * forensics (`testExecve(proot)` preflight + the "proot is static
-         * ELF" probe at §1.52) — invocations #1 and #2 — so the FIRST extraction
-         * ProcessBuilder attempt is precisely #3, the attempt the §1.50 retry
+         * ELF" probe at) — invocations #1 and #2 — so the FIRST extraction
+         * ProcessBuilder attempt is precisely #3, the attempt the retry
          * must catch.
          */
         SECCOMP_BUG_ON_3RD,
@@ -82,7 +82,7 @@ object FakeProot {
         APT_UPDATE_REQUIRES_TMP,
 
         /**
-         * §1.83: stands in for a long-lived guest daemon. Unlike every other
+         * stands in for a long-lived guest daemon. Unlike every other
          * scenario, the fake PRoot process stays alive until killed — the
          * shape the real `libproot.so` takes when its foreground command is
          * a daemon like Xvnc. Tests use it to prove a guest daemon survives
@@ -91,7 +91,7 @@ object FakeProot {
         DAEMON_STAYS_ALIVE,
 
         /**
-         * F-6: stands in for a long-running one-shot guest command (e.g. an
+         * stands in for a long-running one-shot guest command (e.g. an
          * `apt-get install` the Package Manager UI launched). Writes the
          * [SLOW_STARTED_FILE] marker as soon as it starts, then sleeps for
          * [SLOW_SLEEP_SECONDS] before exiting 0 — so a test can determinst-
@@ -101,7 +101,7 @@ object FakeProot {
 
         /**
          * 10E: a descendant that IGNORES SIGTERM. Invocations #1/#2 (the
-         * §1.46 testExecve preflight and the §1.52 static-ELF probe — same
+         *  testExecve preflight and the static-ELF probe — same
          * counting as [SECCOMP_BUG_ON_3RD]) exit 0 fast; the FIRST extraction
          * attempt (#3+) signals its start via [TERM_STARTED_FILE], records
          * the host PID and a real `sleep` child PID, traps TERM
@@ -113,7 +113,7 @@ object FakeProot {
         IGNORES_TERM,
 
         /**
-         * Phase 0: a long-lived daemon WITH a real child process (the shape
+         * a long-lived daemon WITH a real child process (the shape
          * of a PRoot host whose initial tracee forked a worker). Writes the
          * child PID to [DAEMON_CHILD_FILE] then waits for it, so a test can
          * assert the whole daemon tree — not just the host — is terminated.
@@ -121,7 +121,7 @@ object FakeProot {
         DAEMON_WITH_CHILD,
 
         /**
-         * Phase 0: an exec that hangs WITH a child process, but only for the
+         * an exec that hangs WITH a child process, but only for the
          * command containing [TIMEOUT_MARKER]. Every other invocation exits 0
          * immediately, so guest-preparation probes during `execInternal` do
          * not turn into multi-second sleeps. Used by the exec-timeout
@@ -159,7 +159,7 @@ object FakeProot {
      * Write a fake busybox dispatcher into [dir] at the exact file name
      * `BootstrapManager` resolves busybox to (`lib__bin__busybox__.so`).
      *
-     * §1.80: the guest `/tmp` ensurer runs `chmod 1777` through the bundled
+     * the guest `/tmp` ensurer runs `chmod 1777` through the bundled
      * busybox `chmod` applet, so the harness must provide a working applet
      * chain: `binDir/chmod -> busybox -> applib -> {dir}/lib__bin__busybox__.so`.
      * The dispatcher keys off argv[0]'s basename and forwards `chmod` to the
@@ -176,7 +176,7 @@ object FakeProot {
     /** The exact file name production resolves busybox to under nativeLibraryDir. */
     const val BUSYBOX_JNI_NAME = "lib__bin__busybox__.so"
 
-    /** The exact file name production resolves tmux to under nativeLibraryDir (§1.43). */
+    /** The exact file name production resolves tmux to under nativeLibraryDir. */
     const val TMUX_JNI_NAME = "lib__bin__tmux__.so"
 
     /**
@@ -234,7 +234,7 @@ object FakeProot {
      * One raw recorded log block per fake invocation (header line excluded).
      *
      * Unlike [invocations], this keeps the FULL text of every invocation,
-     * including argv elements that embed newlines (e.g. the §1.99 guest probe
+     * including argv elements that embed newlines (e.g. the guest probe
      * script passed as a single `/bin/sh -c <script>` argument, whose
      * "guest OK"/"guest MISSING" markers land on continuation lines that the
      * `argv[`-prefix parser in [invocations] would drop). Tests that identify
@@ -263,7 +263,7 @@ object FakeProot {
     //
     // Reads the scenario file each time so mid-run flips work; records each
     // invocation (argv + full environment) into the log so tests can assert
-    // exactly what the runtime passed to "PRoot", including the §1.50
+    // exactly what the runtime passed to "PRoot", including the
     // PROOT_NO_SECCOMP=1 fallback env.
     private val SCRIPT = """
         |#!/bin/sh
@@ -343,10 +343,10 @@ object FakeProot {
         |    exit 0 ;;
         |  DAEMON_STAYS_ALIVE)
         |    # §1.83: stay alive until killed, like a foreground guest daemon
-        |    # under real proot. Loop so the process never exits on its own.
-        |    while true; do
-        |      sleep 60
-        |    done ;;
+        |    # under real proot. `exec` keeps this single host process alive in
+        |    # place without a respawning child loop, so tracee-first
+        |    # containment converges on the host.
+        |    exec sleep 300 ;;
         |  SLOW_EXIT)
         |    # F-6: long-running one-shot guest command. Signals its start via
         |    # a marker file, then sleeps before exiting 0.
@@ -398,7 +398,7 @@ object FakeProot {
         |esac
         |""".trimMargin()
 
-    // Keep the marker byte-identical to the documented §1.50 output.
+    // Keep the marker byte-identical to the documented output.
     private const val MARKER_LINE1 = "It seems your kernel contains this bug: https://bugs.launchpad.net/ubuntu/+source/linux/+bug/1202161"
     private const val MARKER_LINE2 = "To workaround it, set the env. variable PROOT_NO_SECCOMP to 1."
 
@@ -406,10 +406,10 @@ object FakeProot {
     private const val COUNTER_FILE = ".fake-proot-calls"
     private const val LOG_FILE = "fake-proot.log"
 
-    /** F-6: marker the SLOW_EXIT scenario writes when the process starts. */
+    /** marker the SLOW_EXIT scenario writes when the process starts. */
     const val SLOW_STARTED_FILE = ".fake-proot-slow-started"
 
-    /** F-6: how long the SLOW_EXIT scenario sleeps before exiting 0. */
+    /** how long the SLOW_EXIT scenario sleeps before exiting 0. */
     const val SLOW_SLEEP_SECONDS = 5
 
     /** 10E: marker the IGNORES_TERM scenario writes when the real attempt starts. */
@@ -418,24 +418,24 @@ object FakeProot {
     /** RootFS R1: PID file written by IGNORES_TERM for its TERM-ignoring sleep child. */
     const val IGNORES_TERM_CHILD_FILE = ".fake-proot-ignores-term-child-pid"
 
-    /** Phase 0: PID file written by DAEMON_WITH_CHILD / TIMEOUT_WITH_CHILD (the host). */
+    /** PID file written by DAEMON_WITH_CHILD / TIMEOUT_WITH_CHILD (the host). */
     const val HOST_PID_FILE = ".fake-proot-host-pid"
 
-    /** Phase 0: PID file written by DAEMON_WITH_CHILD (the daemon's guest child). */
+    /** PID file written by DAEMON_WITH_CHILD (the daemon's guest child). */
     const val DAEMON_CHILD_FILE = ".fake-proot-daemon-child-pid"
 
-    /** Phase 0: PID file written by TIMEOUT_WITH_CHILD (the exec's guest child). */
+    /** PID file written by TIMEOUT_WITH_CHILD (the exec's guest child). */
     const val EXEC_CHILD_FILE = ".fake-proot-exec-child-pid"
 
-    /** Phase 0: the argv substring that makes TIMEOUT_WITH_CHILD hang. */
+    /** the argv substring that makes TIMEOUT_WITH_CHILD hang. */
     const val TIMEOUT_MARKER = "linexa-timeout-marker"
 
-    /** Phase 0: reads a PID file written by a scenario, or null when absent. */
+    /** reads a PID file written by a scenario, or null when absent. */
     fun pidFile(dir: File, name: String): Int? =
         File(dir, name).readTextOrNull()?.trim()?.toIntOrNull()
 
     /**
-     * Phase 0: bounded wait for a scenario's PID file.
+     * bounded wait for a scenario's PID file.
      *
      * 30 s, not 10 s: the fake is a real child process, and on a swapping or
      * heavily loaded host (the Android/Termux build box is both) a JVM fork can
@@ -452,7 +452,7 @@ object FakeProot {
     }
 
     /**
-     * Phase 0: bounded wait for a PID file that differs from [previous].
+     * bounded wait for a PID file that differs from [previous].
      * Scenarios share the same file name, so starting a second daemon must
      * wait for the rewrite instead of reading the first daemon's stale PID.
      */

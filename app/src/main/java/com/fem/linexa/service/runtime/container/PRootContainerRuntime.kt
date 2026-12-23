@@ -10,28 +10,40 @@ import com.fem.linexa.core.filesystem.captureProcessIdentity
 import com.fem.linexa.core.perf.PerfCounters
 import com.fem.linexa.core.perf.PerfTrace
 import com.fem.linexa.core.perf.StartupEvent
+import com.fem.linexa.core.security.SecretRedaction
 import android.system.Os
-import com.fem.linexa.data.WorkspaceContent
-import com.fem.linexa.data.resolveFeatureToggles
 import com.fem.linexa.domain.hostinfo.HostInfoKey
+import com.fem.linexa.domain.packagemanager.PackageOperationContext
+import com.fem.linexa.domain.packagemanager.PackageOperationControl
+import com.fem.linexa.domain.packagemanager.PackageOperationOutcome
+import com.fem.linexa.domain.packagemanager.ProcessWaitPolicy
+import com.fem.linexa.domain.packagemanager.RootfsOperationIdentity
+import com.fem.linexa.domain.runtime.CommandOutcome
 import com.fem.linexa.domain.runtime.CommandResult
-import com.fem.linexa.domain.runtime.FEATURE_GPU
-import com.fem.linexa.domain.runtime.FEATURE_STORAGE
+import com.fem.linexa.service.rootfs.integrity.GenerationRead
+import com.fem.linexa.service.rootfs.integrity.GenerationStatus
+import com.fem.linexa.service.rootfs.integrity.PackageOperationJournal
+import com.fem.linexa.service.rootfs.integrity.RootfsGenerationManager
+import com.fem.linexa.service.rootfs.integrity.RootfsIntegrityStore
 import com.fem.linexa.domain.runtime.RuntimeDegradation
 import com.fem.linexa.domain.workspace.WorkspaceRepository
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessPolicy
 import com.fem.linexa.service.runtime.container.root.RootExecBridge
 import com.fem.linexa.service.installer.GuestRootfsInitializer
 import com.fem.linexa.service.runtime.SessionManager
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
-import com.fem.linexa.service.runtime.features.FeatureSettings
 import com.fem.linexa.service.rootfs.DeclaredInit
 import com.fem.linexa.service.rootfs.RootFsMetadata
 import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
 import com.fem.linexa.service.runtime.RuntimeTrace
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
+import com.fem.linexa.service.runtime.exec.LinexaThreadFactories
 import com.fem.linexa.service.runtime.container.PRootLauncher.LaunchSpec
 import com.fem.linexa.service.runtime.hostinfo.HostInfoRuntimeBridge
+import com.fem.linexa.service.runtime.policy.LaunchDiagnosticSeverity
+import com.fem.linexa.service.runtime.policy.WorkspaceLaunchPolicy
+import com.fem.linexa.service.runtime.policy.WorkspaceLaunchPolicyFactory
 import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.service.runtime.pty.PtySessionFactory
 import com.fem.linexa.service.workspaceconfig.WorkspaceConfig
@@ -40,37 +52,49 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CompletionException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock as withLockBlocking
 import javax.inject.Inject
 import javax.inject.Singleton
 import com.fem.linexa.di.SessionCreationDispatcher
 import kotlinx.coroutines.CoroutineDispatcher
 
 /**
- * PRoot-backed [ContainerRuntime] (§1.20). Delegates argv/env construction
+ * PRoot-backed [ContainerRuntime]. Delegates argv/env construction
  * to [PRootLauncher] and pty allocation to [PtySessionFactory] — this class
  * only owns per-(workspace, terminal) session bookkeeping, per-workspace
- * config.yaml overrides (env §1.27, launch shell/args + extra binds §1.73 —
+ * config.yaml overrides (env, launch shell/args + extra binds
  * all routed through the same fail-open load and the same typed-argv
  * discipline, never shell-interpreted), the one-shot [exec] path, and making
  * sure the bootstrap layout is in place before anything is launched
  * (verification fix #1, 2026-08-02).
  *
- * §1.97/W1: sessions are keyed by [TerminalKey] (workspaceId, terminalId).
+ * sessions are keyed by [TerminalKey] (workspaceId, terminalId).
  * W1 keeps the single-terminal call path (default "T0"); each terminal is
  * an independent proot process with its own PROOT_TMP_DIR scope.
  */
@@ -84,11 +108,18 @@ class PRootContainerRuntime @Inject constructor(
     private val runtimeTrace: RuntimeTrace,
     private val guestRootfsInitializer: GuestRootfsInitializer,
     private val workspaceRepository: WorkspaceRepository,
+    /**
+     * /ADR-43: the ONE policy every PRoot launch path consumes. It reads
+     * the workspace row once, delegates the profile/toggle decision to the
+     * domain resolver, and validates `config.yaml` custom binds. This runtime
+     * no longer resolves Shared Storage/GPU/persistence itself.
+     */
+    private val launchPolicyFactory: WorkspaceLaunchPolicyFactory,
     private val workspaceRootFsMetadata: WorkspaceRootFsMetadata,
     /**
      * Host System Information bridge (2026-08-26 track): the Android-host →
      * RootFS seam this runtime is the sole launch authority for. Owns (a) the
-     * host-backed /proc overlay refresh layered after the R-6 initializer's
+     * host-backed /proc overlay refresh layered after the initializer's
      * baseline snapshots and (b) the selective `LINEXA_HOST_*` env injection
      * honoring config.yaml allowlists. Kept OUT of [PRootLauncher] on purpose:
      * the launcher stays pure argv/env construction with its own pinned test
@@ -96,13 +127,13 @@ class PRootContainerRuntime @Inject constructor(
      */
     private val hostInfoBridge: HostInfoRuntimeBridge,
     /**
-     * Transformation spec §6/§8: the workspace component-health registry the
+     * Transformation spec: the workspace component-health registry the
      * daemon exit watchers report unexpected daemon deaths to (the workspace
      * then surfaces as Degraded in RuntimeState.Running.health).
      */
     private val healthRegistry: WorkspaceHealthRegistry,
     /**
-     * Transformation spec §6/§8: session-state owner the watchers notify so a
+     * Transformation spec: session-state owner the watchers notify so a
      * daemon death re-aggregates the running workspace's health immediately
      * (not only at the next reconcile).
      */
@@ -126,7 +157,7 @@ class PRootContainerRuntime @Inject constructor(
      * the host `virgl_test_server_android` process; torn down by
      * [closeWorkspaceSessions] and swept for stale processes by
      * [startupRecoverySweep]. Launch-path feature like Shared Storage — the
-     * toggle is read here (`isGpuEnabled`), not by the post-launch reconciler,
+     * policy's GPU decision is read here, not by the post-launch reconciler,
      * because the guest env must be part of the PRoot argv/env itself.
      */
     private val gpuSupervisor: com.fem.linexa.service.runtime.graphics.WorkspaceGpuSupervisor,
@@ -140,7 +171,13 @@ class PRootContainerRuntime @Inject constructor(
      */
     private val packageOpCoordinator: com.fem.linexa.domain.packagemanager.PackageOperationCoordinator,
     /**
-     * P0-1 (2026-11-23 performance remediation): the process-scoped
+     * durable package-operation records. A journal failure is
+     * logged and the operation still runs — the journal is evidence, not a
+     * gate on the user's package manager.
+     */
+    private val packageOperationJournal: PackageOperationJournal = PackageOperationJournal(),
+    /**
+     *  (2026-11-23 performance remediation): the process-scoped
      * convergence stamp for the idempotent guest-repair battery. The
      * interactive session path keeps its own [repairConverged] (RN-003,
      * live-PTY gated), while this registry lets one-shot `exec` — the File
@@ -152,7 +189,7 @@ class PRootContainerRuntime @Inject constructor(
     private val guestConvergence: GuestConvergenceRegistry = GuestConvergenceRegistry(),
 ) : ContainerRuntime {
 
-    // Transformation spec §7/§8: concurrent maps so cross-thread readers
+    // Transformation spec: concurrent maps so cross-thread readers
     // (isTerminalAlive/getTerminal/isDaemonAlive from UI-adjacent threads)
     // never read a HashMap mid-resize. Writers keep their mutexes for the
     // compound check-then-act sequences; plain reads are now lock-free and
@@ -176,6 +213,352 @@ class PRootContainerRuntime @Inject constructor(
         workspaceRuntimeLocks.computeIfAbsent(workspaceId) { Mutex() }
 
     /**
+     * Shutdown gate (workspace stop lifecycle, 2026-12-07).
+     *
+     * Set for the whole duration of [closeWorkspaceSessions] — i.e. from the
+     * moment a stop is committed until the teardown (terminals, tmux server,
+     * guest daemons, GPU host, workspace sweep) has finished. While a workspace
+     * is in this set, [openTerminal], [execInternal] and [startDaemon] refuse to
+     * fork a new PRoot host for it.
+     *
+     * Without it, a stop that is already reaping processes could race a
+     * concurrent "New terminal" / Package Manager command / feature reconcile
+     * and leave a freshly forked PRoot tree that the teardown's snapshot never
+     * saw — an orphan owned by a workspace the UI already reports as stopped.
+     *
+     * The gate is intentionally *only* a launch gate: it never waits, never
+     * signals, and is cleared in a `finally` so a failed teardown cannot lock a
+     * later start out. It does not replace the higher layers' state checks
+     * (`WorkspaceTerminalManager.liveWorkspaces`, `RuntimeState`) — it closes
+     * the window those layers cannot see, between their check and the fork.
+     */
+    private val stoppingWorkspaces: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Test-only observation of the shutdown gate (never used in production). */
+    internal fun isWorkspaceStoppingForTest(workspaceId: String): Boolean =
+        workspaceId in stoppingWorkspaces
+
+    // one cleanup slot per live component ──────────────────────
+    //
+    // Every PTY, one-shot Exec, daemon and diagnostic probe that forks a
+    // PRoot host publishes a slot while holding the per-workspace launch
+    // lock. A workspace stop takes the same lock to set the gate and
+    // snapshot the slots, so a fork is either visible to the stop or
+    // refused before it can start — never launched after the snapshot.
+    //
+    // The slot owns the launch identity, scratch scope and activity counter.
+    // Cleanup removes the slot and releases resources only after the
+    // terminator confirms the component tree is gone; an unconfirmed
+    // cleanup leaves everything in place and is retryable. Concurrent
+    // callers share one in-flight attempt.
+    private enum class ComponentKind { PTY, EXEC, DAEMON }
+
+    private class ComponentSlot(
+        val workspaceId: String,
+        val component: String,
+        val kind: ComponentKind,
+        @Volatile var process: Process? = null,
+        @Volatile var identity: ProcessIdentity? = null,
+        @Volatile var scope: String? = null,
+        val activityCounter: AtomicInteger? = null,
+        val stopping: AtomicBoolean = AtomicBoolean(false)
+    ) {
+        val cleanupLock = Any()
+        var inFlight: CompletableFuture<Unit>? = null
+        val activityReleased = AtomicBoolean(false)
+        val scratchReleased = AtomicBoolean(false)
+        @Volatile var ptySession: PtySession? = null
+        @Volatile var terminalId: String? = null
+        @Volatile var managedDaemon: ManagedDaemon? = null
+    }
+
+    private val componentSlots = ConcurrentHashMap<String, ConcurrentHashMap<String, ComponentSlot>>()
+    private val workspaceLaunchLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+    private fun workspaceLaunchLock(workspaceId: String): ReentrantLock =
+        workspaceLaunchLocks.computeIfAbsent(workspaceId) { ReentrantLock() }
+
+    /** rootfs path → workspaceId for diagnostic probes that only receive the
+     * launch spec's paths (the source-pinned 3-argument probe signature). */
+    private val rootfsWorkspaceIds = ConcurrentHashMap<String, String>()
+
+    private fun rememberRootfsWorkspace(workspaceId: String, rootfsPath: String) {
+        val file = File(rootfsPath)
+        rootfsWorkspaceIds[file.absolutePath] = workspaceId
+        runCatching { file.canonicalPath }.getOrNull()?.let { canonical ->
+            rootfsWorkspaceIds[canonical] = workspaceId
+        }
+    }
+
+    private fun workspaceIdForRootfs(rootfsPath: String): String? {
+        val file = File(rootfsPath)
+        return rootfsWorkspaceIds[file.absolutePath]
+            ?: runCatching { rootfsWorkspaceIds[file.canonicalPath] }.getOrNull()
+    }
+
+    private fun workspaceIdForSpec(spec: LaunchSpec): String? {
+        val rootfsIndex = spec.args.indexOf("-r")
+        val rootfsPath = rootfsIndex
+            .takeIf { it >= 0 && it + 1 < spec.args.size }
+            ?.let { spec.args[it + 1] }
+            ?: return null
+        return workspaceIdForRootfs(rootfsPath)
+    }
+
+    private fun publishSlot(slot: ComponentSlot) {
+        val slots = componentSlots.computeIfAbsent(slot.workspaceId) { ConcurrentHashMap() }
+        val existing = slots.putIfAbsent(slot.component, slot)
+        check(existing == null) {
+            "duplicate component slot '${slot.component}' for workspace ${slot.workspaceId}"
+        }
+    }
+
+    private fun removeSlot(slot: ComponentSlot) {
+        componentSlots[slot.workspaceId]?.remove(slot.component, slot)
+    }
+
+    private fun findSlotForSession(session: PtySession): ComponentSlot? =
+        componentSlots[session.workspaceId]?.values?.firstOrNull { it.ptySession === session }
+
+    private fun hasPtySlot(workspaceId: String, terminalId: String): Boolean =
+        componentSlots[workspaceId]?.get("pty:$terminalId") != null
+
+    private fun releaseSlotActivity(slot: ComponentSlot) {
+        val counter = slot.activityCounter ?: return
+        if (slot.activityReleased.compareAndSet(false, true)) {
+            val remaining = counter.decrementAndGet()
+            if (slot.kind == ComponentKind.PTY && remaining <= 0) {
+                guestConvergence.invalidate(slot.workspaceId)
+            }
+        }
+    }
+
+    private fun releaseSlotScratch(slot: ComponentSlot) {
+        val scope = slot.scope ?: return
+        if (slot.scratchReleased.compareAndSet(false, true)) {
+            runCatching { bootstrapManager.releaseProotTmpDir(scope) }
+                .onFailure { Logger.w(TAG, "release scratch scope $scope failed: ${it.message}") }
+        }
+    }
+
+    private fun claimSlotCleanup(slot: ComponentSlot): Pair<CompletableFuture<Unit>, Boolean> =
+        synchronized(slot.cleanupLock) {
+            val existing = slot.inFlight
+            if (existing != null) {
+                existing to false
+            } else {
+                val created = CompletableFuture<Unit>()
+                slot.inFlight = created
+                created to true
+            }
+        }
+
+    private fun unwrapSlotCleanupFailure(t: Throwable): Throwable = when (t) {
+        is CompletionException, is ExecutionException -> t.cause ?: t
+        else -> t
+    }
+
+    private fun completeSlotCleanupSuccess(slot: ComponentSlot, attempt: CompletableFuture<Unit>) {
+        releaseSlotActivity(slot)
+        releaseSlotScratch(slot)
+        removeSlot(slot)
+        synchronized(slot.cleanupLock) {
+            if (slot.inFlight === attempt) slot.inFlight = null
+        }
+        attempt.complete(Unit)
+    }
+
+    private fun completeSlotCleanupFailure(
+        slot: ComponentSlot,
+        attempt: CompletableFuture<Unit>,
+        failure: Throwable
+    ) {
+        synchronized(slot.cleanupLock) {
+            if (slot.inFlight === attempt) slot.inFlight = null
+        }
+        attempt.completeExceptionally(failure)
+    }
+
+    private suspend fun awaitSlotFuture(attempt: CompletableFuture<Unit>) {
+        if (attempt.isDone) {
+            try {
+                attempt.get()
+            } catch (e: ExecutionException) {
+                throw unwrapSlotCleanupFailure(e)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw ShutdownIncompleteException("interrupted while awaiting slot cleanup confirmation", e)
+            }
+            return
+        }
+        suspendCancellableCoroutine<Unit> { continuation ->
+            attempt.whenComplete { _, error ->
+                if (!continuation.isActive) return@whenComplete
+                if (error != null) {
+                    continuation.resumeWithException(unwrapSlotCleanupFailure(error))
+                } else {
+                    continuation.resume(Unit)
+                }
+            }
+        }
+    }
+
+    private fun awaitSlotFutureBlocking(attempt: CompletableFuture<Unit>) {
+        try {
+            attempt.get()
+        } catch (e: ExecutionException) {
+            throw unwrapSlotCleanupFailure(e)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw ShutdownIncompleteException("interrupted while awaiting slot cleanup confirmation", e)
+        }
+    }
+
+    /**
+     * Runs [cleanup] once for [slot]. One caller owns the attempt inside a
+     * [NonCancellable] region; concurrent callers await the same future and
+     * observe the same success or exception. A failure clears the in-flight
+     * attempt so a later retry can run again, and resources/slot stay intact.
+     */
+    private suspend fun runSlotCleanup(slot: ComponentSlot, cleanup: suspend () -> Unit) {
+        val (attempt, owner) = claimSlotCleanup(slot)
+        if (!owner) {
+            awaitSlotFuture(attempt)
+            return
+        }
+        try {
+            withContext(NonCancellable) { cleanup() }
+            completeSlotCleanupSuccess(slot, attempt)
+        } catch (t: Throwable) {
+            completeSlotCleanupFailure(slot, attempt, t)
+            throw t
+        }
+    }
+
+    /**
+     * Blocking counterpart of [runSlotCleanup] for synchronous process paths
+     * (e.g. [runProcess]); both share the same in-flight future, success
+     * release order and failure retention.
+     */
+    private fun runSlotCleanupBlocking(slot: ComponentSlot, cleanup: () -> Unit) {
+        val (attempt, owner) = claimSlotCleanup(slot)
+        if (!owner) {
+            awaitSlotFutureBlocking(attempt)
+            return
+        }
+        try {
+            cleanup()
+            completeSlotCleanupSuccess(slot, attempt)
+        } catch (t: Throwable) {
+            completeSlotCleanupFailure(slot, attempt, t)
+            throw t
+        }
+    }
+
+    /** Waits for a stop already in flight for [slot], if any (watcher join). */
+    private suspend fun awaitSlotInFlight(slot: ComponentSlot) {
+        val attempt = synchronized(slot.cleanupLock) { slot.inFlight } ?: return
+        try {
+            awaitSlotFuture(attempt)
+        } catch (_: Throwable) {
+            // The stop owner reports/logs the incomplete cleanup; a watcher
+            // must never release state on its behalf.
+        }
+    }
+
+    /**
+     * one per-attempt one-shot host launch request. The request owns a
+     * fresh scratch scope and activity reservation from creation until either
+     * (a) ownership transfers to the published [slot] after fork, whose
+     * confirmed-only cleanup releases them, or (b) an unstarted request is
+     * released. [transferred] is set only after a process was actually forked;
+     * [released] makes the non-transferred release idempotent.
+     */
+    private class ProcessSlotRequest(
+        val workspaceId: String,
+        val component: String,
+        val kind: ComponentKind,
+        val scope: String,
+        val tmpDir: File,
+        val activityCounter: AtomicInteger,
+        val slot: ComponentSlot
+    ) {
+        val released = AtomicBoolean(false)
+        val transferred = AtomicBoolean(false)
+    }
+
+    private fun createProcessSlotRequest(
+        workspaceId: String,
+        prefix: String,
+        kind: ComponentKind = ComponentKind.EXEC
+    ): ProcessSlotRequest {
+        val scope = "$prefix-${UUID.randomUUID()}"
+        val tmp = bootstrapManager.scopedProotTmpDir(scope)
+        val counter = inflightExecs.computeIfAbsent(workspaceId) { AtomicInteger() }
+        val slot = ComponentSlot(
+            workspaceId = workspaceId,
+            component = "$prefix:$scope",
+            kind = kind,
+            scope = scope,
+            activityCounter = counter
+        )
+        dpkgHealthLock.withLockBlocking { counter.incrementAndGet() }
+        return ProcessSlotRequest(
+            workspaceId = workspaceId,
+            component = slot.component,
+            kind = kind,
+            scope = scope,
+            tmpDir = tmp,
+            activityCounter = counter,
+            slot = slot
+        )
+    }
+
+    private fun specWithAttemptTmp(spec: LaunchSpec, request: ProcessSlotRequest): LaunchSpec =
+        spec.copy(env = spec.env + ("PROOT_TMP_DIR" to request.tmpDir.absolutePath))
+
+    private fun releaseUntransferredProcessRequest(request: ProcessSlotRequest) {
+        if (request.transferred.get()) return
+        if (!request.released.compareAndSet(false, true)) return
+        releaseSlotActivity(request.slot)
+        releaseSlotScratch(request.slot)
+    }
+
+    /**
+     * Confirmed-only cleanup for a one-shot exec/probe slot. Missing or
+     * incomplete launch identity fails closed; the terminator must report a
+     * complete scan with no survivors and nothing unresolved. The JVM [Process]
+     * host is reaped only after that confirmation.
+     */
+    private fun terminateProcessSlot(slot: ComponentSlot) {
+        val identity = slot.identity
+        if (identity == null || !identity.isComplete) {
+            throw ShutdownIncompleteException(
+                "exec cleanup: no complete host identity for ${slot.component} in workspace ${slot.workspaceId}"
+            )
+        }
+        val report = terminator().terminate(
+            roots = listOf(identity),
+            graceMs = EXEC_TIMEOUT_STOP_GRACE_MS,
+            hardLimitMs = EXEC_TIMEOUT_STOP_HARD_LIMIT_MS
+        )
+        Logger.i(
+            TAG,
+            "exec containment: component=${slot.component} pid=${identity.pid} targets=${report.targets} " +
+                "term=${report.signalled} kill=${report.escalated} survivors=${report.survivors} " +
+                "unresolved=${report.unresolved} scansComplete=${report.scansComplete}"
+        )
+        if (!report.confirmed) {
+            throw ShutdownIncompleteException(
+                "exec cleanup unconfirmed for ${slot.component} in workspace ${slot.workspaceId} " +
+                    "(survivors=${report.survivors}, unresolved=${report.unresolved}, " +
+                    "scansComplete=${report.scansComplete})"
+            )
+        }
+        slot.process?.let { reapHost(it) }
+    }
+
+    /**
      * RN-003: workspaceId → rootfs path for which the full guest repair pass
      * has already succeeded in THIS process. A second terminal of the same
      * live workspace session does not need to repeat the idempotent host-side
@@ -185,11 +568,11 @@ class PRootContainerRuntime @Inject constructor(
      */
     private val repairConverged = ConcurrentHashMap<String, String>()
 
-    /** §1.98: one-shot latch so the full bootstrap forensics dump runs only on
+    /** one-shot latch so the full bootstrap forensics dump runs only on
      * the first terminal open of the process, not on every "New terminal". */
     private val bootstrapDiagnosticsDumped = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** §1.99: workspaces whose first-open exec forensics (incl. the blocking
+    /** workspaces whose first-open exec forensics (incl. the blocking
      * guest proot probe) have already run this process. Keyed by workspace so
      * the first open of EACH workspace still captures the cold-start dump;
      * additional terminals of the same workspace skip it. An entry is removed
@@ -197,7 +580,7 @@ class PRootContainerRuntime @Inject constructor(
     private val execForensicsDone = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /**
-     * LINEXA-PERF-009: one-shot exec signatures whose full argv has already
+     * one-shot exec signatures whose full argv has already
      * been dumped this process. A repeated command (a probe re-run, a feature
      * reconcile, a retry) logs a single summary line instead of the whole
      * block. Bounded: a guest that execs unbounded distinct commands must not
@@ -205,15 +588,15 @@ class PRootContainerRuntime @Inject constructor(
      */
     private val loggedLaunchSignatures = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    /** LINEXA-PERF-009: the launcher env is identical per process — dump once. */
+    /** the launcher env is identical per process — dump once. */
     private val launchEnvDumped = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    // §1.83: named guest daemons (Xvnc now, sshd later), keyed by (workspace, name).
-    // ConcurrentHashMap for the same §7/§8 cross-thread read guarantee as [sessions].
+    // named guest daemons (Xvnc now, sshd later), keyed by (workspace, name).
+    // ConcurrentHashMap for the same cross-thread read guarantee as [sessions].
     private val daemons = ConcurrentHashMap<Pair<String, String>, ManagedDaemon>()
     private val daemonsLock = Mutex()
 
-    // ── Phase 0 (2026-11-15): component-level process ownership ───────────
+    // component-level process ownership ───────────
     //
     // Before this model, a daemon stop or an exec timeout called
     // killRootfsProcesses(), which signalled every own-UID process whose
@@ -273,7 +656,7 @@ class PRootContainerRuntime @Inject constructor(
     // package manager use — and never fakes a uid transition in the caller.
     private val rootExecBridges = ConcurrentHashMap<String, RootExecBridge>()
 
-    // Transformation spec §8 — process supervision: every daemon's exit is
+    // Transformation spec — process supervision: every daemon's exit is
     // observed. An *unexpected* exit (crash or clean death with no stop in
     // flight) is reported to the [WorkspaceHealthRegistry] (degrading the
     // workspace, observable via RuntimeBinder) and mirrored in the trace;
@@ -282,22 +665,41 @@ class PRootContainerRuntime @Inject constructor(
     private fun watchDaemon(workspaceId: String, name: String, managed: ManagedDaemon) {
         activityWatchScope.launch {
             val exitCode = runCatching { managed.process.waitFor() }.getOrElse { -1 }
-            // Intentional stop (stopDaemon / restart / workspace teardown):
-            // the stopper already removed the entry and released the scope.
-            if (managed.stopping.get()) return@launch
-            // Pre-release audit fix (2026-09-02, finding RT-5): only remove
-            // the entry if it is still THIS daemon. The old unconditional
-            // remove raced a replacement: a daemon restarted between its
-            // predecessor's death and this watcher's wake-up had its map
-            // entry evicted from under it, losing stop/isDaemonAlive control
-            // of the live daemon.
-            daemonsLock.withLock {
-                if (daemons[workspaceId to name] === managed) {
-                    daemons.remove(workspaceId to name)
+            if (managed.stopping.get()) {
+                // An intentional stop owns map/scratch cleanup and only
+                // releases after confirmation; join any in-flight attempt
+                // instead of racing it with a duplicate release.
+                awaitSlotInFlight(managed.slot)
+                return@launch
+            }
+            // Unexpected exit: still confirm the component tree before
+            // removing the daemon entry or releasing its scratch scope.
+            managed.stopping.set(true)
+            val slot = managed.slot
+            val confirmed = try {
+                runSlotCleanup(slot) {
+                    withContext(Dispatchers.IO) { terminateDaemonSlot(slot, managed) }
+                }
+                true
+            } catch (t: Throwable) {
+                Logger.w(
+                    TAG,
+                    "§1.83 daemon '$name' unexpected-exit cleanup unconfirmed for $workspaceId: ${t.message}"
+                )
+                false
+            }
+            if (confirmed) {
+                daemonsLock.withLock {
+                    if (daemons[workspaceId to name] === managed) {
+                        daemons.remove(workspaceId to name)
+                    }
                 }
             }
-            bootstrapManager.releaseProotTmpDir(managed.scope)
-            val detail = "daemon '$name' exited unexpectedly (exit code $exitCode)"
+            val detail = if (confirmed) {
+                "daemon '$name' exited unexpectedly (exit code $exitCode)"
+            } else {
+                "daemon '$name' exited unexpectedly (exit code $exitCode); cleanup unconfirmed — state retained"
+            }
             Logger.w(TAG, "§1.83 $workspaceId: $detail — workspace degrades, keeps running")
             runtimeTrace.record(workspaceId, detail)
             healthRegistry.reportDegraded(
@@ -309,7 +711,7 @@ class PRootContainerRuntime @Inject constructor(
         }
     }
 
-    // ── F-6 (2026-08-25 audit): dpkg-lock safety registry ──────────────
+    // ── (2026-08-25 audit): dpkg-lock safety registry ──────────────
     //
     // The audit proved `ensureDpkgHealthy` could delete `var/lib/dpkg/lock*`
     // while another live guest process for the SAME workspace was mid-dpkg:
@@ -339,7 +741,7 @@ class PRootContainerRuntime @Inject constructor(
     // it in short bounded sections, so terminal startup cannot deadlock.
     private val liveSessions = ConcurrentHashMap<String, AtomicInteger>()
     private val inflightExecs = ConcurrentHashMap<String, AtomicInteger>()
-    private val dpkgHealthLock = Mutex()
+    private val dpkgHealthLock = ReentrantLock()
 
     // ── LX-2 (2026-08-29): single-owner workspace initialization ────────
     //
@@ -353,7 +755,7 @@ class PRootContainerRuntime @Inject constructor(
     // can all run at the same moment for the SAME workspace. The individual
     // ensure* repairs are idempotent but not interleaving-safe (temp-file
     // paths are fixed, read-modify-write sections are not atomic), and the
-    // F-6 dpkg-health consult must be atomic with activity registration.
+    //  dpkg-health consult must be atomic with activity registration.
     //
     // This per-workspace mutex makes initialization single-owner: at most
     // one openTerminal/exec/startDaemon at a time performs rootfs repairs
@@ -387,11 +789,11 @@ class PRootContainerRuntime @Inject constructor(
     // queued Linexa operation rather than fail.
 
 
-    /** F-6: watchers park on each session's awaitExit and release its slot. */
+    /** watchers park on each session's awaitExit and release its slot. */
     private val activityWatchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /**
-     * F-6: whether any guest process for [workspaceId] that could be running
+     * whether any guest process for [workspaceId] that could be running
      * dpkg/apt is live right now (an alive interactive terminal, or an
      * in-flight one-shot exec).
      */
@@ -411,6 +813,80 @@ class PRootContainerRuntime @Inject constructor(
         com.fem.linexa.domain.packagemanager.PackageOperationClassifier.isPackageOperation(command)
 
     /**
+     * identity gate for the automatic dpkg preflight.
+     *
+     * The idle-gated `dpkg --configure -a` preflight is a residual repair path
+     * outside the explicit coordinator. It may only run against the
+     * workspace's canonical rootfs and a verified active generation whose
+     * manifest binds to it. Any uncertainty (missing workspace, symlinked or
+     * foreign rootfs, legacy/corrupt generation, missing/mismatched manifest)
+     * returns false and the caller defers — it never repairs.
+     */
+    private fun automaticRepairIdentityVerified(
+        workspaceId: String,
+        rootfsPath: String
+    ): Boolean {
+        val base = fileManager.getWorkspaceBasePath(workspaceId)
+        val expectedRootfs = runCatching {
+            java.io.File(base, "rootfs").toPath().toRealPath().toString()
+        }.getOrNull() ?: return false
+        val actualRootfs = com.fem.linexa.domain.packagemanager.RootfsOperationIdentity
+            .canonicalRootfs(rootfsPath) ?: return false
+        if (expectedRootfs != actualRootfs) return false
+        val store = RootfsIntegrityStore(base)
+        val record = (RootfsGenerationManager(store).read(workspaceId) as? GenerationRead.Valid)
+            ?.record
+            ?: return false
+        if (record.status != GenerationStatus.ACTIVE &&
+            record.status != GenerationStatus.LEGACY_UNVERIFIED
+        ) {
+            return false
+        }
+        val manifest = store.readManifest()
+        return manifest is RootfsIntegrityStore.ManifestRead.Valid &&
+            manifest.manifest.generationId == record.generationId &&
+            record.manifestSha256 == manifest.sha256
+    }
+
+    /**
+     * the profile gate must check the RESOLVED identity, not only
+     * the caller's `asRoot` flag. A normal terminal whose guest account cannot
+     * be resolved falls back to `GuestIdentity.root()`; without this check a
+     * Restricted/Recommended workspace could open `-0` silently.
+     */
+    private suspend fun enforceRootEmulation(
+        workspaceId: String,
+        asRoot: Boolean,
+        identity: com.fem.linexa.service.runtime.container.GuestIdentity
+    ) {
+        if ((asRoot || identity.isRoot) && !rootEmulationAllowed(workspaceId)) {
+            val reason = if (asRoot) {
+                "Root emulation is disabled for workspace $workspaceId by its permission profile; " +
+                    "the Extended profile is required"
+            } else {
+                "Guest account could not be resolved; refusing fallback to emulated root " +
+                    "under the workspace permission profile"
+            }
+            Logger.w(TAG, reason)
+            runtimeTrace.record(workspaceId, reason)
+            throw SecurityException(reason)
+        }
+    }
+
+    /**
+     * Reads the workspace's current permission profile at the moment of use.
+     * A row that has no access attributes is pre-profile LEGACY, which keeps
+     * its historic root-emulation trust; every workspace installed through
+     * the current flow carries an explicit profile.
+     */
+    private suspend fun rootEmulationAllowed(workspaceId: String): Boolean {
+        val attributes = workspaceRepository.getById(workspaceId)?.attributes.orEmpty()
+        return WorkspaceAccessPolicy.rootEmulationAllowed(
+            WorkspaceAccessPolicy.fromAttributes(attributes).profile
+        )
+    }
+
+    /**
      * 2026-11-13: starts (idempotently) the guest `sudo` mailbox for
      * [workspaceId]. The bridge itself is Android-free; the privileged
      * execution is this class's existing [execInternal] root-emulated path,
@@ -422,8 +898,21 @@ class PRootContainerRuntime @Inject constructor(
      * unavailable bridge with actionable guidance instead of pretending
      * `sudo` worked.
      */
-    private fun ensureRootExecBridge(workspaceId: String, rootfsPath: String) {
+    private suspend fun ensureRootExecBridge(workspaceId: String, rootfsPath: String) {
         try {
+            // the mailbox executes guest commands with emulated
+            // uid 0. Starting it for Restricted/Recommended workspaces would
+            // let any guest process elevate without the user's consent, so
+            // the profile is checked in the operation layer, not only in UI.
+            if (!rootEmulationAllowed(workspaceId)) {
+                rootExecBridges.remove(workspaceId)?.stop()
+                Logger.i(TAG, "root-exec bridge withheld: profile requires Extended for $workspaceId")
+                runtimeTrace.record(
+                    workspaceId,
+                    "root-exec bridge withheld: permission profile does not allow root emulation"
+                )
+                return
+            }
             // A workspace re-import can move the rootfs; never let a stale
             // bridge keep polling the old tree.
             val existing = rootExecBridges[workspaceId]
@@ -451,6 +940,10 @@ class PRootContainerRuntime @Inject constructor(
                 )
             }
             bridge.start()
+        } catch (e: ShutdownIncompleteException) {
+            // teardown confirmation failures must never be swallowed
+            // into an open-terminal "fail-open" diagnostic path.
+            throw e
         } catch (e: Exception) {
             Logger.w(TAG, "root-exec bridge could not be started for $workspaceId: ${e.message}")
             runtimeTrace.record(workspaceId, "root-exec bridge start FAILED: ${e.message}")
@@ -462,7 +955,7 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     /**
-     * F-6: attaches the exit watcher that releases one live-session slot
+     * attaches the exit watcher that releases one live-session slot
      * when [session]'s child exits — for both natural exits and destroy().
      * The slot itself must already have been incremented by the caller
      * BEFORE the pty child was forked (see [openTerminal]): a slot registered
@@ -470,24 +963,30 @@ class PRootContainerRuntime @Inject constructor(
      * [execInternal] health check observes an empty registry while the
      * just-forked child is already able to run dpkg.
      */
-    private fun watchSessionActivity(session: PtySession) {
+    private fun watchSessionActivity(session: PtySession, slot: ComponentSlot) {
         activityWatchScope.launch {
             try {
                 session.awaitExit()
             } catch (_: Exception) {
-                // Session teardown raced us; the slot is released below either way.
+                // Session teardown raced us; the slot owns release below.
             } finally {
-                val remaining = liveSessions[session.workspaceId]?.decrementAndGet() ?: 0
-                // P0-1: a natural exit ends the interactive session just like
-                // an explicit terminal close, and that session may have
-                // mutated guest state (dpkg/apt, package installs, doctored
-                // files). Invalidate the one-shot convergence stamp with the
-                // last session so the next exec runs the full repair battery
-                // again — including F-6 stale-lock recovery, which must
-                // return once every guest process has ended. Keeping the
-                // stamp here made the lock recovery unreachable.
-                if (remaining <= 0) {
-                    guestConvergence.invalidate(session.workspaceId)
+                // While a stop owns this component, only confirmed cleanup
+                // may release the activity slot; a dead PRoot host can still
+                // leave live tracees. A natural exit releases immediately.
+                if (!slot.stopping.get() && slot.activityReleased.compareAndSet(false, true)) {
+                    val remaining = liveSessions[session.workspaceId]?.decrementAndGet() ?: 0
+                    // a natural exit ends the interactive session just
+                    // like an explicit terminal close, and that session may
+                    // have mutated guest state (dpkg/apt, package installs,
+                    // doctored files). Invalidate the one-shot convergence
+                    // stamp with the last session so the next exec runs the
+                    // full repair battery again — including stale-lock
+                    // recovery, which must return once every guest process
+                    // has ended. Keeping the stamp here made the lock
+                    // recovery unreachable.
+                    if (remaining <= 0) {
+                        guestConvergence.invalidate(session.workspaceId)
+                    }
                 }
             }
         }
@@ -496,7 +995,7 @@ class PRootContainerRuntime @Inject constructor(
     /**
      * Called before every launch so stale bootstrap symlinks self-heal.
      *
-     * §1.98 perf: [BootstrapManager.setup] runs the full layout self-heal +
+     *  perf: [BootstrapManager.setup] runs the full layout self-heal +
      * binary/manifest validation + host-terminfo install. On the FIRST launch
      * of the process it also dumps the expensive [BootstrapManager.diagnoseAll]
      * forensics (stats/reads every binary, symlink, loader and manifest to build
@@ -509,20 +1008,20 @@ class PRootContainerRuntime @Inject constructor(
      * and validation, only the forensics string is skipped. Diagnostics remain
      * available on demand (Settings → Debug) via [diagnoseAll].
      *
-     * **UI/UX Phase 7:** the dump is additionally gated on [DebugCapture]. §1.98
+     * **UI/UX:** the dump is additionally gated on [DebugCapture].
      * made it once-per-process; it was still built and stringified on that first
      * open for a user who has debug info off and can never read it — and building
      * it stats and reads every bundled binary, symlink, loader and manifest. The
      * latch is only consumed when capture is on, so enabling the toggle after a
      * launch still yields the dump on the next open rather than having silently
      * spent it.
-     * **§16.3.2:** `setup()` itself is now memoised per `BootstrapManager`
+     * ** `setup` itself is now memoised per `BootstrapManager`
      * instance (it is a `@Singleton`, so per process). The self-heal + validation
      * pass runs on the first call that converges cleanly and is skipped
      * afterwards, which matters here specifically: this function is reached from
      * `openTerminal`, `execInternal` **and** `startDaemon`, so a cold Desktop
      * start ran the whole pass several times before Xvnc was asked to start
-     * (audit §10.1/§10.2). Nothing about the *first* pass changed, and a pass
+     * (audit). Nothing about the *first* pass changed, and a pass
      * that reports any issue is not memoised, so a broken layout still self-heals
      * on the next launch. Callers that have themselves detected corruption use
      * `forceSetup()` instead; this one has not, so `setup()` is correct here.
@@ -535,7 +1034,7 @@ class PRootContainerRuntime @Inject constructor(
         try {
             bootstrapManager.setup()
             if (DebugCapture.isEnabled() && bootstrapDiagnosticsDumped.compareAndSet(false, true)) {
-                // §1.40: log full state once per process for device debugging.
+                // log full state once per process for device debugging.
                 Logger.d("ContainerRuntime", bootstrapManager.diagnoseAll())
             }
         } finally {
@@ -544,7 +1043,7 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     /**
-     * §1.27/§1.73: loads the workspace's persisted config.yaml once per
+     * loads the workspace's persisted config.yaml once per
      * launch (fail-open: a missing file is the default case, an unparseable
      * one is logged and ignored by [WorkspaceConfigParser.load]). Every
      * guest-authored override — env, launch shell/args, extra binds — is
@@ -555,63 +1054,60 @@ class PRootContainerRuntime @Inject constructor(
         configParser.load(File(fileManager.getWorkspaceBasePath(workspaceId), "config.yaml"))
 
     /**
-     * §1.82: whether the workspace's Shared Storage feature toggle is enabled
-     * for the next launch.
+     * publish the resolved policy's diagnostics through the same
+     * component-health registry the daemon watchers use, so a denied custom
+     * bind or a fail-closed policy is observable without logcat.
      *
-     * Resolves the effective per-workspace toggle exactly the way the UI does
-     * ([resolveFeatureToggles] over the built-in defaults), so the runtime and
-     * the Workspace detail screen can never disagree about whether `/mnt/shared`
-     * should be mounted. A missing persisted toggle (pre-§1.81 workspace, or a
-     * record read before import persisted one) resolves to the built-in default
-     * (`storage` = enabled), which is also the pre-§1.82 unconditional bind —
-     * so existing workspaces keep their shared mount unless the user explicitly
-     * turns the toggle off.
+     * Only non-INFO diagnostics degrade the workspace; Shared Storage being
+     * off by profile is a normal state, not a failure. The health detail is a
+     * comma-separated list of stable diagnostic code names plus the bind
+     * index — never prose and never a raw host path.
      */
-    private suspend fun isSharedStorageEnabled(workspaceId: String): Boolean {
-        val persisted = workspaceRepository.getById(workspaceId)?.featureToggles.orEmpty()
-        val effective = resolveFeatureToggles(WorkspaceContent.builtinFeatureDefaults, persisted)
-        return effective[FEATURE_STORAGE] ?: true
+    private fun reportLaunchPolicy(workspaceId: String, policy: WorkspaceLaunchPolicy) {
+        val degraded = policy.diagnostics.filter { it.severity != LaunchDiagnosticSeverity.INFO }
+        if (degraded.isEmpty()) {
+            healthRegistry.reportHealthy(workspaceId, WorkspaceHealthRegistry.COMPONENT_LAUNCH_POLICY)
+        } else {
+            healthRegistry.reportDegraded(
+                workspaceId,
+                WorkspaceHealthRegistry.COMPONENT_LAUNCH_POLICY,
+                degraded.joinToString(",") { diagnostic ->
+                    diagnostic.code.name + (diagnostic.bindIndex?.let { "#$it" } ?: "")
+                }
+            )
+        }
+
+        policy.diagnostics.forEach { diagnostic ->
+            val line = buildString {
+                append("launch-policy ").append(workspaceId)
+                append(" profile=").append(policy.profile.id)
+                append(" code=").append(diagnostic.code.name)
+                diagnostic.detailCode?.let { append(" detail=").append(it) }
+                diagnostic.bindIndex?.let { append(" bind=").append(it) }
+                diagnostic.guestPath?.let { append(" guest=").append(it) }
+                diagnostic.sourceRef?.let { append(" source=").append(it) }
+            }
+            when (diagnostic.severity) {
+                LaunchDiagnosticSeverity.INFO -> Logger.i(TAG, line)
+                LaunchDiagnosticSeverity.DEGRADED -> Logger.w(TAG, line)
+                LaunchDiagnosticSeverity.ERROR -> Logger.e(TAG, line)
+            }
+        }
     }
 
     /**
-     * Session Persistence: whether this workspace's terminals opt into the
-     * per-workspace tmux backend (create-or-reattach). Read from the same
-     * single source of truth as the Features tab ([FeatureSettings] over the
-     * Room `attributes` map), fail-open to OFF — the §1.76 direct
-     * PTY → proot → shell launch remains the default for every workspace
-     * that did not explicitly enable persistence.
-     */
-    private suspend fun isPersistenceEnabled(workspaceId: String): Boolean {
-        val attributes = workspaceRepository.getById(workspaceId)?.attributes.orEmpty()
-        return FeatureSettings.from(attributes).terminalPersistence
-    }
-
-    /**
-     * 2026-09 GPU work: whether this workspace's GPU toggle is on, resolved
-     * from the same single source of truth as every other feature (Room, via
-     * [resolveFeatureToggles] over the built-in defaults), so the launch path
-     * and the Features tab cannot disagree. Fails open to OFF — a corrupt
-     * metadata row must cost graphics acceleration, not the session.
-     */
-    private suspend fun isGpuEnabled(workspaceId: String): Boolean {
-        val persisted = workspaceRepository.getById(workspaceId)?.featureToggles.orEmpty()
-        val effective = resolveFeatureToggles(WorkspaceContent.builtinFeatureDefaults, persisted)
-        return effective[FEATURE_GPU] ?: false
-    }
-
-    /**
-     * Applies the workspace's persisted config.yaml env overrides (§1.27).
+     * Applies the workspace's persisted config.yaml env overrides.
      * Fail-open: a missing file is the default case (no overrides), an
      * unparseable one is logged and ignored by [WorkspaceConfigParser.load].
      *
-     * §1.49 (Issue 3 fix): a workspace's `linexa.env` is guest-authored
+     *  (Issue 3 fix): a workspace's `linexa.env` is guest-authored
      * content that can come from a user-imported rootfs archive, so it must
      * never be allowed to override host-infrastructure keys
      * ([BootstrapManager.HOST_ENV_KEYS]). Violating entries are dropped with
      * a clear per-key warning so the workspace author can see why their
      * override didn't take effect — enforcement is in code, not a comment.
      *
-     * §1.73: [config] is the same workspace config the launch shell/bind
+     * [config] is the same workspace config the launch shell/bind
      * overrides are read from, loaded once by the caller via
      * [loadWorkspaceConfig] — no second disk read.
      */
@@ -767,6 +1263,10 @@ class PRootContainerRuntime @Inject constructor(
                 markBoot(skipped = false)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: ShutdownIncompleteException) {
+                // an unconfirmed command teardown is not a first-boot
+                // failure to continue past — propagate it to the opener.
+                throw e
             } catch (e: Exception) {
                 // Fail-open: never block the terminal over declared init.
                 Logger.e(TAG, "first boot threw for $workspaceId — continuing ($context): ${e.message}", e)
@@ -782,7 +1282,7 @@ class PRootContainerRuntime @Inject constructor(
      * Issue #3 (2026-09-03): merges the image's DECLARED
      * `linexa.environment.variables` into the launch environment. Layered
      * BEFORE the config env so the workspace's own config.yaml still wins on
-     * a collision (§1.27 "config wins" semantics), and under the same
+     * a collision ("config wins" semantics), and under the same
      * HOST_ENV_KEYS guard — a declaration can never override host launcher
      * plumbing (PATH/HOME/LD_LIBRARY_PATH/…). variables were validated at
      * import (name shape, single-line values); a fail-open read at launch
@@ -814,7 +1314,7 @@ class PRootContainerRuntime @Inject constructor(
      * Layer ONE — guest env: after config env so a host-info value can never
      * be overridden by anything except an explicit future decision (the
      * `LINEXA_HOST_` prefix makes collisions impossible today), before any
-     * later launch-specific layer (F-7 noninteractive etc.).
+     * later launch-specific layer (noninteractive etc.).
      */
     private suspend fun applyHostInfoEnv(
         workspaceId: String,
@@ -849,7 +1349,7 @@ class PRootContainerRuntime @Inject constructor(
 
     /**
      * Layer TWO — /proc overlay refresh. Called AFTER the initializer's
-     * baseline R-6 synthetic snapshots at every site that has them; on the
+     * baseline synthetic snapshots at every site that has them; on the
      * strict session path failures abort exactly like a failed baseline
      * snapshot would ([openTerminal]), elsewhere they downgrade to legacy
      * content with a log.
@@ -878,17 +1378,17 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     /**
-     * §1.73 / RootFS finding 018: resolves the launch shell for [rootfsPath]
+     *  / RootFS finding 018: resolves the launch shell for [rootfsPath]
      * after applying the workspace's `linexa.launch.shell` override. The
      * override is an absolute guest path used verbatim (single argv token,
      * never shell-interpreted); without one, the default [resolveShellPath]
      * fallback (`/bin/bash` → `/usr/bin/bash` → `/bin/sh`) is preserved.
      *
-     * §1.118 inserts one step in the middle: the rootfs's declared
+     *  inserts one step in the middle: the rootfs's declared
      * `linexa.environment.shell`. Precedence is
      * `launch.shell` → `environment.shell` → probe, because the two declared
      * values mean different things — `launch.shell` is an explicit *override
-     * of launch behaviour* (§1.73's whole purpose), while
+     * of launch behaviour* ('s whole purpose), while
      * `environment.shell` states what the image's login shell **is**. A
      * statement of fact must not beat an explicit override, but it must beat
      * a guess.
@@ -946,9 +1446,9 @@ class PRootContainerRuntime @Inject constructor(
      * Detect which shell exists inside [rootfsPath]. Checks common locations
      * in priority order: `/bin/bash` → `/usr/bin/bash` → `/bin/sh`.
      *
-     * This avoids hardcoding `/bin/bash` (§1.1 default) which fails on
+     * This avoids hardcoding `/bin/bash` (default) which fails on
      * Alpine, minimal Fedora, and other rootfs images that ship only
-     * busybox ash. Every supported distro (§0 — Debian/Ubuntu/Arch/Fedora/Alpine)
+     * busybox ash. Every supported distro (— Debian/Ubuntu/Arch/Fedora/Alpine)
      * guarantees `/bin/sh`; bash is checked first for the full login
      * experience (bash history, prompt, profile), but `/bin/sh` is always
      * available as a fallback.
@@ -1021,15 +1521,78 @@ class PRootContainerRuntime @Inject constructor(
         rootfsPath: String,
         terminalId: String,
         asRoot: Boolean
+    ): PtySession = openTerminal(
+        workspaceId = workspaceId,
+        rootfsPath = rootfsPath,
+        terminalId = terminalId,
+        asRoot = asRoot,
+        persistenceRequest = false
+    )
+
+    /**
+     * the four-argument call above is the unchanged default (no
+     * per-launch persistence request). This overload is the one the launcher
+     * uses when an app's [com.fem.linexa.domain.launcher.AppLaunchProfile]
+     * asks to keep its session alive. The request is passed to the policy
+     * factory, which ORs it with the workspace's own opt-in; it can enable
+     * the tmux backend for this launch but never disable the workspace one.
+     */
+    override suspend fun openTerminal(
+        workspaceId: String,
+        rootfsPath: String,
+        terminalId: String,
+        asRoot: Boolean,
+        persistenceRequest: Boolean
+    ): PtySession {
+        // Fast-fail the shutdown gate BEFORE waiting on the per-workspace
+        // runtime mutex: a teardown holds that mutex for its whole duration
+        // (including bounded process containment), so a call arriving once the
+        // stop has committed must be refused immediately instead of queueing
+        // behind the teardown and racing it after the gate reopens.
+        check(workspaceId !in stoppingWorkspaces) {
+            "Workspace $workspaceId is stopping; refusing to open a new terminal"
+        }
+        return openTerminalLocked(workspaceId, rootfsPath, terminalId, asRoot, persistenceRequest)
+    }
+
+    private suspend fun openTerminalLocked(
+        workspaceId: String,
+        rootfsPath: String,
+        terminalId: String,
+        asRoot: Boolean,
+        persistenceRequest: Boolean
     ): PtySession = workspaceRuntimeLock(workspaceId).withLock {
+        // Shutdown gate: a stop that has already committed must never be raced
+        // by a new pty. Checked under the per-workspace lock, i.e. before any
+        // bootstrap/repair/fork work, so a create that lost the race to a stop
+        // fails deterministically instead of forking a tree the teardown's
+        // snapshot cannot see.
+        check(workspaceId !in stoppingWorkspaces) {
+            "Workspace $workspaceId is stopping; refusing to open a new terminal"
+        }
+        // a root terminal is guest privilege emulation. The
+        // permission profile is the authority, re-read at launch time, so a
+        // Restricted/Recommended workspace cannot open one through any entry
+        // point (Root Shell menu, as_root shortcut, or launcher profile).
+        if (asRoot && !rootEmulationAllowed(workspaceId)) {
+            val reason =
+                "Root emulation is disabled for workspace $workspaceId by its permission profile; " +
+                    "the Extended profile is required"
+            Logger.w(TAG, reason)
+            runtimeTrace.record(workspaceId, reason)
+            throw SecurityException(reason)
+        }
         val key = TerminalKey(workspaceId, terminalId)
         val t0 = System.currentTimeMillis()
+        // Diagnostic probes only receive the launch spec's rootfs path; keep
+        // the workspace association so probe slots are owned per workspace.
+        rememberRootfsWorkspace(workspaceId, rootfsPath)
         // Phase M0-A: bind this open to the workspace-start trace (or start a
         // terminal-open trace without E0 when this is an extra terminal).
         PerfTrace.beginTerminalOpen(workspaceId, terminalId)
         Logger.i(TAG, "CHAIN: ENTER openTerminal workspaceId=$workspaceId terminalId=$terminalId rootfs=$rootfsPath")
         runtimeTrace.record(workspaceId, "PRootContainerRuntime.openTerminal ENTER terminalId=$terminalId")
-        // §1.68: setup() runs the busybox --install + applet layer + 34-binary
+        // setup runs the busybox --install + applet layer + 34-binary
         // validation on the IO dispatcher, never on the RuntimeService Main
         // dispatcher this call arrives on — a slow/wedged busybox used to
         // block openTerminal before Running was ever set, keeping the Terminal
@@ -1039,19 +1602,36 @@ class PRootContainerRuntime @Inject constructor(
         runtimeTrace.record(workspaceId, "ensureBootstrap EXIT")
         PerfTrace.markPhase(workspaceId, terminalId, StartupEvent.E1)
         Logger.i(TAG, "CHAIN: ensureBootstrap done elapsed=${elapsed(t0)}")
-        // §1.48/§1.97: replace any prior session for THIS (workspace, terminal)
+        // replace any prior session for THIS (workspace, terminal)
         // key first (its scratch dir is released below), then create a fresh
         // per-session PROOT_TMP_DIR scope owned by this session. Each terminal
         // is an independent proot process with its own scratch scope, so a
         // second terminal in the same workspace cannot clobber the first's.
-        // §1.76: tmux is no longer part of the startup path (the pty executes
+        // tmux is no longer part of the startup path (the pty executes
         // proot directly), so there is no stale detached tmux server to kill
         // on open; the kill-server helper stays only for close/future
         // persistence.
-        sessions.remove(key)?.destroy()
+        //
+        // 2026-12-07 (terminal replacement lifecycle): a replaced session is
+        // retired through [retireSessionTree], not a bare `destroy()`. The old
+        // session stays registered until its component tree is confirmed
+        // gone: a failed retirement keeps the old terminal, its slot and its
+        // scratch scope intact and aborts the replacement.
+        val previous = sessions[key]
+        if (previous != null) {
+            runtimeTrace.record(workspaceId, "retiring replaced session for terminalId=$terminalId before reopen")
+            retireSessionTree(previous)
+            sessions.remove(key, previous)
+        }
+        if (hasPtySlot(workspaceId, terminalId)) {
+            throw ShutdownIncompleteException(
+                "terminal $terminalId in workspace $workspaceId still has an unresolved PTY component; " +
+                    "refusing to open a replacement"
+            )
+        }
         runtimeTrace.record(workspaceId, "replaced prior session (if any) for terminalId=$terminalId")
 
-        // §1.80: the guest rootfs must have a usable /tmp (drwxrwxrwt)
+        // the guest rootfs must have a usable /tmp (drwxrwxrwt)
         // BEFORE bash is launched. Distro tarballs (Debian/Ubuntu) omit
         // /tmp entirely — it is a tmpfs mount created at boot — so apt
         // failed with "unable to mkstemp /tmp/apt.sig: No such file or
@@ -1060,7 +1640,7 @@ class PRootContainerRuntime @Inject constructor(
         // failure aborts the session open the same way a missing rootfs
         // does, so a workspace with no usable /tmp never starts broken.
         //
-        // §1.145 (terminal-freeze fix): the four steps below are all blocking
+        //  (terminal-freeze fix): the four steps below are all blocking
         // filesystem IO and every one of them used to run on the *caller's*
         // dispatcher, which is `Dispatchers.Main` for BOTH entry points into
         // this function (TerminalsViewModel.viewModelScope, and the workspace
@@ -1165,7 +1745,7 @@ class PRootContainerRuntime @Inject constructor(
                 }
                 runtimeTrace.record(workspaceId, "ensureGuestTmp EXIT")
 
-                // F-5 (2026-08-25 audit): the guest's POSIX shm surface. Same
+                //  (2026-08-25 audit): the guest's POSIX shm surface. Same
                 // self-heal-before-launch shape as /tmp: existing/imported
                 // workspaces get /dev/shm on their next launch, fresh ones start
                 // clean from the installer's ENSURE_DEV_SHM step. Strict gate —
@@ -1178,7 +1758,7 @@ class PRootContainerRuntime @Inject constructor(
                 }
                 runtimeTrace.record(workspaceId, "ensureGuestDevShm EXIT")
 
-                // R-5 (2026-08-26 runtime parity audit): the guest's /run
+                //  (2026-08-26 runtime parity audit): the guest's /run
                 // surface. Same shape as /dev/shm: existing/imported workspaces
                 // self-heal at launch, fresh ones start clean from the
                 // installer's ENSURE_RUN step. Fail-open is NOT appropriate
@@ -1192,7 +1772,7 @@ class PRootContainerRuntime @Inject constructor(
                 }
                 runtimeTrace.record(workspaceId, "ensureGuestRun EXIT")
 
-                // R-6 (2026-08-26 runtime parity audit): the static
+                //  (2026-08-26 runtime parity audit): the static
                 // /proc/stat, /proc/uptime, /proc/loadavg, /proc/version,
                 // /proc/vmstat snapshots are NOT written here anymore. The
                 // strict host-overlay refresh below is the single owner of
@@ -1202,7 +1782,7 @@ class PRootContainerRuntime @Inject constructor(
                 // it. Fail-open exec/daemon paths keep the static set as
                 // their fallback when the host pull fails.
 
-                // 2026-08-27 expansion (Phase 15): the /usr/local/bin/
+                // 2026-08-27 expansion: the /usr/local/bin
                 // linexa-hostinfo viewer. Idempotent byte-compare + explicit
                 // 0755 — installed once per content change, self-heals on roots
                 // imported before this step existed.
@@ -1214,7 +1794,7 @@ class PRootContainerRuntime @Inject constructor(
                 runtimeTrace.record(workspaceId, "ensureGuestHostInfo EXIT")
 
                 // Host System Information layer (2026-08-26 track): replaces the
-                // synthetic R-6 content above with ANDROID-HOST-derived values
+                // synthetic content above with ANDROID-HOST-derived values
                 // (real core count, real uptime, real counters where the host
                 // reports them). Strict like the baseline: a workspace that cannot
                 // get coherent /proc overlays is treated like one whose other
@@ -1259,6 +1839,7 @@ class PRootContainerRuntime @Inject constructor(
                     preferredHome = guestEnv.home
                 )
                 val launchIdentity = resolveLaunchIdentity(rootfs, guestEnv, asRoot)
+                enforceRootEmulation(workspaceId, asRoot, launchIdentity.first)
                 guestIdentity = launchIdentity.first
                 resolvedGuestHome = launchIdentity.second
                 resolvedGuestUser = launchIdentity.third
@@ -1336,7 +1917,7 @@ class PRootContainerRuntime @Inject constructor(
                 }
                 runtimeTrace.record(workspaceId, "ensureGuestShellConfig EXIT")
 
-                // Phase 6b bug-fix: clean stale dpkg locks + detect partial state
+                //  bug-fix: clean stale dpkg locks + detect partial state
                 // before the session opens, so the user's `apt install` does not
                 // hit "Sub-process /usr/bin/dpkg returned an error code (1)" from
                 // a transaction that was killed mid-flight on a previous launch.
@@ -1346,13 +1927,13 @@ class PRootContainerRuntime @Inject constructor(
                 // block, so the scratch dir is already in place.
                 runtimeTrace.record(workspaceId, "ensureDpkgHealthy ENTER")
                 PerfCounters.repairOperation()
-                // F-6: lock cleanup is gated on the workspace having NO other live
+                // lock cleanup is gated on the workspace having NO other live
                 // guest activity — opening T1 must not delete dpkg locks under a
                 // dpkg running in T0. LX-2: the consult + the caller's recovery
                 // gate share the SAME idleness value, and both are computed under
                 // [dpkgHealthLock] so they are atomic against concurrent
-                // session/exec registration (see the F-6/LX-2 blocks above).
-                val (dpkgHealth, guestIdle) = dpkgHealthLock.withLock {
+                // session/exec registration (see the /LX-2 blocks above).
+                val (dpkgHealth, guestIdle) = dpkgHealthLock.withLockBlocking {
                     val idle = !hasLiveGuestActivity(workspaceId)
                     guestRootfsInitializer.ensureDpkgHealthy(
                         rootfs,
@@ -1360,7 +1941,7 @@ class PRootContainerRuntime @Inject constructor(
                         allowLockCleanup = idle
                     ) to idle
                 }
-                runtimeTrace.record(workspaceId, "ensureDpkgHealthy EXIT needsConfigure=${dpkgHealth.needsConfigure} freedLocks=${dpkgHealth.freedLocks} lowFreeSpace=${dpkgHealth.lowFreeSpace}")
+                runtimeTrace.record(workspaceId, "ensureDpkgHealthy EXIT needsConfigure=${dpkgHealth.needsConfigure} freedLocks=${dpkgHealth.freedLocks} lowFreeSpace=${dpkgHealth.lowFreeSpace} locksBusy=${dpkgHealth.locksBusy}")
                 // LX-4 (2026-09-01): make apt in the guest WAIT for a live
                 // apt/dpkg transaction instead of erroring with 'could not
                 // get lock' — the multi-session `apt update` in terminal A
@@ -1372,7 +1953,7 @@ class PRootContainerRuntime @Inject constructor(
                 dpkgHealth to guestIdle
                 }.also { (health, _) ->
                     repairConverged[workspaceId] = rootfsPath
-                    // P0-1: the same successful pass also satisfies the
+                    // the same successful pass also satisfies the
                     // one-shot exec battery, so the first File Manager /
                     // Package Manager operation after opening a terminal does
                     // not repeat it. A partial dpkg state does NOT mark: the
@@ -1392,6 +1973,7 @@ class PRootContainerRuntime @Inject constructor(
             // runs inside the IO context because it reads the guest's passwd.
             if (repairSkipped) {
                 val launchIdentity = resolveLaunchIdentity(rootfs, guestEnv, asRoot)
+                enforceRootEmulation(workspaceId, asRoot, launchIdentity.first)
                 guestIdentity = launchIdentity.first
                 resolvedGuestHome = launchIdentity.second
                 resolvedGuestUser = launchIdentity.third
@@ -1423,7 +2005,7 @@ class PRootContainerRuntime @Inject constructor(
                 }
             }
 
-            // §1.145: the tmp scope AND the health report (with its idleness
+            // the tmp scope AND the health report (with its idleness
             // gate) travel out together.
             Triple(
                 bootstrapManager.scopedProotTmpDir(prootTmpScope(workspaceId, terminalId)),
@@ -1438,7 +2020,7 @@ class PRootContainerRuntime @Inject constructor(
         // workspace session was already converged.
         PerfTrace.markPhase(workspaceId, terminalId, StartupEvent.E2, skipped = repairSkipped)
         try {
-            // Phase 6b bug-fix — pre-flight `dpkg --configure -a` when the
+            //  bug-fix — pre-flight `dpkg --configure -a` when the
             // health report said the guest's dpkg database was in a partial
             // state. Runs as a one-shot PRoot exec (separate process from the
             // interactive bash session that is about to open) so the user
@@ -1461,12 +2043,36 @@ class PRootContainerRuntime @Inject constructor(
             // workspace (dpkg's own fcntl locking keeps every intervening
             // user operation safe in the meantime).
             var dpkgPhaseSkipped = true
-            if (dpkgReport.needsConfigure && !guestIdle) {
+            // the automatic preflight is a residual repair path that
+            // runs OUTSIDE the explicit recovery coordinator. It may only act
+            // when the workspace, its canonical rootfs, its active generation
+            // and its manifest all bind. Anything less is a deferral, never a
+            // repair: the explicit recovery card remains the only place that
+            // can act on an unverified identity, and it refuses it too.
+            val automaticRepairTrusted =
+                !dpkgReport.needsConfigure || automaticRepairIdentityVerified(workspaceId, rootfsPath)
+            if (dpkgReport.needsConfigure && !automaticRepairTrusted) {
                 PerfCounters.dpkgRecoveryDeferred()
+                val notice = "dpkg --configure -a preflight BLOCKED for $workspaceId " +
+                    "(terminal $terminalId): workspace/rootfs/generation/manifest identity is " +
+                    "not verified — no automatic repair will run (LNX-034)"
+                Logger.w(TAG, notice)
+                runtimeTrace.record(workspaceId, "dpkg --configure -a preflight BLOCKED (unverified identity)")
+            } else if (dpkgReport.needsConfigure && (!guestIdle || dpkgReport.locksBusy)) {
+                PerfCounters.dpkgRecoveryDeferred()
+                val reason = if (dpkgReport.locksBusy) {
+                    "a live dpkg lock holder was detected (RFS-001)"
+                } else {
+                    "live guest activity may own the dpkg database"
+                }
                 val notice = "dpkg --configure -a preflight DEFERRED for $workspaceId (terminal $terminalId): " +
-                    "live guest activity may own the dpkg database — recovery will run at the next idle launch (LX-2)"
+                    "$reason — recovery will run at the next idle launch (LX-2)"
                 Logger.i(TAG, notice)
-                runtimeTrace.record(workspaceId, "dpkg --configure -a preflight DEFERRED (live guest activity)")
+                runtimeTrace.record(
+                    workspaceId,
+                    "dpkg --configure -a preflight DEFERRED " +
+                        (if (dpkgReport.locksBusy) "(live dpkg lock holder)" else "(live guest activity)")
+                )
             } else if (dpkgReport.needsConfigure) {
                 dpkgPhaseSkipped = false
                 PerfCounters.dpkgRecoveryInvoked()
@@ -1500,6 +2106,8 @@ class PRootContainerRuntime @Inject constructor(
                         Logger.i(TAG, "CHAIN: preflight dpkg --configure -a ok for $workspaceId")
                         runtimeTrace.record(workspaceId, "dpkg --configure -a preflight OK")
                     }
+                } catch (e: ShutdownIncompleteException) {
+                    throw e
                 } catch (e: Exception) {
                     Logger.e(TAG, "preflight dpkg --configure -a threw for $workspaceId — continuing: ${e.message}", e)
                     runtimeTrace.record(workspaceId, "dpkg --configure -a preflight THREW ${e.message}")
@@ -1523,7 +2131,7 @@ class PRootContainerRuntime @Inject constructor(
             // commands from becoming a launch-time hazard.
             runDeclaredFirstBootIfNeeded(workspaceId, rootfsPath, terminalId, declaredMetadata)
 
-            // §1.145 (terminal-freeze fix): argv/env construction is pure
+            //  (terminal-freeze fix): argv/env construction is pure
             // computation, but everything it *reads* is blocking IO, and all of
             // it used to run on the caller's Main dispatcher:
             //   * `loadWorkspaceConfig` reads and parses `config.yaml` off flash;
@@ -1535,19 +2143,19 @@ class PRootContainerRuntime @Inject constructor(
             // One IO hop covers the whole argv/env construction. `buildLaunchSpec`
             // itself is called with exactly the same arguments as before — no argv,
             // bind, env, ordering or shell-resolution change; only the thread it
-            // runs on. `isSharedStorageEnabled` (a Room read) is already a suspend
-            // call and keeps its position as the toggle source, so the runtime and
-            // the Workspace screen still cannot disagree. `config` is returned
-            // alongside the spec so the env merge below still uses the SINGLE
-            // load this launch performed (§1.73) rather than reading the file a
-            // second time.
-            val (baseSpec, config) = withContext(Dispatchers.IO) {
-                // §1.73: config.yaml is loaded ONCE for this launch and feeds
+            // runs on. replaces the old per-feature reads with ONE
+            // [WorkspaceLaunchPolicyFactory.resolve] call inside this same hop,
+            // so the terminal, exec, daemon and probe paths share one decision.
+            // `config` is returned alongside the spec so the env merge below
+            // still uses the SINGLE load this launch performed rather
+            // than reading the file a second time.
+            val (baseSpec, config, launchPolicy) = withContext(Dispatchers.IO) {
+                // config.yaml is loaded ONCE for this launch and feeds
                 // the shell override, the shell-args override and the extra
                 // binds below — the same fail-open load the env merge uses.
                 val loadedConfig = loadWorkspaceConfig(workspaceId)
                 val resolvedShell = resolveLaunchShell(rootfsPath, loadedConfig, workspaceId)
-                // §1.73: non-empty `linexa.launch.shellArgs` replaces the
+                // non-empty `linexa.launch.shellArgs` replaces the
                 // default; empty keeps the default behavior for the shell
                 // that was actually resolved. RN-01: `--login` is a GNU long
                 // option — Debian's dash rejects it and exits 2, so a bash-less
@@ -1556,6 +2164,11 @@ class PRootContainerRuntime @Inject constructor(
                 val shellArgs = loadedConfig?.launch?.shellArgs?.takeIf { it.isNotEmpty() }
                     ?: defaultLoginArgs(resolvedShell)
                 val extraBinds = loadedConfig?.launch?.bindMounts.orEmpty()
+                val policy = launchPolicyFactory.resolve(
+                    workspaceId = workspaceId,
+                    requestedBinds = extraBinds,
+                    persistenceRequest = persistenceRequest
+                )
                 if (loadedConfig?.launch?.hasOverrides == true) {
                     Logger.i(
                         "ContainerRuntime",
@@ -1566,36 +2179,40 @@ class PRootContainerRuntime @Inject constructor(
                     "ContainerRuntime",
                     "TERMINAL_CHAIN: openTerminal start workspaceId=$workspaceId terminalId=$terminalId rootfs=$rootfsPath shell=$resolvedShell tmuxAvailable=${launcher.isTmuxAvailable}"
                 )
-                launcher.buildLaunchSpec(
-                    rootfsPath,
-                    command = listOf(resolvedShell) + shellArgs,
-                    // Issue #4 (2026-09-03): the terminal opens in the
-                    // declared guest WORKSPACE (fallback-resolved inside the
-                    // repair section above), while HOME stays the declared
-                    // guest home. Previously both were the coupled `-w
-                    // /root` + `HOME=/root` default.
-                    workingDirectory = resolvedStartupDirectory,
-                    homeDirectory = resolvedGuestHome,
-                    userName = resolvedGuestUser,
-                    prootTmpDir = tmp.absolutePath,
-                    extraBindMounts = extraBinds,
-                    includeSharedStorage = isSharedStorageEnabled(workspaceId),
-                    // Issue #1 (2026-09-03): the interactive session's real
-                    // emulated account — `-0` becomes `--change-id=uid:gid`
-                    // for the linexa user (root stays `-0`), so `id`,
-                    // `whoami`, `$SHELL` and the `\u` prompt component all
-                    // resolve through /etc/passwd to the account that
-                    // ensureGuestUser guaranteed above.
-                    identity = guestIdentity,
-                    shellPathForEnv = resolvedShell
-                ) to loadedConfig
+                Triple(
+                    launcher.buildLaunchSpec(
+                        rootfsPath,
+                        command = listOf(resolvedShell) + shellArgs,
+                        // Issue #4 (2026-09-03): the terminal opens in the
+                        // declared guest WORKSPACE (fallback-resolved inside the
+                        // repair section above), while HOME stays the declared
+                        // guest home. Previously both were the coupled `-w
+                        // /root` + `HOME=/root` default.
+                        workingDirectory = resolvedStartupDirectory,
+                        homeDirectory = resolvedGuestHome,
+                        userName = resolvedGuestUser,
+                        prootTmpDir = tmp.absolutePath,
+                        launchPolicy = policy,
+                        // Issue #1 (2026-09-03): the interactive session's real
+                        // emulated account — `-0` becomes `--change-id=uid:gid`
+                        // for the linexa user (root stays `-0`), so `id`,
+                        // `whoami`, `$SHELL` and the `\u` prompt component all
+                        // resolve through /etc/passwd to the account that
+                        // ensureGuestUser guaranteed above.
+                        identity = guestIdentity,
+                        shellPathForEnv = resolvedShell
+                    ),
+                    loadedConfig,
+                    policy
+                )
             }
-            // §1.50: one-time-per-process seccomp probe so affected OEM
+            reportLaunchPolicy(workspaceId, launchPolicy)
+            // one-time-per-process seccomp probe so affected OEM
             // kernels get the documented fallback pre-applied to the PTY.
-            val seccompSafeSpec = resolveSeccompFallback(baseSpec)
+            val seccompSafeSpec = resolveSeccompFallback(baseSpec, workspaceId)
             runtimeTrace.record(workspaceId, "seccomp fallback resolve done (needsNoSeccomp=${BootstrapManager.needsNoSeccomp})")
             Logger.i(TAG, "CHAIN: seccomp fallback resolved needsNoSeccomp=${BootstrapManager.needsNoSeccomp} elapsed=${elapsed(t0)}")
-            // §1.76: tmux removed from the critical startup path. The pty
+            // tmux removed from the critical startup path. The pty
             // used to be attached to the tmux *client* (`tmux new-session -A
             // -s linexa <proot…>`), and that client exits (code 0) once the
             // tmux server accepts the session — closing the pty with it, so
@@ -1608,12 +2225,12 @@ class PRootContainerRuntime @Inject constructor(
             // explicit persistence feature, but nothing calls it at launch.
             //
             // Session Persistence: that future feature is now wired — as an
-            // EXPLICIT per-workspace opt-in ([isPersistenceEnabled] over
-            // `feature.terminal.persistence`, default OFF). Only a workspace
-            // that chose persistence is wrapped; the core path below still
-            // never sees tmux, and [isPersistenceEnabled] failing open to
-            // false keeps a corrupt metadata row on the proven path.
-            val persistenceRequested = isPersistenceEnabled(workspaceId)
+            // EXPLICIT per-workspace opt-in (the launch policy's persistence
+            // flag over `feature.terminal.persistence`, default OFF). Only a
+            // workspace that chose persistence is wrapped; the core path below
+            // still never sees tmux, and a corrupt metadata row resolving off
+            // keeps the workspace on the proven path.
+            val persistenceRequested = launchPolicy.persistence
             // 2026-09 GPU work: launch-path provisioning, before the PTY child
             // exists. Confirms (or starts) the workspace's host VirGL server
             // and returns the guest env — EMPTY unless the server is verified
@@ -1623,7 +2240,7 @@ class PRootContainerRuntime @Inject constructor(
             val gpuEnv = gpuSupervisor.provisionForLaunch(
                 workspaceId = workspaceId,
                 rootfsPath = rootfsPath,
-                enabled = isGpuEnabled(workspaceId)
+                enabled = launchPolicy.gpu
             )
             val envAppliedSpec = applyHostInfoEnv(
                 workspaceId,
@@ -1659,15 +2276,17 @@ class PRootContainerRuntime @Inject constructor(
             }
             Logger.d(
                 "ContainerRuntime",
-                "Opening PTY session for $workspaceId terminal=$terminalId: exec=${spec.executable} args=${spec.args.joinToString(" ").take(384)} envKeys=${spec.env.size} elapsed=${elapsed(t0)}"
+                // same rule as the CHAIN line below — redact before the
+                // length cut so a short proot argv cannot expose an export.
+                "Opening PTY session for $workspaceId terminal=$terminalId: exec=${spec.executable} args=${SecretRedaction.redact(spec.args.joinToString(" ")).take(384)} envKeys=${spec.env.size} elapsed=${elapsed(t0)}"
             )
-            // §1.68: the pty path forks through terminal-library's native
+            // the pty path forks through terminal-library's native
             // forkpty and never reaches runProcess(), so runProcess's FORENSIC
             // dumps don't cover it. Dump the full child-startup fact set here:
             // final argv, env (PATH/HOME/TERM/TMPDIR/PROOT_*), every path
             // on the exec chain (rootfs, tmux, shell, guest home dirs).
             //
-            // §1.99 (input-lag fix): this dump runs `probeGuestFilesystem` —
+            //  (input-lag fix): this dump runs `probeGuestFilesystem`
             // a FULL second blocking PRoot boot (`/bin/sh -c …`, up to
             // PROBE_TIMEOUT_SECONDS) plus ~20 on-caller-thread fingerprintPath
             // syscall batches. openTerminal's caller-side work runs on
@@ -1686,29 +2305,31 @@ class PRootContainerRuntime @Inject constructor(
             // same workspace skip it. The full dump remains available on demand
             // via Settings → Debug.
             //
-            // UI/UX Phase 7: also gated on DebugCapture. §1.99 bounded this to
+            // UI/UX: also gated on DebugCapture. bounded this to
             // once per workspace per process; that first run is still a full
             // second blocking PRoot boot plus ~20 syscall batches, on IO,
             // under the workspace runtime lock — paid for a report a user with debug
             // info off cannot read. The latch is only consumed when capture is
             // on, so enabling the toggle later still yields the forensics on the
             // next terminal open instead of finding the latch already spent.
-            // §1.145 (terminal-freeze fix): the ~20 `fingerprintPath` stat batches
+            //  (terminal-freeze fix): the ~20 `fingerprintPath` stat batches
             // that make up this dump ran on the caller's thread — only the nested
             // `probeGuestFilesystem` PRoot boot was already on IO. The whole dump
             // now runs on IO. It stays behind both existing gates (DebugCapture and
             // the once-per-workspace latch) and the latch is still only consumed
             // when capture is on, so gating behaviour is unchanged.
             if (DebugCapture.isEnabled() && execForensicsDone.putIfAbsent(workspaceId, true) == null) {
-                withContext(Dispatchers.IO) { logExecForensics(workspaceId, rootfsPath, spec) }
+                withContext(Dispatchers.IO) { logExecForensics(workspaceId, rootfsPath, spec, launchPolicy) }
             }
             Logger.i(
                 TAG,
-                "CHAIN: ENTER ptySessionFactory.create exec=${spec.executable} args=${spec.args.joinToString(" ").take(384)} elapsed=${elapsed(t0)}"
+                // redact BEFORE the 384-char cut so a secret cannot
+                // survive as a truncated fragment at the boundary.
+                "CHAIN: ENTER ptySessionFactory.create exec=${spec.executable} args=${SecretRedaction.redact(spec.args.joinToString(" ")).take(384)} elapsed=${elapsed(t0)}"
             )
             runtimeTrace.record(workspaceId, "PtySessionFactory.create ENTER (exec=${spec.executable}, tmux=${launcher.isTmuxAvailable})")
-            // §1.97/W6 gate: the pty child MUST be proot directly — never a
-            // tmux wrapper. tmux-as-pty-child was the §1.76 lifecycle
+            //  gate: the pty child MUST be proot directly — never a
+            // tmux wrapper. tmux-as-pty-child was the lifecycle
             // regression: the tmux *client* exits 0 once the server accepts
             // the session, closing the pty with it (terminal showed
             // "[exited]" while the detached server kept proot/bash alive
@@ -1727,7 +2348,7 @@ class PRootContainerRuntime @Inject constructor(
                 "refusing to run tmux as the core PTY child (executable=${spec.executable}); " +
                     "tmux is optional/non-core — use PRootLauncher.wrapWithTmux explicitly for the persistence backend"
             }
-            // §1.145 (terminal-freeze fix): this call — and ONLY this call — must
+            //  (terminal-freeze fix): this call — and ONLY this call — must
             // run on the app's MAIN Looper thread. It is not an oversight, and it
             // must not be moved to another dispatcher. Two independent properties
             // of the terminal module require the constructing thread to be the
@@ -1773,103 +2394,164 @@ class PRootContainerRuntime @Inject constructor(
             // point every pty creation passes through makes the contract hold for
             // ALL callers — current and future — deterministically, and keeps the
             // blocking host work around it on Dispatchers.IO exactly as before.
-            // F-6: count this terminal in the dpkg-lock safety registry
+            // count this terminal in the dpkg-lock safety registry
             // BEFORE the pty child is forked inside create() — the native
             // fork happens there, and a slot registered only afterwards
             // would leave a window in which a concurrent exec's health check
             // observes an empty registry while the child is already coming
             // up. Released by the awaitExit watcher attached below (natural
             // exit or destroy), or here if the open itself fails.
-            val sessionCounter = liveSessions
-                .computeIfAbsent(workspaceId) { AtomicInteger() }
-                .also { it.incrementAndGet() }
-            val session = try {
-                // CC-001: creation and registration are one ownership handoff.
-                // `withContext` onto a different dispatcher honours prompt
-                // cancellation: if the opener is cancelled while the pty child
-                // is being forked, the result is discarded and the catch below
-                // never sees the session — a live proot with four threads that
-                // no map references. Making the create hop NonCancellable keeps
-                // that window closed; the cancellation checkpoint after
-                // registration tears the pty down again if the caller is gone.
-                // Phase M0-A: async section (the create hop crosses dispatchers
-                // and may fork the child). Bound pty id is attached inside
-                // TermuxPtySession BEFORE this block runs.
-                val ptyTrace = PerfTrace.beginAsync("Linexa:ptyCreation")
-                try {
-                    withContext(sessionCreationDispatcher + NonCancellable) {
-                        ptySessionFactory.create(
-                            workspaceId = workspaceId,
-                            executable = spec.executable,
-                            args = spec.args,
-                            env = spec.env,
-                            // §1.75: HOST cwd for the forkpty child — deliberately NOT
-                            // spec.workingDirectory. That value is the GUEST cwd in argv
-                            // (`-w /root`, `HOME=/root`); the native forkpty chdirs on the
-                            // HOST before proot/tmux exec, and `/root` does not exist on
-                            // the Android host, so the guest path as host cwd killed the
-                            // child with chdir("/root") before anything ran. filesDir is a
-                            // guaranteed host directory; the guest still starts in /root
-                            // once proot is live. See PRootLauncher.hostPtyWorkingDirectory.
-                            workingDirectory = launcher.hostPtyWorkingDirectory,
-                            // 2026-08-29 (appearance fix): the guest's actual HOME
-                            // resolved to its HOST path (<rootfs><HOME>) — the terminal
-                            // layer reads its own `.termux/colors.properties` and
-                            // `.termux/font.ttf` from there. Only a String crosses this
-                            // seam; the container layer stays free of terminal imports.
-                            terminalConfigHome = spec.env["HOME"]?.let { home ->
-                                File(rootfsPath, home.removePrefix("/")).absolutePath
-                            }
-                        )
+            val sessionCounter = liveSessions.computeIfAbsent(workspaceId) { AtomicInteger() }
+            val sessionSlot = ComponentSlot(
+                workspaceId = workspaceId,
+                component = "pty:$terminalId",
+                kind = ComponentKind.PTY,
+                activityCounter = sessionCounter
+            )
+            sessionSlot.terminalId = terminalId
+            var slotPublished = false
+            var activityIncremented = false
+            var createdSession: PtySession? = null
+            var createFailure: Throwable? = null
+            var gateClosedAfterCreate = false
+            // CC-001: creation and registration are one ownership handoff.
+            // `withContext` onto a different dispatcher honours prompt
+            // cancellation: if the opener is cancelled while the pty child
+            // is being forked, the result is discarded and the catch below
+            // never sees the session — a live proot with four threads that
+            // no map references. Making the create hop NonCancellable keeps
+            // that window closed; the cancellation checkpoint after
+            // registration tears the pty down again if the caller is gone.
+            // Phase M0-A: async section (the create hop crosses dispatchers
+            // and may fork the child). Bound pty id is attached inside
+            // TermuxPtySession BEFORE this block runs.
+            val ptyTrace = PerfTrace.beginAsync("Linexa:ptyCreation")
+            try {
+                withContext(sessionCreationDispatcher + NonCancellable) {
+                    // Re-check the shutdown gate and publish the slot under the
+                    // launch lock immediately before the fork, so a workspace
+                    // stop either refuses this launch or snapshots this slot —
+                    // it can never miss a fork that happens after its snapshot.
+                    workspaceLaunchLock(workspaceId).withLockBlocking {
+                        check(workspaceId !in stoppingWorkspaces) {
+                            "Workspace $workspaceId is stopping; refusing to open a new terminal"
+                        }
+                        dpkgHealthLock.withLockBlocking {
+                            sessionCounter.incrementAndGet()
+                        }
+                        activityIncremented = true
+                        publishSlot(sessionSlot)
+                        slotPublished = true
                     }
-                } finally {
-                    PerfTrace.endAsync("Linexa:ptyCreation", ptyTrace)
+                    val session = ptySessionFactory.create(
+                        workspaceId = workspaceId,
+                        executable = spec.executable,
+                        args = spec.args,
+                        env = spec.env,
+                        // HOST cwd for the forkpty child — deliberately NOT
+                        // spec.workingDirectory. That value is the GUEST cwd in argv
+                        // (`-w /root`, `HOME=/root`); the native forkpty chdirs on the
+                        // HOST before proot/tmux exec, and `/root` does not exist on
+                        // the Android host, so the guest path as host cwd killed the
+                        // child with chdir("/root") before anything ran. filesDir is a
+                        // guaranteed host directory; the guest still starts in /root
+                        // once proot is live. See PRootLauncher.hostPtyWorkingDirectory.
+                        workingDirectory = launcher.hostPtyWorkingDirectory,
+                        // 2026-08-29 (appearance fix): the guest's actual HOME
+                        // resolved to its HOST path (<rootfs><HOME>) — the terminal
+                        // layer reads its own `.termux/colors.properties` and
+                        // `.termux/font.ttf` from there. Only a String crosses this
+                        // seam; the container layer stays free of terminal imports.
+                        terminalConfigHome = spec.env["HOME"]?.let { home ->
+                            File(rootfsPath, home.removePrefix("/")).absolutePath
+                        }
+                    )
+                    createdSession = session
+                    workspaceLaunchLock(workspaceId).withLockBlocking {
+                        sessionSlot.identity = session.processIdentity
+                        sessionSlot.ptySession = session
+                        sessionSlot.terminalId = terminalId
+                        sessionSlot.scope = prootTmpScope(workspaceId, terminalId)
+                        sessions[key] = session
+                        gateClosedAfterCreate =
+                            workspaceId in stoppingWorkspaces || sessionSlot.stopping.get()
+                    }
                 }
-            } catch (e: Exception) {
-                sessionCounter.decrementAndGet()
-                throw e
+            } catch (t: Throwable) {
+                createFailure = t
+            } finally {
+                PerfTrace.endAsync("Linexa:ptyCreation", ptyTrace)
             }
+            val created = createdSession
+            if (created == null) {
+                // Failure before a session was forked: remove the pre-fork
+                // slot and release only its activity reservation. The scratch
+                // scope is released by the outer catch.
+                workspaceLaunchLock(workspaceId).withLockBlocking {
+                    if (slotPublished && sessionSlot.ptySession == null) {
+                        removeSlot(sessionSlot)
+                        releaseSlotActivity(sessionSlot)
+                    } else if (!slotPublished && activityIncremented) {
+                        releaseSlotActivity(sessionSlot)
+                    }
+                }
+                throw createFailure
+                    ?: ShutdownIncompleteException("PTY factory returned no session for $workspaceId/$terminalId")
+            }
+            if (createFailure != null) {
+                // A session exists even though the create hop threw (e.g.
+                // cancellation on context exit). Restore the slot's ownership
+                // data so the confirmed-only retirement below can address it.
+                workspaceLaunchLock(workspaceId).withLockBlocking {
+                    sessionSlot.identity = created.processIdentity
+                    sessionSlot.ptySession = created
+                    sessionSlot.terminalId = terminalId
+                    sessionSlot.scope = prootTmpScope(workspaceId, terminalId)
+                    sessions[key] = created
+                }
+            }
+            val session = created
             // Phase M0-A (E5): the pty exists (the child was forked inside
             // create). Only the first E5 per workspace record is retained.
             PerfTrace.markPhase(workspaceId, terminalId, StartupEvent.E5, ptyId = session.id)
             runtimeTrace.record(workspaceId, "PtySessionFactory.create EXIT pid=${session.pid} isAlive=${session.isAlive}")
             Logger.i(TAG, "CHAIN: ptySessionFactory.create RETURNED pid=${session.pid} isAlive=${session.isAlive} elapsed=${elapsed(t0)}")
-            sessions[key] = session
-            // CC-001: the pty now exists. If the caller was cancelled during
-            // the (non-cancellable) create hop, it must not survive as an
-            // unowned session: unregister it, release the pre-registered
-            // dpkg-lock slot and destroy it before propagating cancellation.
-            // No watcher is attached yet, so this decrement is the only one.
-            if (!currentCoroutineContext().isActive) {
-                sessions.remove(key, session)
-                sessionCounter.decrementAndGet()
-                try {
-                    session.destroy()
-                } catch (_: Exception) {
-                    // Best effort: the session is already unreachable.
-                }
-                currentCoroutineContext().ensureActive()
-            }
             // RN-004: everything after registration must either succeed or
-            // hand the pty back. A failure here used to leave a live proot in
-            // `sessions` while the caller was told the open failed and the
-            // scratch directory was already removed.
+            // hand the pty back. A failure here must retire the whole
+            // component tree confirmed-only and remove the session record
+            // only after confirmation; an unconfirmed retirement keeps the
+            // session/slot/scratch intact and propagates.
             try {
+                if (createFailure != null) throw createFailure
+                if (gateClosedAfterCreate) {
+                    throw IllegalStateException(
+                        "Workspace $workspaceId is stopping; refusing to keep a terminal opened during teardown"
+                    )
+                }
+                // CC-001: the pty now exists. If the caller was cancelled during
+                // the (non-cancellable) create hop, it must not survive as an
+                // unowned session: retire it confirmed-only, unregister it, and
+                // propagate cancellation.
+                if (!currentCoroutineContext().isActive) {
+                    retireSessionTree(session)
+                    sessions.remove(key, session)
+                    currentCoroutineContext().ensureActive()
+                }
                 // 2026-11-13: the terminal's shell can now invoke the guest
                 // `sudo` helper. Start the mailbox only after the pty is live so
                 // the first prompt never races a request without a reader.
                 ensureRootExecBridge(workspaceId, rootfsPath)
-                // F-6: the pty child (a PRoot that could run dpkg at any moment)
+                // the pty child (a PRoot that could run dpkg at any moment)
                 // is live — attach the watcher that releases its pre-registered
                 // slot on natural exit or destroy().
-                watchSessionActivity(session)
+                watchSessionActivity(session, sessionSlot)
             } catch (e: Exception) {
-                sessions.remove(key, session)
-                sessionCounter.decrementAndGet()
-                try {
-                    session.destroy()
-                } catch (_: Exception) {
-                    // Best effort: the session is already unregistered.
+                if (e is ShutdownIncompleteException) throw e
+                if (sessions[key] === session) {
+                    // Confirmed-only retirement: throws and retains everything
+                    // when the component tree could not be confirmed gone.
+                    retireSessionTree(session)
+                    sessions.remove(key, session)
                 }
                 throw e
             }
@@ -1886,9 +2568,11 @@ class PRootContainerRuntime @Inject constructor(
             runtimeTrace.record(workspaceId, "openTerminal FAILURE ${e::class.simpleName}: ${e.message}")
             Logger.i(TAG, "CHAIN: openTerminal FAILURE ${e::class.simpleName}: ${e.message} elapsed=${elapsed(t0)}")
             // Nothing owns the scratch scope yet — drop it so a failed open
-            // never leaves a stale PROOT_TMP_DIR behind.
+            // never leaves a stale PROOT_TMP_DIR behind. Never release scratch
+            // when shutdown is unconfirmed or a live PTY slot still owns it:
+            // that scratch may still be in use by the unresolved process tree.
             //
-            // §1.145 (terminal-freeze fix): `releaseProotTmpDir` is a
+            //  (terminal-freeze fix): `releaseProotTmpDir` is a
             // `deleteRecursively()`, so it moves off Main with the rest of the
             // scratch-dir work. `NonCancellable` is load-bearing and not
             // defensive padding: `catch (e: Exception)` also catches
@@ -1899,8 +2583,10 @@ class PRootContainerRuntime @Inject constructor(
             // ran; this keeps that guarantee exactly. It does not make anything
             // else uncancellable and does not touch the `throw e` below, so the
             // failure still propagates to the caller unchanged.
-            withContext(NonCancellable + Dispatchers.IO) {
-                bootstrapManager.releaseProotTmpDir(prootTmpScope(workspaceId, terminalId))
+            if (e !is ShutdownIncompleteException && !hasPtySlot(workspaceId, terminalId)) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    bootstrapManager.releaseProotTmpDir(prootTmpScope(workspaceId, terminalId))
+                }
             }
             throw e
         }
@@ -1910,7 +2596,7 @@ class PRootContainerRuntime @Inject constructor(
         sessions[TerminalKey(workspaceId, terminalId)]
 
     /**
-     * §1.68: full child-startup forensics for the PTY launch path.
+     * full child-startup forensics for the PTY launch path.
      *
      * `runProcess()` already dumps argv/env/path-metadata for one-shot execs,
      * but the pty path goes straight through `PtySessionFactory` →
@@ -1926,7 +2612,12 @@ class PRootContainerRuntime @Inject constructor(
      * [probeGuestFilesystem]) — a host `File.exists("/root")` answers about
      * the Android host filesystem and always lies about guest content.
      */
-    private suspend fun logExecForensics(workspaceId: String, rootfsPath: String, spec: LaunchSpec) {
+    private suspend fun logExecForensics(
+        workspaceId: String,
+        rootfsPath: String,
+        spec: LaunchSpec,
+        launchPolicy: WorkspaceLaunchPolicy
+    ) {
         val lines = mutableListOf<String>()
         val fullArgv = listOf(spec.executable) + spec.args
         lines += "=== FORENSIC: PTY child full argv (§1.68) ==="
@@ -1980,7 +2671,7 @@ class PRootContainerRuntime @Inject constructor(
         lines += fingerprintPath("host /tmp (tmux socket/lock dir)", File("/tmp"))
 
         lines += "=== FORENSIC: GUEST filesystem (§1.68) — probed inside the rootfs via proot, no host File.exists ==="
-        lines += probeGuestFilesystem(rootfsPath, spec)
+        lines += probeGuestFilesystem(rootfsPath, spec, launchPolicy)
 
         val report = lines.joinToString("\n")
         Logger.i(TAG, report)
@@ -1988,14 +2679,14 @@ class PRootContainerRuntime @Inject constructor(
         runtimeTrace.record(workspaceId, "exec forensics (${report.length} chars):\n${report.take(2400)}")
     }
 
-    /** §1.68: candidate host terminfo dirs from the ambient TERMINFO/TERMINFO_DIRS env (search order per terminfo(5)). */
+    /** candidate host terminfo dirs from the ambient TERMINFO/TERMINFO_DIRS env (search order per terminfo(5)). */
     private fun hostTerminfoPaths(ambient: Map<String, String>): List<String> = buildList {
         ambient["TERMINFO"]?.takeIf { it.isNotEmpty() }?.let(::add)
         ambient["TERMINFO_DIRS"]?.takeIf { it.isNotEmpty() }?.split(":")?.forEach { if (it.isNotEmpty()) add(it) }
     }
 
     /**
-     * §1.68: probe guest paths INSIDE the rootfs by actually running them
+     * probe guest paths INSIDE the rootfs by actually running them
      * through proot itself — never with host `java.io.File.exists`.
      *
      * Launches the same proot binary/argv builder as the real session
@@ -2009,7 +2700,11 @@ class PRootContainerRuntime @Inject constructor(
      * evidence. Bounded by [PROBE_TIMEOUT_SECONDS] and dispatched to IO so a
      * wedged proot can't stall a caller on the UI dispatcher.
      */
-    private suspend fun probeGuestFilesystem(rootfsPath: String, spec: LaunchSpec): String {
+    private suspend fun probeGuestFilesystem(
+        rootfsPath: String,
+        spec: LaunchSpec,
+        launchPolicy: WorkspaceLaunchPolicy
+    ): String {
         val probeScript = """
             for p in /root /bin/bash /usr/bin/bash /bin/sh /etc/passwd /tmp /usr/share/terminfo /usr/share/terminfo/x/xterm-256color /etc/terminfo /lib/terminfo; do
               if [ -e "${'$'}p" ]; then
@@ -2019,14 +2714,29 @@ class PRootContainerRuntime @Inject constructor(
             done
             echo "guest env: TERM=${'$'}TERM HOME=${'$'}HOME PWD=${'$'}(pwd)"
         """.trimIndent()
+        val probeWorkspaceId = workspaceIdForRootfs(rootfsPath) ?: workspaceIdForSpec(spec)
+        if (probeWorkspaceId == null) {
+            // A diagnostic fork without a workspace owner could never be
+            // addressed by shutdown; skip it rather than launch untracked.
+            return "  guest probe skipped: workspace identity unavailable for rootfs"
+        }
+        // the probe is its own tracked PRoot component with fresh probe
+        // scratch. It never reuses or releases the parent terminal's scope.
+        val probeRequest = createProcessSlotRequest(probeWorkspaceId, "probe")
         val probeSpec = try {
             launcher.buildLaunchSpec(
                 rootfsPath = rootfsPath,
                 command = listOf("/bin/sh", "-c", probeScript),
                 workingDirectory = "/",
-                prootTmpDir = spec.env["PROOT_TMP_DIR"].orEmpty()
+                prootTmpDir = probeRequest.tmpDir.absolutePath,
+                // the probe uses the SAME resolved policy as the
+                // launch it diagnoses. A disabled Shared Storage toggle (or a
+                // rejected custom bind) must not reappear in the probe, or the
+                // probe would expose host paths the real guest never sees.
+                launchPolicy = launchPolicy
             )
         } catch (e: Exception) {
+            releaseUntransferredProcessRequest(probeRequest)
             return "  guest probe build failed: ${e::class.simpleName}: ${e.message}"
         }
         val seccompSafe = if (BootstrapManager.needsNoSeccomp) {
@@ -2034,8 +2744,17 @@ class PRootContainerRuntime @Inject constructor(
         } else {
             probeSpec
         }
-        val result = withContext(Dispatchers.IO) {
-            runProcess(seccompSafe, timeoutSeconds = PROBE_TIMEOUT_SECONDS)
+        val result = try {
+            withContext(Dispatchers.IO) {
+                runProcess(
+                    probeRequest,
+                    specWithAttemptTmp(seccompSafe, probeRequest),
+                    timeoutSeconds = PROBE_TIMEOUT_SECONDS
+                )
+            }
+        } catch (t: Throwable) {
+            releaseUntransferredProcessRequest(probeRequest)
+            throw t
         }
         val probeOut = result.output.trim().lines()
             .filter { it.isNotBlank() }
@@ -2053,47 +2772,98 @@ class PRootContainerRuntime @Inject constructor(
     override suspend fun closeTerminal(workspaceId: String, terminalId: String) {
         val key = TerminalKey(workspaceId, terminalId)
         workspaceRuntimeLock(workspaceId).withLock {
-            var closed: PtySession? = null
-            val noRemaining = sessionsLock.withLock {
-                closed = sessions.remove(key)
-                sessions.keys.none { it.workspaceId == workspaceId }
+            // Do not remove the session record before retirement is confirmed:
+            // an unconfirmed teardown must leave `sessions`, the component
+            // slot, activity and scratch intact for a retry.
+            val slot = componentSlots[workspaceId]?.get("pty:$terminalId")
+            val session = sessions[key] ?: slot?.ptySession
+            if (session != null) {
+                // SS-001: PRoot is a tracer and its tracees are ordinary host
+                // processes. SIGHUP/SIGTERM to the pty child are ignored by PRoot,
+                // and killing only that child (destroy()'s escalation) reparents
+                // the guest bash and every job it started to init. Snapshot and
+                // terminate the component tree BEFORE destroy() can kill the
+                // child — once it is gone the PPID chain no longer exists.
+                retireSessionTree(session)
+                sessions.remove(key, session)
             }
-            // SS-001: PRoot is a tracer and its tracees are ordinary host
-            // processes. SIGHUP/SIGTERM to the pty child are ignored by PRoot,
-            // and killing only that child (destroy()'s escalation) reparents
-            // the guest bash and every job it started to init. Snapshot and
-            // terminate the component tree BEFORE destroy() can kill the
-            // child — once it is gone the PPID chain no longer exists.
-            closed?.let { session ->
-                withContext(NonCancellable + Dispatchers.IO) { terminatePtyTree(session) }
+            if (hasPtySlot(workspaceId, terminalId)) {
+                throw ShutdownIncompleteException(
+                    "terminal $terminalId in workspace $workspaceId still has an unresolved PTY component"
+                )
             }
-            closed?.destroy()
+            val noRemaining = sessions.keys.none { it.workspaceId == workspaceId }
             // SS-001: do not delete the terminal's scratch tree while its proot
-            // may still be exiting. destroy() sends SIGHUP first and escalates
-            // to SIGKILL after a bounded grace; wait for the exit signal here
-            // (off Main) and release only afterwards.
+            // may still be exiting; retireSessionTree() waited (bounded) for the
+            // exit signal, so release only afterwards.
             withContext(NonCancellable + Dispatchers.IO) {
-                val session = closed
-                if (session != null) {
-                    withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS) { session.awaitExit() }
-                }
                 // 2026-11-13: no shell remains that could issue a `sudo`, so stop
                 // the mailbox and remove its marker. The manager may immediately
-                // open a replacement terminal (§1.106); that open starts it again.
+                // open a replacement terminal; that open starts it again.
                 if (noRemaining) stopRootExecBridge(workspaceId)
                 // RN-003: no live terminal remains in this workspace session,
                 // so the next open must run the full self-healing pass again.
                 if (noRemaining) {
                     repairConverged.remove(workspaceId)
-                    // P0-1: the interactive session is over and may have
+                    // the interactive session is over and may have
                     // mutated guest state; the next exec re-converges.
                     guestConvergence.invalidate(workspaceId)
                 }
-                // §1.48/§1.97: this terminal owned its own PROOT_TMP_DIR scope —
+                // this terminal owned its own PROOT_TMP_DIR scope
                 // release it now that this terminal's process is gone. Other
                 // terminals in the same workspace keep their scopes.
-                bootstrapManager.releaseProotTmpDir(prootTmpScope(workspaceId, terminalId))
+                if (!hasPtySlot(workspaceId, terminalId)) {
+                    bootstrapManager.releaseProotTmpDir(prootTmpScope(workspaceId, terminalId))
+                }
             }
+        }
+    }
+
+    /**
+     * Retire a pty this runtime is about to drop from its bookkeeping — a
+     * replaced terminal (replace-on-open) or a session whose open is being
+     * rolled back. Never a bare `destroy()`: PRoot's tracees are ordinary host
+     * processes that reparent and keep running after the tracer dies, and once
+     * the session is out of [sessions] nothing else can find them.
+     *
+     * Bounded (terminator grace + hard limit, then the bounded pty-exit wait)
+     * and cancellation-insulated, like [closeTerminal]. Confirmed-only: any
+     * missing/incomplete identity, non-confirmed termination report, destroy
+     * failure or exit-wait timeout throws [ShutdownIncompleteException] and
+     * leaves the session's slot/activity/scratch intact.
+     */
+    private suspend fun retireSessionTree(session: PtySession) {
+        val retire: suspend () -> Unit = {
+            withContext(NonCancellable + Dispatchers.IO) {
+                terminatePtyTree(session)
+                try {
+                    session.destroy()
+                } catch (e: ShutdownIncompleteException) {
+                    throw e
+                } catch (e: Throwable) {
+                    throw ShutdownIncompleteException("destroying pty ${session.id} failed", e)
+                }
+                val exitCode = try {
+                    withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS) { session.awaitExit() }
+                } catch (e: ShutdownIncompleteException) {
+                    throw e
+                } catch (e: Throwable) {
+                    throw ShutdownIncompleteException("awaiting pty ${session.id} exit failed", e)
+                }
+                if (exitCode == null) {
+                    throw ShutdownIncompleteException(
+                        "pty ${session.id} did not confirm exit within ${TERMINAL_EXIT_GRACE_MS}ms"
+                    )
+                }
+                Logger.i(TAG, "close: pty ${session.id} confirmed exited code=$exitCode")
+            }
+        }
+        val slot = findSlotForSession(session)
+        if (slot != null) {
+            slot.stopping.set(true)
+            runSlotCleanup(slot) { retire() }
+        } else {
+            retire()
         }
     }
 
@@ -2106,17 +2876,19 @@ class PRootContainerRuntime @Inject constructor(
      * so nothing can reparent away between the snapshot and the kill. The
      * grace is short on purpose: PRoot and an interactive bash both ignore
      * SIGTERM, so the bounded escalation is what actually reaps them.
+     *
+     * Missing/incomplete identity or an unconfirmed report throws
+     * [ShutdownIncompleteException] — the tree is never declared gone without
+     * complete scans and an empty survivor/unresolved set.
      */
     private fun terminatePtyTree(session: PtySession) {
         val identity = session.processIdentity
-        if (identity == null) {
-            Logger.w(
-                TAG,
-                "close: no host identity for ${session.id}; tree teardown falls back to the runtime sweep"
+        if (identity == null || !identity.isComplete) {
+            throw ShutdownIncompleteException(
+                "close: no complete host identity for ${session.id}; cannot confirm PTY tree teardown"
             )
-            return
         }
-        val report = processTerminator.terminate(
+        val report = terminator().terminate(
             roots = listOf(identity),
             graceMs = PTY_CLOSE_GRACE_MS,
             hardLimitMs = PTY_CLOSE_HARD_LIMIT_MS
@@ -2124,170 +2896,272 @@ class PRootContainerRuntime @Inject constructor(
         Logger.i(
             TAG,
             "close: pty tree pid=${identity.pid} targets=${report.targets} " +
-                "term=${report.signalled} kill=${report.escalated} survivors=${report.survivors}"
+                "term=${report.signalled} kill=${report.escalated} survivors=${report.survivors} " +
+                "unresolved=${report.unresolved} scansComplete=${report.scansComplete}"
         )
+        if (!report.confirmed) {
+            throw ShutdownIncompleteException(
+                "close: PTY ${session.id} tree teardown unconfirmed " +
+                    "(survivors=${report.survivors}, unresolved=${report.unresolved}, " +
+                    "scansComplete=${report.scansComplete})"
+            )
+        }
     }
 
     override suspend fun closeWorkspaceSessions(workspaceId: String) {
-        // 2026-11-13: stop accepting new sudo requests before the shells that
-        // could send them are destroyed. In-flight privileged commands keep
-        // their own lifetime (the bridge never cancels a claimed request).
-        stopRootExecBridge(workspaceId)
-        workspaceRuntimeLock(workspaceId).withLock {
-            val liveKeys = sessionsLock.withLock {
-                sessions.keys.filter { it.workspaceId == workspaceId }
-            }
-            // Destroy every terminal's pty first, then the workspace-scoped
-            // teardown. §1.58: destroying the pty only kills the tmux *client*;
-            // the detached tmux server (proot + guest shell) survives without
-            // this, so "stop" must explicitly tear the server down to actually
-            // stop the workspace.
-            val closed = liveKeys.mapNotNull { key ->
-                sessionsLock.withLock { sessions.remove(key) }?.also { it.destroy() }
-            }
-            // SS-001: wait (bounded) for the ptys to actually exit before any
-            // scratch tree is released. Off Main and non-cancellable so a
-            // caller cancelled during teardown cannot leave half-deleted state.
-            withContext(NonCancellable + Dispatchers.IO) {
+        // Shutdown gate: set the gate and snapshot this workspace's component
+        // slots atomically under the launch lock. A launch either published its
+        // slot before this snapshot or re-checks the gate under the same lock
+        // and refuses to fork — a fork can never happen after the snapshot.
+        val gateSlots: List<ComponentSlot>
+        workspaceLaunchLock(workspaceId).withLockBlocking {
+            stoppingWorkspaces += workspaceId
+            gateSlots = componentSlots[workspaceId]?.values?.toList().orEmpty()
+            gateSlots.forEach { it.stopping.set(true) }
+        }
+        // ONE cancellation-insulated region for the WHOLE teardown, including
+        // failure reporting and latch/gate clearing. Every step inside has its
+        // own bound; NonCancellable keeps a caller's stop budget from skipping
+        // later phases mid-teardown, and throwing inside the region means an
+        // outer timeout/cancellation cannot swallow the failure or skip cleanup.
+        withContext(NonCancellable + Dispatchers.IO) {
+            val failures = mutableListOf<Throwable>()
+            workspaceRuntimeLock(workspaceId).withLock {
+                val sessionEntries = sessions.entries
+                    .filter { it.key.workspaceId == workspaceId }
+                    .map { it.key to it.value }
+                val closed = sessionEntries.map { it.second }
+                val handledSlots = java.util.Collections.newSetFromMap(
+                    java.util.IdentityHashMap<ComponentSlot, Boolean>()
+                )
+                val confirmedKeys = mutableListOf<TerminalKey>()
+                // snapshot and terminate each PRoot
+                // component tree BEFORE destroy() can kill the pty child.
+                // Confirmed-only: a failed/unconfirmed retirement keeps the
+                // session record, slot, activity and scratch intact.
                 closed.forEach { session ->
-                    withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS) { session.awaitExit() }
+                    val key = sessionEntries.firstOrNull { it.second === session }?.first
+                    findSlotForSession(session)?.let { handledSlots += it }
+                    try {
+                        retireSessionTree(session)
+                        if (key != null) {
+                            sessions.remove(key, session)
+                            confirmedKeys += key
+                        }
+                    } catch (t: Throwable) {
+                        failures += t
+                    }
                 }
-                liveKeys.forEach { key ->
-                    bootstrapManager.releaseProotTmpDir(prootTmpScope(key.workspaceId, key.terminalId))
+                // Remaining live slots from the gate-time snapshot: one-shot
+                // exec/probe slots and any PTY slot whose session was not in
+                // the sessions map (e.g. a fork whose registration failed).
+                gateSlots.forEach { slot ->
+                    if (slot in handledSlots) return@forEach
+                    if (componentSlots[workspaceId]?.get(slot.component) !== slot) return@forEach
+                    when (slot.kind) {
+                        ComponentKind.PTY -> {
+                            val pty = slot.ptySession
+                            if (pty == null) {
+                                failures += ShutdownIncompleteException(
+                                    "PTY component ${slot.component} in workspace $workspaceId has no confirmed session/identity"
+                                )
+                            } else {
+                                try {
+                                    retireSessionTree(pty)
+                                    val key = slot.terminalId?.let { TerminalKey(workspaceId, it) }
+                                    if (key != null) sessions.remove(key, pty)
+                                } catch (t: Throwable) {
+                                    failures += t
+                                }
+                            }
+                        }
+                        ComponentKind.EXEC -> {
+                            try {
+                                runSlotCleanup(slot) {
+                                    withContext(Dispatchers.IO) { terminateProcessSlot(slot) }
+                                }
+                            } catch (t: Throwable) {
+                                failures += t
+                            }
+                        }
+                        ComponentKind.DAEMON -> {
+                            // Owned by stopAllDaemons below so daemon map
+                            // entries and slots share one confirmed cleanup.
+                        }
+                    }
+                }
+                // Release scratch only for sessions whose retirement was
+                // confirmed and whose PTY slot is gone.
+                confirmedKeys.forEach { key ->
+                    if (!hasPtySlot(key.workspaceId, key.terminalId)) {
+                        try {
+                            bootstrapManager.releaseProotTmpDir(prootTmpScope(key.workspaceId, key.terminalId))
+                        } catch (t: Throwable) {
+                            Logger.w(TAG, "close: releasing the scratch scope for ${key.terminalId} failed: ${t.message}")
+                        }
+                    }
+                }
+                // the workspace owns its guest daemons (Xvnc). Stop them
+                // when the workspace stops so a stopped workspace doesn't leave
+                // a daemon host bound to the VNC port. Idempotent — no-op when
+                // none are running.
+                try {
+                    stopAllDaemonsLocked(workspaceId)
+                } catch (t: Throwable) {
+                    failures += t
+                }
+                // Any daemon slot from the gate-time snapshot that still
+                // remains after the daemon stop is an unregistered in-flight
+                // start (or a failed cleanup already counted above). It cannot
+                // be confirmed gone, so teardown must fail closed and retain
+                // the gate/records rather than report a clean stop.
+                gateSlots.forEach { slot ->
+                    if (slot.kind != ComponentKind.DAEMON) return@forEach
+                    if (componentSlots[workspaceId]?.get(slot.component) !== slot) return@forEach
+                    val managed = slot.managedDaemon
+                    val countedByStop = managed != null &&
+                        daemons[workspaceId to managed.name] === managed
+                    if (!countedByStop) {
+                        failures += ShutdownIncompleteException(
+                            "daemon component ${slot.component} in workspace $workspaceId was not confirmed stopped"
+                        )
+                    }
                 }
             }
-        }
-        killTmuxServer(workspaceId)
-        // §1.83: the workspace owns its guest daemons (Xvnc). Stop them when
-        // the workspace stops so a stopped workspace doesn't leave a daemon
-        // host bound to the VNC port. Idempotent — no-op when none are running.
-        stopAllDaemons(workspaceId)
-        // 2026-09 GPU work: the workspace owns its host GPU server too. Stop
-        // it after the daemons (an Xvnc that might still hold a vtest client
-        // connection dies first) so the server is never killed under a live
-        // client. Idempotent — no-op when the feature never started.
-        gpuSupervisor.stopFor(workspaceId)
-        // Phase 0 (2026-11-15): a FULL workspace stop is the only place where
-        // a workspace-wide sweep is legitimate. Every owned component has
-        // already been stopped above (terminals destroyed, tmux server killed,
-        // daemons tree-scoped terminated, GPU server stopped), so this only
-        // catches genuine leftovers of this rootfs — e.g. a guest process that
-        // outlived a SIGKILLed PRoot host. Component stops and exec timeouts
-        // never call this; they terminate their own recorded process tree.
-        withContext(Dispatchers.IO) {
-            val rootfs = fileManager.getRootfsPath(workspaceId).absolutePath
-            val swept = killRootfsProcesses(rootfs, sigterm = false)
-            if (swept > 0) {
-                Logger.i(TAG, "workspace teardown: swept $swept leftover process(es) of $workspaceId")
+            if (failures.isNotEmpty()) {
+                // Something could not be confirmed gone: retain the gate,
+                // records, latches, scratch, tmux server and GPU host for a retry.
+                throw combineShutdownFailures(workspaceId, failures)
             }
+            // Full success: now stop the remaining workspace-scoped helpers and
+            // clear the session latches / gate.
+            try {
+                stopRootExecBridge(workspaceId)
+            } catch (t: Throwable) {
+                failures += t
+            }
+            try {
+                killTmuxServer(workspaceId)
+            } catch (t: Throwable) {
+                failures += t
+            }
+            try {
+                gpuSupervisor.stopFor(workspaceId)
+            } catch (t: Throwable) {
+                failures += t
+            }
+            if (failures.isNotEmpty()) {
+                throw combineShutdownFailures(workspaceId, failures)
+            }
+            stoppingWorkspaces -= workspaceId
+            // the workspace session is over — reset the first-open
+            // forensics latch so the NEXT session's first terminal re-captures
+            // the cold-start dump.
+            execForensicsDone.remove(workspaceId)
+            // RN-003: the workspace session is over — the next open re-runs the
+            // full repair pass.
+            repairConverged.remove(workspaceId)
+            // a full workspace stop also drops the one-shot exec
+            // convergence stamp.
+            guestConvergence.invalidate(workspaceId)
         }
-        // §1.99: the workspace session is over — reset the first-open forensics
-        // latch so the NEXT session's first terminal re-captures the cold-start
-        // dump (the diagnostic is for a fresh launch, not a reused workspace).
-        execForensicsDone.remove(workspaceId)
-        // RN-003: the workspace session is over — the next open re-runs the
-        // full repair pass (imported/old rootfs self-heal is per session).
-        repairConverged.remove(workspaceId)
-        // P0-1: a full workspace stop also drops the one-shot exec
-        // convergence stamp — the stop is the point after which any guest
-        // mutation (package installs, deleted /tmp, ...) must be re-examined.
-        guestConvergence.invalidate(workspaceId)
+    }
+
+    private fun combineShutdownFailures(
+        workspaceId: String,
+        failures: List<Throwable>
+    ): ShutdownIncompleteException {
+        if (failures.size == 1 && failures[0] is ShutdownIncompleteException) {
+            return failures[0] as ShutdownIncompleteException
+        }
+        val summary = failures.joinToString("; ") {
+            it.message ?: it::class.simpleName ?: "unknown failure"
+        }
+        return ShutdownIncompleteException(
+            "workspace $workspaceId teardown could not be confirmed complete: $summary",
+            failures.firstOrNull()
+        )
     }
 
     /**
-     * §1.97/W5 — see [ContainerRuntime.startupRecoverySweep]. A fresh process
-     * holds no live sessions/execs/daemons, so EVERY child of the shared
-     * `proot_tmp` parent is stale (per-terminal `$workspace/$terminal` scopes,
-     * one-shot `exec()` UUID scopes, daemon scopes) and every workspace whose
-     * directory still carries a `.tmux.sock` has a dead server. Reuses the
-     * existing idempotent primitives ([BootstrapManager.releaseProotTmpDir],
-     * [killTmuxServer]); each step is individually failure-tolerant so a
-     * wedged delete can never abort the rest of the sweep. Bounded by the
-     * lifecycle manager's teardown bound around this call.
+     * see [ContainerRuntime.startupRecoverySweep]. A fresh process
+     * holds no live sessions/execs/daemons, so it cannot prove that a stale
+     * `proot_tmp` scope, `.tmux.sock`, or `.shutdown-pending` marker is safe
+     * to remove: the previous process (or its process tree) may still be alive
+     * or its scratch may still be in use. This sweep is therefore strictly
+     * **non-destructive**: it inventories and preserves everything, counting
+     * retained scopes/sockets and unresolved markers so the lifecycle layer can
+     * keep marked workspaces isolated while unrelated workspaces remain
+     * startable. It never deletes, signals, or consumes anything - not even a
+     * stale tmux socket or GPU host. Best-effort: inspection errors are counted
+     * in [RecoverySweepReport.failures] and never abort the sweep.
      */
     override suspend fun startupRecoverySweep(): RecoverySweepReport {
-        var releasedScopes = 0
-        var staleSocketsCleaned = 0
         var failures = 0
+        var retainedScopes = 0
+        var retainedSockets = 0
+        var unresolvedMarkers = 0
         withContext(Dispatchers.IO) {
-            // 1. Stale PROOT_TMP_DIR scopes: nothing in this fresh process
-            //    references any of them, so release every child of the parent.
-            bootstrapManager.prootTmpDir.listFiles()?.forEach { child ->
-                try {
-                    bootstrapManager.releaseProotTmpDir(child.name)
-                    releasedScopes++
-                    Logger.i(TAG, "startup sweep: released stale PROOT_TMP_DIR scope ${child.name}")
-                } catch (e: Exception) {
-                    failures++
-                    Logger.w(TAG, "startup sweep: failed to release stale scope ${child.name}: ${e.message}")
+            // 1. Inventory every PROOT_TMP_DIR scope. We cannot confirm that
+            //    nothing references it, so it stays on disk.
+            try {
+                bootstrapManager.prootTmpDir.listFiles()?.forEach { child ->
+                    retainedScopes++
+                    Logger.w(TAG, "startup sweep: retained unverified PROOT_TMP_DIR scope ${child.name}")
                 }
+            } catch (e: Exception) {
+                failures++
+                Logger.w(TAG, "startup sweep: failed to inventory PROOT_TMP_DIR: ${e.message}")
             }
-            // 2. Stale tmux sockets: only workspaces whose directory still
-            //    carries a control socket from a dead run get touched. The
-            //    kill-server is best-effort ("no server running" is a normal
-            //    outcome, §1.58); the leftover socket file is then removed.
-            fileManager.listWorkspaceIds().forEach { workspaceId ->
-                val socket = TmuxPersist.socketFile(fileManager.getWorkspaceBasePath(workspaceId))
-                if (!socket.exists()) return@forEach
+            // 2. Inventory tmux sockets and shutdown markers. Both are durable
+            //    signals of a previous run whose teardown was never confirmed;
+            //    preserve them for the owning workspace's own recovery/stop.
+            val workspaceIds = try {
+                fileManager.listWorkspaceIds()
+            } catch (e: Exception) {
+                failures++
+                Logger.w(TAG, "startup sweep: failed to list workspaces: ${e.message}")
+                emptyList()
+            }
+            workspaceIds.forEach { workspaceId ->
                 try {
-                    killTmuxServer(workspaceId)
-                    if (socket.exists() && !socket.delete()) {
-                        Logger.w(TAG, "startup sweep: stale tmux socket for $workspaceId not removed")
+                    val base = fileManager.getWorkspaceBasePath(workspaceId)
+                    if (TmuxPersist.socketFile(base).exists()) {
+                        retainedSockets++
+                        Logger.w(TAG, "startup sweep: retained unverified tmux socket for $workspaceId")
                     }
-                    staleSocketsCleaned++
-                    Logger.i(TAG, "startup sweep: cleaned stale tmux socket for $workspaceId")
-                } catch (e: Exception) {
-                    failures++
-                    Logger.w(TAG, "startup sweep: failed to clean tmux socket for $workspaceId: ${e.message}")
-                }
-            }
-            // 3. 2026-09 GPU work: orphaned host VirGL servers. The server is a
-            //    plain child process, so a previous process death (force-stop,
-            //    LMK) can leave it running with a stale socket. Best-effort
-            //    kill over the caller's own-uid /proc; the count is logged
-            //    (not folded into [RecoverySweepReport] — its schema is pinned
-            //    and GPU cleanup has no partial-failure state to report).
-            val staleGpuKilled = gpuSupervisor.killStaleServers()
-            if (staleGpuKilled > 0) {
-                Logger.i(TAG, "startup sweep: killed $staleGpuKilled stale GPU host server(s)")
-            }
-            // 4. Pre-release audit fix (2026-09-02, finding RT-2): orphaned
-            //    workspace process trees. Daemon liveness was in-memory only,
-            //    so after the app process died (LMK / force-stop) with a
-            //    desktop or ssh daemon running, the daemon-host proot AND the
-            //    guest daemon survived as orphans; on relaunch the sweep never
-            //    saw them and the next Xvnc start failed with "address already
-            //    in use". A fresh process owns NO live workspace processes, so
-            //    every own-uid process whose /proc cmdline still references a
-            //    workspace rootfs path is stale — SIGKILL it (the same
-            //    /proc-scan contract as the GPU sweep, one marker per
-            //    workspace so other workspaces' processes are never touched).
-            fileManager.listWorkspaceIds().forEach { workspaceId ->
-                try {
-                    val rootfsPath = fileManager.getRootfsPath(workspaceId).absolutePath
-                    // livePtyPids() is normally empty here (fresh process),
-                    // but excluding live ptys makes the sweep safe even if a
-                    // start raced it.
-                    val killed = killRootfsProcesses(rootfsPath, sigterm = false, excludePids = livePtyPids())
-                    if (killed > 0) {
-                        Logger.w(TAG, "startup sweep: killed $killed stale workspace process(es) of $workspaceId (orphaned by a previous app process)")
+                    if (File(base, SHUTDOWN_MARKER_FILE).exists()) {
+                        unresolvedMarkers++
+                        Logger.w(TAG, "startup sweep: unresolved shutdown marker retained for $workspaceId")
                     }
                 } catch (e: Exception) {
                     failures++
-                    Logger.w(TAG, "startup sweep: stale-process scan failed for $workspaceId: ${e.message}")
+                    Logger.w(TAG, "startup sweep: failed to inspect runtime artifacts for $workspaceId: ${e.message}")
                 }
             }
         }
-        Logger.i(TAG, "startup recovery sweep complete: releasedScopes=$releasedScopes staleSocketsCleaned=$staleSocketsCleaned failures=$failures")
-        return RecoverySweepReport(releasedScopes, staleSocketsCleaned, failures)
+        Logger.i(
+            TAG,
+            "startup recovery sweep complete: retainedScopes=$retainedScopes retainedSockets=$retainedSockets " +
+                "unresolvedMarkers=$unresolvedMarkers failures=$failures"
+        )
+        return RecoverySweepReport(
+            releasedScopes = 0,
+            staleSocketsCleaned = 0,
+            failures = failures,
+            retainedScopes = retainedScopes,
+            retainedSockets = retainedSockets,
+            unresolvedMarkers = unresolvedMarkers
+        )
     }
 
     /**
-     * §1.58: best-effort `tmux -S <sock> kill-server` for [workspaceId].
+     * `tmux -S <sock> kill-server` for [workspaceId].
      * tmux is a host-side static binary, so this runs without proot and
      * needs no special environment; "no server running" is a normal outcome
-     * (exit 1), not an error. Bounded wait so a wedged server can't block
-     * session teardown.
+     * (exit 1). Any other nonzero exit, a timeout, or an I/O failure means the
+     * server termination was NOT confirmed and throws
+     * [ShutdownIncompleteException] so teardown cannot proceed as if it were.
      */
     private suspend fun killTmuxServer(workspaceId: String) = withContext(Dispatchers.IO) {
         if (!launcher.isTmuxAvailable) return@withContext
@@ -2302,9 +3176,22 @@ class PRootContainerRuntime @Inject constructor(
             if (!process.waitFor(5, TimeUnit.SECONDS)) {
                 process.destroyForcibly()
                 Logger.w("ContainerRuntime", "tmux kill-server for $workspaceId timed out")
+                throw ShutdownIncompleteException(
+                    "tmux kill-server for $workspaceId timed out; server termination unconfirmed"
+                )
+            }
+            val exitCode = process.exitValue()
+            if (exitCode != 0 && exitCode != 1) {
+                throw ShutdownIncompleteException(
+                    "tmux kill-server for $workspaceId failed with exit code $exitCode; server termination unconfirmed"
+                )
             }
         } catch (e: IOException) {
             Logger.w("ContainerRuntime", "tmux kill-server failed for $workspaceId: ${e.message}")
+            throw ShutdownIncompleteException(
+                "tmux kill-server for $workspaceId failed: ${e.message}",
+                e
+            )
         }
     }
 
@@ -2334,8 +3221,44 @@ class PRootContainerRuntime @Inject constructor(
         onLine: (String) -> Unit
     ): CommandResult = execInternal(workspaceId, rootfsPath, command, onLine = onLine, timeoutSeconds = timeoutSeconds)
 
+    override suspend fun execStreamingControlled(
+        workspaceId: String,
+        rootfsPath: String,
+        command: String,
+        operationId: String,
+        timeoutSeconds: Long,
+        onLine: (String) -> Unit
+    ): CommandResult = execInternal(
+        workspaceId = workspaceId,
+        rootfsPath = rootfsPath,
+        command = command,
+        onLine = onLine,
+        timeoutSeconds = timeoutSeconds,
+        operationId = operationId
+    )
+
     /**
-     * §1.92: shared implementation of [exec] and [execStreaming]. When
+     * recovery-owned exec. `recoveryOwned = true` skips the package
+     * queue (the recovery service already owns `package.lock`) and the
+     * automatic dpkg preflight (audit must stay read-only), while keeping
+     * the normal launch/timeout/output path.
+     */
+    override suspend fun execRecoveryCommand(
+        workspaceId: String,
+        rootfsPath: String,
+        command: String,
+        timeoutSeconds: Long
+    ): CommandResult = execInternal(
+        workspaceId = workspaceId,
+        rootfsPath = rootfsPath,
+        command = command,
+        onLine = null,
+        timeoutSeconds = timeoutSeconds,
+        recoveryOwned = true
+    )
+
+    /**
+     * shared implementation of [exec] and [execStreaming]. When
      * [onLine] is non-null, each output line is streamed to it live; the
      * captured [CommandResult] is identical either way. Streaming uses
      * [timeoutSeconds] (defaults to [OPERATION_TIMEOUT_SECONDS] for
@@ -2347,24 +3270,60 @@ class PRootContainerRuntime @Inject constructor(
         command: String,
         onLine: ((String) -> Unit)?,
         timeoutSeconds: Long = OPERATION_TIMEOUT_SECONDS,
-        stdin: String? = null
+        stdin: String? = null,
+        operationId: String? = null,
+        /**
+         * the caller is the explicit recovery coordinator and
+         * already holds the canonical package lock. Skip the package queue
+         * and the automatic dpkg preflight; keep the rest of the exec path.
+         */
+        recoveryOwned: Boolean = false
     ): CommandResult =
         withContext(Dispatchers.IO) {
+            // Shutdown gate: once a workspace's teardown has begun, a one-shot
+            // command must not fork a new PRoot host in it. The teardown's
+            // workspace sweep would otherwise race this launch and either miss
+            // it (orphan) or SIGKILL it mid-transaction with no owner left to
+            // report the failure.
+            if (workspaceId in stoppingWorkspaces) {
+                Logger.w(TAG, "exec refused for $workspaceId: the workspace is stopping")
+                return@withContext CommandResult(
+                    exitCode = -1,
+                    output = "",
+                    error = "The workspace is stopping; the command was not started."
+                )
+            }
+            rememberRootfsWorkspace(workspaceId, rootfsPath)
             ensureBootstrap()
+            val packageOperation = isPackageOperation(command)
+            val requestedOperationId = operationId
+                ?: coroutineContext[PackageOperationContext]?.operationId
+            val canonicalRootfs = if (packageOperation) {
+                RootfsOperationIdentity.canonicalRootfs(rootfsPath)
+            } else {
+                null
+            }
+            if (packageOperation && canonicalRootfs == null) {
+                Logger.e(TAG, "package operation rejected: cannot resolve rootfs identity for $workspaceId")
+                return@withContext CommandResult(
+                    exitCode = -1,
+                    output = "",
+                    error = "Cannot resolve the workspace rootfs identity; package operation not started."
+                )
+            }
             // LX-2: single-owner repair section. All guest-rootfs guarantees
             // below (and their openTerminal/startDaemon counterparts) are
             // serialized per workspace, so concurrent execs can no longer
             // interleave read-modify-write repairs inside the same rootfs.
             // The section is bounded to repairs — the guest process launch
             // below happens OUTSIDE the init mutex.
-            val (dpkgReport, guestIdle, execCounter) = workspaceInitLock(workspaceId).withLock {
+            val (dpkgReport, guestIdle) = workspaceInitLock(workspaceId).withLock {
                 val rootfs = File(rootfsPath)
-                // P0-1: the repair battery is idempotent, but it was running
+                // the repair battery is idempotent, but it was running
                 // on EVERY one-shot exec. The stamp records a fully successful
                 // pass for this exact rootfs tree; a package operation always
                 // invalidates it first, because the command about to run can
                 // mutate dpkg/apt state the next exec must re-examine.
-                val packageOperation = isPackageOperation(command)
                 if (packageOperation) guestConvergence.invalidate(workspaceId)
                 val alreadyConverged = !packageOperation &&
                     guestConvergence.isConverged(workspaceId, rootfs)
@@ -2404,7 +3363,7 @@ class PRootContainerRuntime @Inject constructor(
                 } else {
                     // Host info layer is the SINGLE owner of the five
                     // bind-over /proc names on the normal path — the static
-                    // R-6 snapshots used to be written first and immediately
+                    //  snapshots used to be written first and immediately
                     // overwritten by these same names. The static set remains
                     // the fail-open fallback only when the host pull cannot
                     // produce the files.
@@ -2449,7 +3408,7 @@ class PRootContainerRuntime @Inject constructor(
                         Logger.w(TAG, "guest user ensure failed for $workspaceId exec — continuing: ${e.message}")
                     }
 
-                    // Phase 6b bug-fix: same dpkg-health check as openTerminal, but
+                    //  bug-fix: same dpkg-health check as openTerminal, but
                     // for one-shot execs (Package Manager UI's apt invocations, File
                     // Manager ops, Feature toggles). When the guest's dpkg database is
                     // in a partial state from a previously-killed transaction, prepend
@@ -2463,7 +3422,7 @@ class PRootContainerRuntime @Inject constructor(
                     // anyway, so the overhead is one extra PRoot startup only when
                     // recovery is needed.
                     //
-                    // F-6/LX-2: the idleness consult and THIS exec's activity
+                    // /LX-2: the idleness consult and THIS exec's activity
                     // registration are now ONE atomic section under [dpkgHealthLock]
                     // (they were two, leaving a window where a second caller could
                     // consult an empty registry and act on a stale "idle"). The
@@ -2471,19 +3430,49 @@ class PRootContainerRuntime @Inject constructor(
                     // released when the process has exited — a concurrent caller can
                     // never delete dpkg locks under OUR running dpkg, nor act on a
                     // recovery decision that predates ours.
-                    runCatching {
-                        dpkgHealthLock.withLock {
-                            val idleNow = !hasLiveGuestActivity(workspaceId)
-                            idle = idleNow
-                            report = guestRootfsInitializer.ensureDpkgHealthy(
-                                rootfs,
-                                workspaceId,
-                                allowLockCleanup = idleNow
-                            )
+                    if (recoveryOwned) {
+                        // the explicit recovery coordinator owns the
+                        // decision and the package lock. Running the automatic
+                        // preflight here would repair before `dpkg --audit`,
+                        // and prepending `dpkg --configure -a` would make the
+                        // read-only audit mutate state.
+                        runtimeTrace.record(
+                            workspaceId,
+                            "exec automatic dpkg preflight SKIP (recovery-owned command)"
+                        )
+                    } else if (!automaticRepairIdentityVerified(workspaceId, rootfsPath)) {
+                        // identity gate for the exec-time residual
+                        // repair path. `allowLockCleanup` deletes stale native
+                        // dpkg lock files, so it must only ever run against the
+                        // workspace's own canonical, generation-verified tree.
+                        // The guest tmp/dev/run repairs and the apt lock-wait
+                        // below still run — they are idempotent host-side
+                        // operations that do not touch package state.
+                        runtimeTrace.record(
+                            workspaceId,
+                            "exec automatic dpkg preflight BLOCKED (unverified identity)"
+                        )
+                        report = GuestRootfsInitializer.DpkgHealthReport(
+                            needsConfigure = false,
+                            freedLocks = 0,
+                            lowFreeSpace = false,
+                            locksBusy = false
+                        )
+                    } else {
+                        runCatching {
+                            dpkgHealthLock.withLockBlocking {
+                                val idleNow = !hasLiveGuestActivity(workspaceId)
+                                idle = idleNow
+                                report = guestRootfsInitializer.ensureDpkgHealthy(
+                                    rootfs,
+                                    workspaceId,
+                                    allowLockCleanup = idleNow
+                                )
+                            }
+                        }.onFailure { e ->
+                            repairsSucceeded = false
+                            Logger.w(TAG, "dpkg health check failed for $workspaceId exec — continuing: ${e.message}")
                         }
-                    }.onFailure { e ->
-                        repairsSucceeded = false
-                        Logger.w(TAG, "dpkg health check failed for $workspaceId exec — continuing: ${e.message}")
                     }
                     // LX-4 (2026-09-01): same queueing behavior for one-shot execs
                     // as for sessions — Package-Manager-UI apt commands wait for
@@ -2513,9 +3502,7 @@ class PRootContainerRuntime @Inject constructor(
                     }
                 }
 
-                val counter = inflightExecs.computeIfAbsent(workspaceId) { AtomicInteger() }
-                dpkgHealthLock.withLock { counter.incrementAndGet() }
-                Triple(report, idle, counter)
+                report to idle
             }
             // LX-2: `dpkg --configure -a` recovery is prepended only when the
             // workspace was guest-idle at consult time. While live activity
@@ -2526,153 +3513,335 @@ class PRootContainerRuntime @Inject constructor(
             // safe: dpkg's own fcntl locking governs every intervening user
             // operation, and the next idle launch repairs genuinely-dead state.
             val effectiveCommand = when {
-                dpkgReport.needsConfigure && guestIdle -> {
+                dpkgReport.needsConfigure && guestIdle && !dpkgReport.locksBusy -> {
                     Logger.i(TAG, "CHAIN: prepending dpkg --configure -a to one-shot exec for $workspaceId")
-                    "dpkg --configure -a 2>&1 | tail -5 ; $command"
+                    // do NOT pipe the recovery through
+                    // `tail` — a pipeline reports tail's status, so a failed
+                    // dpkg recovery was invisible. The rc is captured and
+                    // echoed with a stable marker; the user's command still
+                    // runs (the previous `;` semantics), and the caller sees
+                    // the failure in the exec output.
+                    "dpkg --configure -a; __linexa_dpkg_rc=\$?; " +
+                        "if [ \$__linexa_dpkg_rc -ne 0 ]; then " +
+                        "echo \"linexa: dpkg --configure -a failed (exit \$__linexa_dpkg_rc)\" >&2; fi; " +
+                        command
                 }
                 dpkgReport.needsConfigure -> {
-                    val notice = "dpkg --configure -a recovery DEFERRED for $workspaceId exec: live guest " +
-                        "activity may own the dpkg database (LX-2) — running the user's command under native dpkg locking"
+                    val reason = if (dpkgReport.locksBusy) {
+                        "a live dpkg lock holder was detected (RFS-001)"
+                    } else {
+                        "live guest activity may own the dpkg database (LX-2)"
+                    }
+                    val notice = "dpkg --configure -a recovery DEFERRED for $workspaceId exec: $reason — " +
+                        "running the user's command under native dpkg locking"
                     Logger.i(TAG, notice)
-                    runtimeTrace.record(workspaceId, "dpkg --configure -a exec DEFERRED (live guest activity)")
+                    runtimeTrace.record(
+                        workspaceId,
+                        "dpkg --configure -a exec DEFERRED " +
+                            (if (dpkgReport.locksBusy) "(live dpkg lock holder)" else "(live guest activity)")
+                    )
                     command
                 }
                 else -> command
             }
-            // §1.48: one-shot exec gets its own throwaway scope (UUID), so a
-            // long-running prompt in one workspace can't share scratch with a
-            // concurrent command in another (Issue 2 — shared mutable tmp).
-            val scope = "exec-${UUID.randomUUID()}"
-            val tmp = bootstrapManager.scopedProotTmpDir(scope)
-            try {
-                // §1.73: one-shot exec always uses the fixed /bin/sh -c bridge,
-                // never the config's interactive launch shell — that override
-                // is for the login session only. Extra binds DO apply here so
-                // a workspace with extra mounts sees them in one-shot commands
-                // too (package manager, features, file ops).
-                val config = loadWorkspaceConfig(workspaceId)
-                var spec = applyHostInfoEnv(
+            // every one-shot attempt gets its own fresh throwaway scope
+            // (UUID), so a long-running prompt in one workspace can't share
+            // scratch with a concurrent command (Issue 2 — shared mutable tmp),
+            // and a seccomp retry never reuses the previous attempt's scope.
+            // The base spec carries a non-launched placeholder here;
+            // [runGuestCommand] replaces PROOT_TMP_DIR with the attempt's tmp.
+            val config = loadWorkspaceConfig(workspaceId)
+            val launchPolicy = launchPolicyFactory.resolve(
+                workspaceId,
+                config?.launch?.bindMounts.orEmpty()
+            )
+            reportLaunchPolicy(workspaceId, launchPolicy)
+            var spec = applyHostInfoEnv(
+                workspaceId,
+                applyConfigEnv(
                     workspaceId,
-                    applyConfigEnv(
-                        workspaceId,
-                        launcher.buildLaunchSpec(
-                            rootfsPath,
-                            command = listOf("/bin/sh", "-c", effectiveCommand),
-                            prootTmpDir = tmp.absolutePath,
-                            extraBindMounts = config?.launch?.bindMounts.orEmpty(),
-                            includeSharedStorage = isSharedStorageEnabled(workspaceId)
-                        ),
-                        config
+                    launcher.buildLaunchSpec(
+                        rootfsPath,
+                        command = listOf("/bin/sh", "-c", effectiveCommand),
+                        prootTmpDir = File(bootstrapManager.prootTmpDir, "exec-pending").absolutePath,
+                        launchPolicy = launchPolicy
                     ),
                     config
-                ).let { base ->
+                ),
+                config
+            ).let { base ->
                     // 2026-09 GPU work: one-shot execs merge the GPU env ONLY
                     // when the workspace's server is already running — a
                     // package-manager exec must never silently spin up a GPU
                     // process. Sessions and daemons own that decision.
-                    val gpuEnv = gpuSupervisor.envIfRunning(workspaceId)
+                    // and only when the resolved launch policy allows
+                    // GPU at all; a profile/toggle that turned it off must not
+                    // receive a stale server's env.
+                    val gpuEnv = if (launchPolicy.gpu) {
+                        gpuSupervisor.envIfRunning(workspaceId)
+                    } else {
+                        emptyMap()
+                    }
                     if (gpuEnv.isEmpty()) base else base.copy(env = base.env + gpuEnv)
                 }
-                // F-7 (2026-08-25 audit): the one-shot exec bridge has NO TTY
-                // and its stdin is a pipe nobody will ever write to — any
-                // debconf prompt above default priority would therefore stall
-                // until the operation timeout instead of being answerable.
-                // Layering DEBIAN_FRONTEND=noninteractive here makes apt/dpkg
-                // take documented defaults instead of blocking: exactly the
-                // semantics a headless bridge can honor.
-                //
-                // Scope is deliberate: THIS LAYER ONLY (every one-shot exec —
-                // Package Manager UI operations, the dpkg --configure -a
-                // preflight, and feature provisioners' apt-get installs, which
-                // are the audit's stall cases). It is layered AFTER
-                // applyConfigEnv and therefore WINS over a config.yaml
-                // `linexa.env` DEBIAN_FRONTEND entry on purpose: a prompt on
-                // this bridge can never be answered, so any config value that
-                // would reintroduce one (readline/dialog) is the F-7 stall by
-                // another route. Interactive terminal sessions are untouched —
-                // this is never added to PRootLauncher.buildLaunchSpec or
-                // BootstrapManager, whose base env feeds them.
-                spec = spec.copy(env = spec.env + NONINTERACTIVE_EXEC_ENV)
-                if (BootstrapManager.needsNoSeccomp) {
-                    spec = spec.copy(env = spec.env + BootstrapManager.NO_SECCOMP_ENV)
-                }
-                // LX-2 / issue #2: Linexa-initiated package operations of one
-                // workspace are single-owner — a second one waits here instead
-                // of starting and fighting the first for the dpkg locks. The
-                // coordinator also publishes who owns the queue and for how
-                // long, which is the diagnostics the raw apt lock error never
-                // offered. Every other (non-package) exec path, and every
-                // user-typed terminal command, is untouched: native apt/dpkg
-                // locking remains the only authority for manual use.
-                val result = if (isPackageOperation(effectiveCommand)) {
-                    packageOpCoordinator.runExclusive(workspaceId, effectiveCommand) {
-                        runGuestCommand(workspaceId, spec, timeoutSeconds, onLine, stdin)
-                    }
+            //  (2026-08-25 audit): the one-shot exec bridge has NO TTY
+            // and its stdin is a pipe nobody will ever write to — any
+            // debconf prompt above default priority would therefore stall
+            // until the operation timeout instead of being answerable.
+            // Layering DEBIAN_FRONTEND=noninteractive here makes apt/dpkg
+            // take documented defaults instead of blocking: exactly the
+            // semantics a headless bridge can honor.
+            //
+            // Scope is deliberate: THIS LAYER ONLY (every one-shot exec —
+            // Package Manager UI operations, the dpkg --configure -a
+            // preflight, and feature provisioners' apt-get installs, which
+            // are the audit's stall cases). It is layered AFTER
+            // applyConfigEnv and therefore WINS over a config.yaml
+            // `linexa.env` DEBIAN_FRONTEND entry on purpose: a prompt on
+            // this bridge can never be answered, so any config value that
+            // would reintroduce one (readline/dialog) is the stall by
+            // another route. Interactive terminal sessions are untouched —
+            // this is never added to PRootLauncher.buildLaunchSpec or
+            // BootstrapManager, whose base env feeds them.
+            spec = spec.copy(env = spec.env + NONINTERACTIVE_EXEC_ENV)
+            if (BootstrapManager.needsNoSeccomp) {
+                spec = spec.copy(env = spec.env + BootstrapManager.NO_SECCOMP_ENV)
+            }
+            // LX-2 / issue #2: Linexa-initiated package operations of one
+            // workspace are single-owner — a second one waits here instead
+            // of starting and fighting the first for the dpkg locks.
+            // scopes that ownership to the canonical rootfs and adds a
+            // cross-process lock, an operation handle the UI can cancel,
+            // and a durable journal record. Every other (non-package) exec
+            // path, and every user-typed terminal command, is untouched:
+            // native apt/dpkg locking remains the only authority for manual
+            // use.
+            val commandResult: CommandResult = if (!recoveryOwned && isPackageOperation(effectiveCommand)) {
+                // The dpkg-recovery prepend can turn an originally
+                // non-package command into a package operation, so the
+                // canonical identity is resolved here as well — never
+                // force-unwrapped from the earlier check.
+                val scopeKey = canonicalRootfs
+                    ?: RootfsOperationIdentity.canonicalRootfs(rootfsPath)
+                val lockFile = scopeKey?.let(RootfsOperationIdentity::packageLockFile)
+                if (scopeKey == null || lockFile == null) {
+                    CommandResult(
+                        exitCode = -1,
+                        output = "",
+                        error = "Cannot resolve a package-operation lock path for this rootfs."
+                    )
                 } else {
-                    runGuestCommand(workspaceId, spec, timeoutSeconds, onLine, stdin)
+                    // Reconcile abandoned records before starting a new
+                    // operation. This only reads/transitions journal
+                    // entries; it never runs a guest command.
+                    packageOperationJournal.reconcile(
+                        fileManager.getWorkspaceBasePath(workspaceId),
+                        workspaceId
+                    )
+                    val opId = requestedOperationId ?: "exec-${UUID.randomUUID()}"
+                    when (val controlled = packageOpCoordinator.runExclusiveControlled(
+                        workspaceId = workspaceId,
+                        scopeKey = scopeKey,
+                        operationId = opId,
+                        command = effectiveCommand,
+                        lockFile = lockFile
+                    ) { control ->
+                        val journal = packageOperationJournal.begin(
+                            workspaceBase = fileManager.getWorkspaceBasePath(workspaceId),
+                            workspaceId = workspaceId,
+                            rootfsKey = scopeKey,
+                            uiOperationId = control.operationId,
+                            command = effectiveCommand
+                        )
+                        try {
+                            val processResult = runGuestCommand(
+                                workspaceId,
+                                spec,
+                                timeoutSeconds,
+                                onLine,
+                                stdin,
+                                control
+                            )
+                            val outcome = when (processResult.outcome) {
+                                CommandOutcome.CANCELLED -> PackageOperationOutcome.CANCELLED
+                                CommandOutcome.TIMED_OUT -> PackageOperationOutcome.TIMED_OUT
+                                CommandOutcome.COMPLETED ->
+                                    if (processResult.exitCode == 0) {
+                                        PackageOperationOutcome.COMPLETED
+                                    } else {
+                                        PackageOperationOutcome.FAILED
+                                    }
+                            }
+                            control.finish(outcome)
+                            journal?.finish(outcome, processResult.exitCode)
+                            processResult
+                        } catch (t: Throwable) {
+                            control.finish(PackageOperationOutcome.FAILED)
+                            journal?.finish(PackageOperationOutcome.FAILED, -1, t.message)
+                            throw t
+                        } finally {
+                            journal?.close()
+                        }
+                    }) {
+                        is com.fem.linexa.domain.packagemanager.PackageOperationCoordinator.ControlledResult.Completed -> {
+                            val processResult = controlled.value
+                            if (processResult.exitCode == -1) {
+                                val message = when (processResult.outcome) {
+                                    CommandOutcome.CANCELLED -> "Package operation cancelled."
+                                    CommandOutcome.TIMED_OUT -> "Command timed out after $timeoutSeconds seconds"
+                                    CommandOutcome.COMPLETED -> "Package operation did not start."
+                                }
+                                CommandResult(
+                                    exitCode = -1,
+                                    output = processResult.output,
+                                    error = message,
+                                    outcome = processResult.outcome
+                                )
+                            } else {
+                                CommandResult(
+                                    exitCode = processResult.exitCode,
+                                    output = processResult.output,
+                                    error = if (processResult.exitCode != 0) processResult.output else "",
+                                    outcome = processResult.outcome
+                                )
+                            }
+                        }
+                        is com.fem.linexa.domain.packagemanager.PackageOperationCoordinator.ControlledResult.Cancelled -> {
+                            CommandResult(
+                                exitCode = -1,
+                                output = "",
+                                error = "Package operation cancelled.",
+                                outcome = CommandOutcome.CANCELLED
+                            )
+                        }
+                        is com.fem.linexa.domain.packagemanager.PackageOperationCoordinator.ControlledResult.LockFailed -> {
+                            CommandResult(
+                                exitCode = -1,
+                                output = "",
+                                error = controlled.reason
+                            )
+                        }
+                        is com.fem.linexa.domain.packagemanager.PackageOperationCoordinator.ControlledResult.Rejected -> {
+                            CommandResult(
+                                exitCode = -1,
+                                output = "",
+                                error = controlled.reason
+                            )
+                        }
+                        is com.fem.linexa.domain.packagemanager.PackageOperationCoordinator.ControlledResult.Failed -> {
+                            throw controlled.error
+                        }
+                    }
                 }
+            } else {
+                val result = runGuestCommand(workspaceId, spec, timeoutSeconds, onLine, stdin, null)
                 if (result.exitCode == -1) {
-                    CommandResult(exitCode = -1, output = result.output, error = "Command timed out after $timeoutSeconds seconds")
+                    // a cancelled/timed-out run is not a crash. A
+                    // shutdown-gate refusal (2026-12-07) arrives here as
+                    // CANCELLED too, so it must not be mislabeled a timeout.
+                    val message = when (result.outcome) {
+                        CommandOutcome.CANCELLED ->
+                            if (workspaceId in stoppingWorkspaces) {
+                                "The workspace is stopping; the command was not started."
+                            } else {
+                                "Command cancelled."
+                            }
+                        CommandOutcome.TIMED_OUT -> "Command timed out after $timeoutSeconds seconds"
+                        CommandOutcome.COMPLETED -> "Command did not start."
+                    }
+                    CommandResult(
+                        exitCode = -1,
+                        output = result.output,
+                        error = message,
+                        outcome = result.outcome
+                    )
                 } else {
                     CommandResult(
                         exitCode = result.exitCode,
                         output = result.output,
-                        error = if (result.exitCode != 0) result.output else ""
+                        error = if (result.exitCode != 0) result.output else "",
+                        outcome = result.outcome
                     )
                 }
-            } finally {
-                // §1.48: scope is single-use — clean it up regardless of exit.
-                // F-6: release the exec's activity slot with it.
-                execCounter.decrementAndGet()
-                bootstrapManager.releaseProotTmpDir(scope)
             }
+            commandResult
         }
 
     /**
-     * LX-2: one bounded guest process run plus the §1.50 seccomp fallback
+     * LX-2: one bounded guest process run plus the seccomp fallback
      * retry, extracted verbatim from [execInternal] so the package-operation
      * mutex can wrap it without dragging the spec-construction noise along.
-     * On the seccomp signature the memo flag is flipped and the SAME spec is
-     * retried once with `PROOT_NO_SECCOMP=1` — behavior is unchanged.
+     * On the seccomp signature the memo flag is flipped and one fresh attempt
+     * (new slot, scratch scope and activity reservation) is retried with
+     * `PROOT_NO_SECCOMP=1`.
      */
     private fun runGuestCommand(
         workspaceId: String,
         spec: LaunchSpec,
         timeoutSeconds: Long,
         onLine: ((String) -> Unit)?,
-        stdin: String? = null
+        stdin: String? = null,
+        control: PackageOperationControl? = null
     ): ProcessResult {
-        var result = runProcess(spec, timeoutSeconds = timeoutSeconds, onLine = onLine, stdin = stdin)
-        // §1.50: detect the known seccomp/kernel-incompatibility
+        // Shutdown gate, re-checked at the LAST possible moment. The entry
+        // check in execInternal runs before bootstrap/guest repairs, which can
+        // take seconds — long enough for a stop to commit and finish its sweep
+        // in between. Checking here (immediately before the fork) leaves only
+        // the check→fork window, so a command can never be launched into a
+        // workspace whose teardown already reaped its processes.
+        if (workspaceId in stoppingWorkspaces) {
+            Logger.w(TAG, "exec launch refused for $workspaceId: the workspace started stopping during preparation")
+            return ProcessResult(
+                exitCode = -1,
+                output = "",
+                outcome = CommandOutcome.CANCELLED
+            )
+        }
+        fun attempt(attemptSpec: LaunchSpec): ProcessResult {
+            val request = createProcessSlotRequest(workspaceId, "exec")
+            try {
+                return runProcess(
+                    request,
+                    specWithAttemptTmp(attemptSpec, request),
+                    timeoutSeconds = timeoutSeconds,
+                    onLine = onLine,
+                    stdin = stdin,
+                    control = control
+                )
+            } catch (t: Throwable) {
+                releaseUntransferredProcessRequest(request)
+                throw t
+            }
+        }
+        var result = attempt(spec)
+        // detect the known seccomp/kernel-incompatibility
         // signature and retry once with PROOT_NO_SECCOMP=1. Only
         // fires on a genuine signature (verified against the shipped
-        // binary), never on a generic non-zero exit. Logs loudly so
-        // the device-specific quirk is visible in diagnostics, not
-        // silently masked.
-        if (result.exitCode != 0 && bootstrapManager.isSeccompKernelBugFailure(result.output) && !BootstrapManager.needsNoSeccomp) {
+        // binary), never on a generic non-zero exit.: a cancelled
+        // or timed-out run is never retried — the user asked it to stop.
+        if (result.outcome == CommandOutcome.COMPLETED &&
+            result.exitCode != 0 &&
+            bootstrapManager.isSeccompKernelBugFailure(result.output) &&
+            !BootstrapManager.needsNoSeccomp
+        ) {
             Logger.w(
                 TAG,
                 "Seccomp/kernel-incompatibility detected in $workspaceId exec — retrying once with PROOT_NO_SECCOMP=1 (§1.50)"
             )
             BootstrapManager.needsNoSeccomp = true
-            result = runProcess(
-                spec.copy(env = spec.env + BootstrapManager.NO_SECCOMP_ENV),
-                timeoutSeconds = timeoutSeconds,
-                onLine = onLine,
-                stdin = stdin
-            )
+            result = attempt(spec.copy(env = spec.env + BootstrapManager.NO_SECCOMP_ENV))
         }
         return result
     }
 
-    // ── §1.83 guest-daemon host ───────────────────────────────────────────
+    // ── guest-daemon host ───────────────────────────────────────────
     //
     // A guest daemon (Xvnc now, sshd later) must OUTLIVE the call that
     // launched it, which a one-shot exec can never do: exec's PRoot runs
     // with --kill-on-exit, so the moment its /bin/sh -c command finishes
     // (which it does the instant a `Xvnc ... &` background job is forked),
     // PRoot reaps every remaining tracee and the daemon dies before the
-    // VNC port is ever probed (audit §4.2).
+    // VNC port is ever probed (audit).
     //
     // The daemon host solves this by making the daemon the FOREGROUND
     // command of its own dedicated, persistent PRoot process:
@@ -2691,7 +3860,7 @@ class PRootContainerRuntime @Inject constructor(
     // exactly the mount/env set the workspace's interactive session does.
 
     /**
-     * §1.83: [ContainerRuntime.startDaemon]. Builds a dedicated PRoot host
+     * [ContainerRuntime.startDaemon]. Builds a dedicated PRoot host
      * running the daemon as its foreground command (see the block comment
      * above). If a daemon with the same name is already alive for the
      * workspace, it is stopped first — restart is idempotent.
@@ -2701,47 +3870,70 @@ class PRootContainerRuntime @Inject constructor(
         rootfsPath: String,
         name: String,
         command: String
-    ): Boolean = daemonsLock.withLock {
+    ): Boolean {
+        // Fast-fail the shutdown gate BEFORE waiting on the per-workspace
+        // runtime mutex: a stop holds it for its whole teardown, so a daemon
+        // start arriving after the stop committed must be refused immediately.
+        if (workspaceId in stoppingWorkspaces) {
+            Logger.w(TAG, "§1.83 daemon '$name' start refused for $workspaceId: the workspace is stopping")
+            return false
+        }
+        return startDaemonLocked(workspaceId, rootfsPath, name, command)
+    }
+
+    private suspend fun startDaemonLocked(
+        workspaceId: String,
+        rootfsPath: String,
+        name: String,
+        command: String
+    ): Boolean = workspaceRuntimeLock(workspaceId).withLock {
+        // Shutdown gate: never fork a guest daemon into a workspace that is
+        // already being torn down (same reasoning as openTerminal/exec).
+        if (workspaceId in stoppingWorkspaces) {
+            Logger.w(TAG, "§1.83 daemon '$name' start refused for $workspaceId: the workspace is stopping")
+            return@withLock false
+        }
         val key = workspaceId to name
-        val existing = daemons[key]
-        if (existing != null && existing.process.isAlive) {
-            Logger.i(TAG, "§1.83 daemon '$name' already alive for $workspaceId — restarting")
-            daemons.remove(key)
-            // §8: an idempotent restart is an intentional stop for the incumbent.
+        val existing = daemonsLock.withLock { daemons[key] }
+        if (existing != null) {
+            Logger.i(TAG, "§1.83 daemon '$name' already recorded for $workspaceId — restarting")
+            // an idempotent restart is an intentional stop for the incumbent.
+            // confirmed-only. The map entry, slot and scratch survive
+            // an unconfirmed stop and the ShutdownIncompleteException
+            // propagates; a replacement is never launched while unresolved
+            // incumbent processes or scratch may exist.
             existing.stopping.set(true)
-            stopDaemonProcess(existing)
-            // Pre-release audit fix (2026-09-02, finding RT-4): the restart
-            // path removed the map entry and marked the stop intentional, so
-            // the exit watcher returns early ("the stopper already removed
-            // the entry and released the scope") — but the stopper never
-            // released the incumbent's PROOT_TMP_DIR scope. Release it here,
-            // or every idempotent restart leaked a scratch dir until the
-            // next process's startup sweep.
-            runCatching { bootstrapManager.releaseProotTmpDir(existing.scope) }
-                .onFailure { Logger.w(TAG, "restart: releasing the old daemon scope failed: ${it.message}") }
+            val existingSlot = existing.slot
+            runSlotCleanup(existingSlot) {
+                withContext(Dispatchers.IO) { terminateDaemonSlot(existingSlot, existing) }
+            }
+            daemonsLock.withLock {
+                if (daemons[key] === existing) daemons.remove(key)
+            }
         }
         // Issue #1: resolved inside the repair section below; default root so
         // a resolution failure keeps the historical (root-emulated) behavior.
         var daemonIdentity = GuestIdentity.root()
         withContext(Dispatchers.IO) {
+            rememberRootfsWorkspace(workspaceId, rootfsPath)
             ensureBootstrap()
             // LX-2: same single-owner repair section as openTerminal/exec —
             // a daemon start races the same rootfs repairs.
             workspaceInitLock(workspaceId).withLock {
-                // §1.80: same guest /tmp guarantee as openTerminal/exec, fail-open.
+                // same guest /tmp guarantee as openTerminal/exec, fail-open.
                 guestRootfsInitializer.ensureGuestTmp(File(rootfsPath), workspaceId)?.let { message ->
                     Logger.w(TAG, "guest /tmp could not be prepared for $workspaceId daemon '$name' — continuing: $message")
                 }
-                // F-5: same fail-open /dev/shm guarantee for daemons.
+                // same fail-open /dev/shm guarantee for daemons.
                 guestRootfsInitializer.ensureGuestDevShm(File(rootfsPath), workspaceId)?.let { message ->
                     Logger.w(TAG, "guest /dev/shm could not be prepared for $workspaceId daemon '$name' — continuing: $message")
                 }
-                // R-5: same fail-open /run guarantee for daemons (dbus, sshd,
+                // same fail-open /run guarantee for daemons (dbus, sshd,
                 // pipewire all write pid files to /run).
                 guestRootfsInitializer.ensureGuestRun(File(rootfsPath), workspaceId)?.let { message ->
                     Logger.w(TAG, "guest /run could not be prepared for $workspaceId daemon '$name' — continuing: $message")
                 }
-                // R-6: the five bind-over /proc names are owned by the host
+                // the five bind-over /proc names are owned by the host
                 // overlay refresh below; the static snapshots are written only
                 // when that layer cannot produce them (missing /proc dir or a
                 // failed pull).
@@ -2782,6 +3974,14 @@ class PRootContainerRuntime @Inject constructor(
             }
             val scope = "daemon-${UUID.randomUUID()}"
             val tmp = bootstrapManager.scopedProotTmpDir(scope)
+            val slot = ComponentSlot(
+                workspaceId = workspaceId,
+                component = "daemon:$name",
+                kind = ComponentKind.DAEMON,
+                scope = scope
+            )
+            var published = false
+            var transferred = false
             // Issue #1: the user-desktop daemons run as the normal-user
             // account; anything on the root list (sshd) keeps the root
             // emulation. HOME/cwd follow the identity either way.
@@ -2790,7 +3990,12 @@ class PRootContainerRuntime @Inject constructor(
                 else daemonIdentity
             try {
                 val config = loadWorkspaceConfig(workspaceId)
-                // §1.83: `exec` so the daemon replaces the shell and becomes
+                val launchPolicy = launchPolicyFactory.resolve(
+                    workspaceId,
+                    config?.launch?.bindMounts.orEmpty()
+                )
+                reportLaunchPolicy(workspaceId, launchPolicy)
+                // `exec` so the daemon replaces the shell and becomes
                 // the initial tracee — the process then lives as long as the
                 // daemon, and --kill-on-exit maps to a clean teardown.
                 val baseSpec = launcher.buildLaunchSpec(
@@ -2799,15 +4004,14 @@ class PRootContainerRuntime @Inject constructor(
                     workingDirectory = identityForDaemon.home,
                     homeDirectory = identityForDaemon.home,
                     prootTmpDir = tmp.absolutePath,
-                    extraBindMounts = config?.launch?.bindMounts.orEmpty(),
-                    includeSharedStorage = isSharedStorageEnabled(workspaceId),
+                    launchPolicy = launchPolicy,
                     identity = identityForDaemon
                 )
                 val spec = applyHostInfoEnv(
                     workspaceId,
                     applyConfigEnv(
                         workspaceId,
-                        resolveSeccompFallback(baseSpec),
+                        resolveSeccompFallback(baseSpec, workspaceId),
                         config
                     ),
                     config
@@ -2820,60 +4024,143 @@ class PRootContainerRuntime @Inject constructor(
                     val gpuEnv = gpuSupervisor.provisionForLaunch(
                         workspaceId = workspaceId,
                         rootfsPath = rootfsPath,
-                        enabled = isGpuEnabled(workspaceId)
+                        enabled = launchPolicy.gpu
                     )
                     if (gpuEnv.isEmpty()) base else base.copy(env = base.env + gpuEnv)
                 }
                 // Forensics mirror of runProcess — a daemon's argv/env is as
-                // important to diagnose as a session's, and as of §16.3 (§1.167)
+                // important to diagnose as a session's, and as of
                 // it is gated the same way. See [logDaemonForensics].
                 if (DebugCapture.isEnabled()) logDaemonForensics(spec, name)
 
+                // Shutdown gate, re-checked immediately before the fork: the
+                // entry check ran before the bootstrap/repair section above,
+                // which can take seconds. A stop that committed in that window
+                // must not see a fresh daemon host appear after its sweep.
+                // publish the daemon slot under the same launch lock so
+                // a workspace stop either refuses this launch or snapshots
+                // the slot — it can never miss a host forked after its snapshot.
+                var refused = false
+                workspaceLaunchLock(workspaceId).withLockBlocking {
+                    if (workspaceId in stoppingWorkspaces || slot.stopping.get()) {
+                        refused = true
+                    } else {
+                        publishSlot(slot)
+                        published = true
+                    }
+                }
+                if (refused) {
+                    Logger.w(TAG, "§1.83 daemon '$name' launch refused for $workspaceId: it started stopping during preparation")
+                    bootstrapManager.releaseProotTmpDir(scope)
+                    return@withContext false
+                }
+
                 val process = launchDaemonProcess(spec, workspaceId, name)
-                // Phase 0: capture the host identity (pid + start ticks + group)
+                transferred = true
+                // capture the host identity (pid + start ticks + group)
                 // BEFORE any stop path can see the daemon. Guest-tree
-                // termination is scoped to this identity; the old stop path
-                // swept the whole workspace by rootfs cmdline.
+                // termination is scoped to this identity; never a workspace sweep.
+                val identity = captureIdentity(process)
                 val managed = ManagedDaemon(
+                    workspaceId = workspaceId,
+                    name = name,
                     process = process,
                     scope = scope,
+                    stopping = slot.stopping,
                     rootfsPath = rootfsPath,
-                    identity = captureIdentity(process)
+                    identity = identity,
+                    slot = slot
                 )
-                daemons[key] = managed
-                // §8 process supervision: observe this daemon's exit. An
-                // unexpected death degrades the workspace (health registry →
-                // RuntimeState.Running.health) instead of going unnoticed.
-                watchDaemon(workspaceId, name, managed)
-                Logger.i(TAG, "§1.83 daemon '$name' started for $workspaceId alive=${process.isAlive}")
-                // Desktop Zoom work (2026-08): a successful (re)start clears any
-                // prior unexpected-exit degradation for this daemon, and the
-                // aggregate is re-published so consumers observe the recovery.
-                // Without this, a restarted desktop would inherit the dead
-                // predecessor's degradation forever — the health surface would
-                // contradict the live daemons it is meant to describe.
-                healthRegistry.reportHealthy(
-                    workspaceId,
-                    RuntimeDegradation.DAEMON_COMPONENT_PREFIX + name
-                )
-                sessionManager.refreshHealth(workspaceId)
-                process.isAlive
+                var gateClosedAfterFork = false
+                workspaceLaunchLock(workspaceId).withLockBlocking {
+                    slot.process = process
+                    slot.identity = identity
+                    slot.managedDaemon = managed
+                    gateClosedAfterFork =
+                        workspaceId in stoppingWorkspaces || slot.stopping.get()
+                }
+                daemonsLock.withLock {
+                    daemons[key] = managed
+                }
+                if (gateClosedAfterFork) {
+                    managed.stopping.set(true)
+                    runSlotCleanup(slot) {
+                        withContext(Dispatchers.IO) { terminateDaemonSlot(slot, managed) }
+                    }
+                    daemonsLock.withLock {
+                        if (daemons[key] === managed) daemons.remove(key)
+                    }
+                    return@withContext false
+                }
+                try {
+                    //  process supervision: observe this daemon's exit. An
+                    // unexpected death degrades the workspace (health registry →
+                    // RuntimeState.Running.health) instead of going unnoticed.
+                    watchDaemon(workspaceId, name, managed)
+                    Logger.i(TAG, "§1.83 daemon '$name' started for $workspaceId alive=${process.isAlive}")
+                    // Desktop Zoom work (2026-08): a successful (re)start clears any
+                    // prior unexpected-exit degradation for this daemon, and the
+                    // aggregate is re-published so consumers observe the recovery.
+                    // Without this, a restarted desktop would inherit the dead
+                    // predecessor's degradation forever — the health surface would
+                    // contradict the live daemons it is meant to describe.
+                    healthRegistry.reportHealthy(
+                        workspaceId,
+                        RuntimeDegradation.DAEMON_COMPONENT_PREFIX + name
+                    )
+                    sessionManager.refreshHealth(workspaceId)
+                    process.isAlive
+                } catch (t: Throwable) {
+                    // A registered daemon must be retired confirmed-only before
+                    // reporting the start failed; an unconfirmed cleanup keeps
+                    // the slot/map entry and propagates ShutdownIncompleteException.
+                    managed.stopping.set(true)
+                    runSlotCleanup(slot) {
+                        withContext(Dispatchers.IO) { terminateDaemonSlot(slot, managed) }
+                    }
+                    daemonsLock.withLock {
+                        if (daemons[key] === managed) daemons.remove(key)
+                    }
+                    throw t
+                }
+            } catch (e: ShutdownIncompleteException) {
+                if (!transferred) {
+                    workspaceLaunchLock(workspaceId).withLockBlocking {
+                        if (published) removeSlot(slot)
+                    }
+                    runCatching { bootstrapManager.releaseProotTmpDir(scope) }
+                        .onFailure { Logger.w(TAG, "§1.83 daemon scratch release failed: ${it.message}") }
+                }
+                throw e
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Pre-release audit fix (RT-9): a cancelled start must not
                 // swallow the cancellation into `false` — rethrow so the
                 // caller's scope unwinds properly.
-                runCatching { bootstrapManager.releaseProotTmpDir(scope) }
+                if (!transferred) {
+                    workspaceLaunchLock(workspaceId).withLockBlocking {
+                        if (published) removeSlot(slot)
+                    }
+                    runCatching { bootstrapManager.releaseProotTmpDir(scope) }
+                }
                 throw e
             } catch (e: Exception) {
+                if (!transferred) {
+                    workspaceLaunchLock(workspaceId).withLockBlocking {
+                        if (published) removeSlot(slot)
+                    }
+                    runCatching { bootstrapManager.releaseProotTmpDir(scope) }
+                        .onFailure { Logger.w(TAG, "§1.83 daemon scratch release failed: ${it.message}") }
+                }
                 Logger.e(TAG, "§1.83 daemon '$name' start failed for $workspaceId: ${e.message}", e)
-                bootstrapManager.releaseProotTmpDir(scope)
                 false
             }
         }
     }
 
     override suspend fun stopDaemon(workspaceId: String, name: String) {
-        stopDaemons(workspaceId, listOf(name))
+        workspaceRuntimeLock(workspaceId).withLock {
+            stopDaemonsLocked(workspaceId, listOf(name))
+        }
         Logger.i(TAG, "§1.83 daemon '$name' stopped for $workspaceId")
     }
 
@@ -2883,68 +4170,61 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     override suspend fun stopAllDaemons(workspaceId: String) {
+        workspaceRuntimeLock(workspaceId).withLock {
+            stopAllDaemonsLocked(workspaceId)
+        }
+    }
+
+    /** Caller holds [workspaceRuntimeLock] for [workspaceId]. */
+    private suspend fun stopAllDaemonsLocked(workspaceId: String) {
         val names = daemonsLock.withLock {
             daemons.keys.filter { it.first == workspaceId }.map { it.second }
         }
         if (names.isEmpty()) return
-        stopDaemons(workspaceId, names)
+        stopDaemonsLocked(workspaceId, names)
         Logger.i(TAG, "§1.83 all daemons stopped for $workspaceId (${names.size})")
     }
 
     /**
-     * Phase 0 (findings 002/003/004/035): one component-scoped daemon stop.
+     * component-scoped daemon stop with confirmed-only
+     * bookkeeping.
      *
-     * Every requested daemon host is removed and marked intentional first,
-     * then ONE snapshot-based termination pass covers the union of the
-     * removed launches. A dead host contributes no targets at all.
+     * Each requested daemon is marked as an intentional stop and its slot is
+     * retired through [terminateDaemonSlot] (DAEMON grace/hard limits). The
+     * map entry, slot and scratch scope are removed/released only after the
+     * terminator confirms the whole component tree gone; an unconfirmed stop
+     * retains them for retry and propagates [ShutdownIncompleteException].
      *
-     * There is deliberately **no workspace sweep** in this path:
-     *
-     *  - the old live-host branch excluded only the PTY *host* PIDs, so a
-     *    same-workspace terminal's bash/apt/vim was killed;
-     *  - the old dead-host branch had no exclusions at all and could kill the
-     *    PTY host itself.
-     *
-     * The identity is only ever captured at launch. Re-capturing at stop time
-     * would be unsafe: the child may already be reaped and its PID recycled,
-     * and `/proc/<pid>/stat` would then describe a stranger. A missing
-     * identity degrades to host-only termination with a loud log — never to a
-     * workspace sweep.
+     * There is deliberately **no workspace sweep** in this path: termination
+     * is scoped to each daemon's captured launch identity, so a same-workspace
+     * terminal workload is never signalled and PID reuse is inert. Missing
+     * identity fails closed instead of degrading to a workspace sweep.
      */
-    private suspend fun stopDaemons(workspaceId: String, names: Collection<String>) {
-        val removed = daemonsLock.withLock {
+    private suspend fun stopDaemonsLocked(workspaceId: String, names: Collection<String>) {
+        val targets = daemonsLock.withLock {
             names.mapNotNull { name ->
-                daemons.remove(workspaceId to name)?.also { it.stopping.set(true) }
+                daemons[workspaceId to name]?.also { it.stopping.set(true) }
             }
         }
-        if (removed.isEmpty()) return
-        withContext(Dispatchers.IO) {
-            val identities = removed.mapNotNull { it.identity }
-            if (identities.isNotEmpty()) {
-                val report = terminator().terminate(
-                    roots = identities,
-                    graceMs = DAEMON_STOP_GRACE_MS,
-                    hardLimitMs = DAEMON_STOP_HARD_LIMIT_MS
-                )
-                if (!report.confirmed) {
-                    Logger.w(
-                        TAG,
-                        "§1.83 daemon stop unconfirmed for $workspaceId: " +
-                            "targets=${report.targets} survivors=${report.survivors}"
-                    )
+        if (targets.isEmpty()) return
+        val failures = mutableListOf<Throwable>()
+        withContext(NonCancellable + Dispatchers.IO) {
+            targets.forEach { managed ->
+                val slot = managed.slot
+                try {
+                    runSlotCleanup(slot) { terminateDaemonSlot(slot, managed) }
+                    daemonsLock.withLock {
+                        if (daemons[managed.workspaceId to managed.name] === managed) {
+                            daemons.remove(managed.workspaceId to managed.name)
+                        }
+                    }
+                } catch (t: Throwable) {
+                    failures += t
                 }
-            } else {
-                Logger.w(
-                    TAG,
-                    "§1.83 daemon stop has no /proc identity for $workspaceId — " +
-                        "stopping the recorded host(s) only (no workspace sweep)"
-                )
             }
-            removed.forEach { managed ->
-                reapHost(managed.process)
-                runCatching { bootstrapManager.releaseProotTmpDir(managed.scope) }
-                    .onFailure { Logger.w(TAG, "§1.83 daemon scope release failed: ${it.message}") }
-            }
+        }
+        if (failures.isNotEmpty()) {
+            throw combineShutdownFailures(workspaceId, failures)
         }
     }
 
@@ -2964,7 +4244,7 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     /**
-     * §1.83: launch one dedicated, long-lived PRoot host for a guest daemon.
+     * launch one dedicated, long-lived PRoot host for a guest daemon.
      * Unlike [runProcess] (bounded, drains output) this redirects output to
      * a per-daemon log file so a daemon that writes to stdout/stderr can't
      * block on a full pipe, and returns immediately with the live Process.
@@ -2976,139 +4256,49 @@ class PRootContainerRuntime @Inject constructor(
         val pb = ProcessBuilder(listOf(spec.executable) + spec.args)
             .redirectErrorStream(true)
             .redirectOutput(logFile)
-        // §1.49: same full-replacement env shape as every other launch path.
+        // same full-replacement env shape as every other launch path.
         pb.environment().clear()
         pb.environment().putAll(spec.env)
         return pb.start()
     }
 
     /**
-     * §1.83 restart-path stop. Used only when an idempotent `startDaemon`
-     * replaces a live incumbent (the collection stop lives in [stopDaemons]).
-     *
-     * Termination is scoped to the incumbent's launch identity. The dead-host
-     * branch deliberately does nothing: a host that is already gone contributes
-     * no targets, and sweeping the workspace there was finding 003 — it killed
-     * the live PTY host and every terminal of the same workspace.
+     * confirmed-only cleanup for one daemon component slot. Missing or
+     * incomplete identity fails closed; the terminator must report complete
+     * scans with no survivors/unresolved targets using the daemon grace/hard
+     * limits (preserving the PRoot SIGTERM-forward path). The JVM [Process]
+     * handle is reaped only after confirmation.
      */
-    private fun stopDaemonProcess(managed: ManagedDaemon) {
-        val identity = managed.identity
-        if (identity != null) {
-            val report = terminator().terminate(
-                roots = listOf(identity),
-                graceMs = DAEMON_STOP_GRACE_MS,
-                hardLimitMs = DAEMON_STOP_HARD_LIMIT_MS
-            )
-            if (!report.confirmed) {
-                Logger.w(
-                    TAG,
-                    "§1.83 daemon restart stop unconfirmed: " +
-                        "targets=${report.targets} survivors=${report.survivors}"
-                )
-            }
-        } else if (managed.process.isAlive) {
-            Logger.w(
-                TAG,
-                "§1.83 daemon restart has no /proc identity — " +
-                    "stopping the recorded host only (no workspace sweep)"
+    private fun terminateDaemonSlot(slot: ComponentSlot, managed: ManagedDaemon) {
+        val identity = slot.identity ?: managed.identity
+        if (identity == null || !identity.isComplete) {
+            throw ShutdownIncompleteException(
+                "§1.83 daemon cleanup: no complete host identity for '${managed.name}' in workspace ${managed.workspaceId}"
             )
         }
-        reapHost(managed.process)
+        val report = terminator().terminate(
+            roots = listOf(identity),
+            graceMs = DAEMON_STOP_GRACE_MS,
+            hardLimitMs = DAEMON_STOP_HARD_LIMIT_MS
+        )
+        Logger.i(
+            TAG,
+            "§1.83 daemon containment: workspace=${managed.workspaceId} name='${managed.name}' " +
+                "pid=${identity.pid} targets=${report.targets} term=${report.signalled} " +
+                "kill=${report.escalated} survivors=${report.survivors} " +
+                "unresolved=${report.unresolved} scansComplete=${report.scansComplete}"
+        )
+        if (!report.confirmed) {
+            throw ShutdownIncompleteException(
+                "§1.83 daemon '${managed.name}' stop unconfirmed for ${managed.workspaceId} " +
+                    "(survivors=${report.survivors}, unresolved=${report.unresolved}, " +
+                    "scansComplete=${report.scansComplete})"
+            )
+        }
+        reapHost(slot.process ?: managed.process)
     }
 
-    /** Host pids of this process's live pty sessions — the whole-workspace sweep's exclusion set. */
-    private fun livePtyPids(): Set<Int> =
-        sessions.values.mapNotNull { session ->
-            session.pid.takeIf { it > 0 && session.isAlive }
-        }.toSet()
-
-    /**
-     * Kill every own-uid process whose /proc cmdline references [rootfsPath]
-     * — the guest process tree of one workspace — EXCLUDING [excludePids]
-     * (the live pty sessions). SIGTERM ([sigterm] = true) for a graceful stop,
-     * SIGKILL otherwise. Never another workspace (different rootfs path).
-     * Best-effort by contract: vanished pids and permission errors are the
-     * scan's normal noise. Returns the number of signals sent.
-     *
-     * **Whole-workspace operations only.** This is the legacy cmdline sweep;
-     * it identifies a workspace, not a component. Current callers are exactly:
-     * [closeWorkspaceSessions] (after every owned component was already
-     * stopped) and [startupRecoverySweep] (a fresh process owns no live
-     * sessions). Daemon stop, daemon restart, and exec timeout must use
-     * [ProcessTreeTerminator] instead — see `RUNTIME_ARCHITECTURE.md` §2.1.
-     *
-     * Phase 04 hardening (was `cmdline.contains(marker)` plus nothing else):
-     *
-     * - **Path boundary:** the match is a whole token or a path below the
-     *   rootfs (`<marker>/…`), so `/…/rootfs2` and `/…/rootfs-backup` are no
-     *   longer killed ([RootfsProcessMatcher.referencesRootfs]).
-     * - **UID check:** the row's `Uid:` must equal the app UID. `/proc`'s
-     *   hidepid usually guarantees this; the check is explicit and asserted.
-     * - **PID-reuse guard:** when [notBeforeTicks] is supplied (the launch's
-     *   own `/proc/<pid>/stat` field 22), only PIDs started at or after that
-     *   launch are signalled; an unreadable/malformed start time fails closed.
-     * - The app's own PID is excluded explicitly (fail-safe even though its
-     *   cmdline is the Android runtime).
-     *
-     * This sweep is a last-resort cleanup for whole-workspace boundaries, not
-     * a containment proof: it can only see processes whose cmdline still
-     * references the rootfs, and it cannot distinguish a user command from an
-     * orphan. Component operations therefore never call it.
-     */
-    private fun killRootfsProcesses(
-        rootfsPath: String,
-        sigterm: Boolean,
-        excludePids: Set<Int> = emptySet(),
-        notBeforeTicks: Long? = null
-    ): Int {
-        if (rootfsPath.isBlank()) return 0
-        val marker = File(rootfsPath).absolutePath
-        val selfUid = runCatching { android.os.Process.myUid() }.getOrNull()
-        val selfPid = runCatching { android.os.Process.myPid() }.getOrNull()
-        val exclusions = excludePids + listOfNotNull(selfPid)
-        var signalled = 0
-        File("/proc").listFiles { f -> f.name.toIntOrNull() != null }?.forEach { entry ->
-            val pid = entry.name.toIntOrNull() ?: return@forEach
-            if (pid in exclusions) return@forEach
-            try {
-                val cmdline = File(entry, "cmdline").readBytes()
-                    .toString(Charsets.UTF_8)
-                val status = runCatching { File(entry, "status").readText() }.getOrNull()
-                val stat = runCatching { File(entry, "stat").readText() }.getOrNull()
-                val matched = RootfsProcessMatcher.shouldSignal(
-                    cmdline = cmdline,
-                    status = status,
-                    stat = stat,
-                    marker = marker,
-                    selfUid = selfUid,
-                    notBeforeTicks = notBeforeTicks
-                )
-                if (matched) {
-                    val start = RootfsProcessMatcher.startTimeTicks(stat)
-                    val display = cmdline.replace('\u0000', ' ').trim()
-                        .take(CMDLINE_LOG_LIMIT)
-                    Logger.d(
-                        TAG,
-                        "sweep candidate pid=$pid start=$start cmdline=\"$display\""
-                    )
-                    Os.kill(
-                        pid,
-                        if (sigterm) android.system.OsConstants.SIGTERM else android.system.OsConstants.SIGKILL
-                    )
-                    signalled++
-                }
-            } catch (_: Exception) {
-                // vanished pid / zombie / permission — normal scan noise
-            }
-        }
-        if (signalled > 0) {
-            val signalName = if (sigterm) "SIGTERM" else "SIGKILL"
-            Logger.i(TAG, "rootfs process sweep ($signalName): signalled $signalled process(es) of $marker")
-        }
-        return signalled
-    }
-
-    // ── §1.50 seccomp/kernel-incompatibility fallback ─────────────────────
+    // ── seccomp/kernel-incompatibility fallback ─────────────────────
     //
     // PRoot on affected OEM/hardened kernels cannot install its seccomp
     // filter and aborts with a documented marker string (verified in the
@@ -3123,17 +4313,17 @@ class PRootContainerRuntime @Inject constructor(
     // fallback at zero probe cost. The flag lives in
     // [com.fem.linexa.service.runtime.bootstrap.BootstrapManager]'s
     // companion — shared with [com.fem.linexa.service.installer.RootfsExtractor],
-    // so an extraction-time detection (§1.50, Roadmap Item 3) also protects
+    // so an extraction-time detection (Roadmap Item 3) also protects
     // every later launch.
 
     /**
-     * §1.52's launch forensics, extracted verbatim from [runProcess] and gated.
+     * 's launch forensics, extracted verbatim from [runProcess] and gated.
      *
-     * ## Why this moved behind [DebugCapture] (§16.3, audit finding 10.2)
+     * ## Why this moved behind [DebugCapture] (audit finding 10.2)
      *
      * This dump was the last **unconditional** expensive diagnostic in the runtime.
      * The other two in this file are already gated — the bootstrap `diagnoseAll()`
-     * (see [ensureBootstrap]) and the exec/`probeGuestFilesystem` report (§1.99) —
+     * (see [ensureBootstrap]) and the exec/`probeGuestFilesystem` report
      * and the reasoning that put them behind the flag applies here unchanged, only
      * more often: `runProcess` runs on **every one-shot exec**, so a single desktop
      * start paid this three times before Xvnc was even launched, plus once per
@@ -3154,14 +4344,14 @@ class PRootContainerRuntime @Inject constructor(
      * sink is already `DebugCapture`-gated (`FileLogSink`), and its logcat half is
      * UID-restricted by the platform with no reader in the app. So the work was
      * performed, formatted and then effectively discarded — the exact condition
-     * §1.98/§1.99 were written to remove.
+     *  were written to remove.
      *
      * ## What deliberately did **not** change
      *
-     * The dump's content and format are byte-identical to the pre-§16.3 version:
+     * The dump's content and format are byte-identical to the pre- version:
      * same headers, same order, same truncation at 192 chars, same `<--` markers,
      * same `fingerprintPath` output. This is a *reachability* change only, so a
-     * reader who turns debug info on sees exactly what the audit's §1.52 evidence
+     * reader who turns debug info on sees exactly what the audit's evidence
      * describes. Nothing about process execution moved: [runProcess] builds the
      * same `ProcessBuilder` from the same [LaunchSpec], with the same environment,
      * on the same thread, whether or not this function runs — the only statement
@@ -3173,7 +4363,7 @@ class PRootContainerRuntime @Inject constructor(
      * `if` is the whole cost paid on the fast path (one `@Volatile` boolean read).
      */
     private fun logLaunchForensics(spec: LaunchSpec) {
-        // LINEXA-PERF-009: this used to emit ~70–120 lines per exec (full argv,
+        // this used to emit ~70–120 lines per exec (full argv,
         // complete environment, a multi-KB shell-copyable line, path
         // fingerprints). During idle that produced ~2 600 `ContainerRuntime`
         // lines per four minutes from 23 one-shot execs. The information that
@@ -3192,7 +4382,7 @@ class PRootContainerRuntime @Inject constructor(
         )
         if (!firstOfSignature) return
 
-        // ── §1.52 FORENSIC: full argv (argv[0]..argv[n]) + shell-copyable ──
+        // ── FORENSIC: full argv (argv[0]..argv[n]) + shell-copyable ──
         val fullArgv = listOf(spec.executable) + spec.args
         Logger.i(TAG, "=== FORENSIC: full argv (§1.52) ===")
         fullArgv.forEachIndexed { i, arg ->
@@ -3204,7 +4394,7 @@ class PRootContainerRuntime @Inject constructor(
             fullArgv.map { shellQuote(redactSecretArgv(it)) }).joinToString(" ")
         Logger.i(TAG, "  shell-copyable: $shellCopyable")
 
-        // ── §1.52 FORENSIC: complete env passed to proot (sorted) ──────────
+        // ── FORENSIC: complete env passed to proot (sorted) ──────────
         // One dump per process is enough: openTerminal / execInternal /
         // startDaemon all build from BootstrapManager.prootEnv().
         if (launchEnvDumped.compareAndSet(false, true)) {
@@ -3222,7 +4412,7 @@ class PRootContainerRuntime @Inject constructor(
             Logger.i(TAG, "  env: ${spec.env.size} vars (launcher env already dumped once this process)")
         }
 
-        // ── §1.52 FORENSIC: pipeline path verification (file metadata) ─────
+        // ── FORENSIC: pipeline path verification (file metadata) ─────
         Logger.i(TAG, "=== FORENSIC: pipeline path verification (§1.52) ===")
         val executableFile = File(spec.executable)
         Logger.i(TAG, fingerprintPath("executable", executableFile))
@@ -3243,13 +4433,13 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     /**
-     * §1.83's daemon launch forensics, extracted from [startDaemon] and gated.
+     * 's daemon launch forensics, extracted from [startDaemon] and gated.
      *
-     * The same §16.3 reasoning as [logLaunchForensics] applies, with one
+     * The same reasoning as [logLaunchForensics] applies, with one
      * difference worth stating: this dump is **cheaper** than `runProcess`'s
      * because it has no [fingerprintPath] calls, so it costs allocations and
      * ~30 `Logger.i` calls rather than filesystem syscalls. It is gated anyway,
-     * for two reasons. It is on the desktop start path — Xvnc is a §1.83 daemon,
+     * for two reasons. It is on the desktop start path — Xvnc is a daemon,
      * so every desktop launch paid it — and leaving one dump ungated would make
      * "is this diagnostic reachable with debug off?" a per-call-site question
      * again instead of a property of the file.
@@ -3261,7 +4451,7 @@ class PRootContainerRuntime @Inject constructor(
      * the `daemonsLock`/`releaseProotTmpDir` error path are all as they were.
      */
     private fun logDaemonForensics(spec: LaunchSpec, name: String) {
-        // LINEXA-PERF-009: a desktop restart re-runs Xvnc with the same argv;
+        // a desktop restart re-runs Xvnc with the same argv;
         // dump it once per process/signature, then keep one summary line.
         val signature = "daemon:$name:" + spec.executable + '\u0000' + spec.args.joinToString("\u0000")
         if (loggedLaunchSignatures.size > MAX_LOGGED_LAUNCH_SIGNATURES) loggedLaunchSignatures.clear()
@@ -3294,36 +4484,56 @@ class PRootContainerRuntime @Inject constructor(
      * survive into them. Everything else passes through byte-identical.
      */
     private fun redactSecretArgv(arg: String): String {
-        if (!arg.contains("vncpasswd -f")) return arg
-        return VNC_PASSWD_SECRET_REGEX.replace(arg) { _ ->
+        // an app launch embeds the profile's exported env values in the
+        // shell command (`cd … && export TOKEN='…' && app`). The forensic argv
+        // dump must show the command shape without turning the log into a
+        // secret store. Non-assignment arguments pass through unchanged.
+        val redactedAssignments = SecretRedaction.redact(arg)
+        if (!redactedAssignments.contains("vncpasswd -f")) return redactedAssignments
+        return VNC_PASSWD_SECRET_REGEX.replace(redactedAssignments) { _ ->
             "printf '%s\\n' <redacted> | vncpasswd"
         }
     }
 
     /**
-     * §1.50: Run a bounded one-shot [LaunchSpec] process and capture its
+     * Run a bounded one-shot [LaunchSpec] process and capture its
      * output. The timeout bounds e.g. the seccomp probe so a wedged guest
      * can't hang session-open forever. Output is drained on a background
      * thread while [Process.waitFor] enforces the timeout — reading inline
      * before `waitFor` would deadlock on a guest that fills the pipe and
      * then hangs.
      *
-     * §1.92: [onLine] (when supplied) is invoked for each output line as it
+     * [onLine] (when supplied) is invoked for each output line as it
      * is read, enabling the Package Manager feature to surface live
      * progress from `apt-get`/`pacman`/`apk`/`dnf`/`zypper` operations
      * without waiting for the command to finish. The captured output is
      * identical whether or not [onLine] is supplied.
      */
     private fun runProcess(
+        request: ProcessSlotRequest,
         spec: LaunchSpec,
         timeoutSeconds: Long = COMMAND_TIMEOUT_SECONDS,
         onLine: ((String) -> Unit)? = null,
-        stdin: String? = null
+        stdin: String? = null,
+        control: PackageOperationControl? = null
     ): ProcessResult {
-        // §16.3 (§1.167): the §1.52 forensic dump is now behind [DebugCapture],
+        // the forensic dump is now behind [DebugCapture],
         // exactly like the two dumps above it in this file. See
         // [logLaunchForensics] for why, and for what is and is not skipped.
         if (DebugCapture.isEnabled()) logLaunchForensics(spec)
+
+        // a cancel that landed after the queue granted the slot but
+        // before this process existed must not launch the package manager at
+        // all. Returning the cancelled outcome here keeps the coordinator's
+        // journal/state path identical to the mid-run cancel path.
+        if (control?.isCancelRequested == true) {
+            releaseUntransferredProcessRequest(request)
+            return ProcessResult(
+                exitCode = -1,
+                output = "",
+                outcome = CommandOutcome.CANCELLED
+            )
+        }
 
         // Finding 031: the input is written before `waitFor`, so it must fit in
         // the pipe buffer — otherwise a guest that never reads stdin could block
@@ -3331,6 +4541,7 @@ class PRootContainerRuntime @Inject constructor(
         // 64 KiB default and ~340× the longest password this app generates.
         if (stdin != null && stdin.length > MAX_EXEC_STDIN_CHARS) {
             Logger.e(TAG, "one-shot exec stdin rejected: ${stdin.length} chars exceeds $MAX_EXEC_STDIN_CHARS")
+            releaseUntransferredProcessRequest(request)
             return ProcessResult(
                 exitCode = -1,
                 output = "stdin payload exceeds $MAX_EXEC_STDIN_CHARS characters"
@@ -3339,7 +4550,7 @@ class PRootContainerRuntime @Inject constructor(
 
         val pb = ProcessBuilder(listOf(spec.executable) + spec.args)
             .redirectErrorStream(true)
-        // §1.49 (Issue 4 fix): explicit full-replacement environment, matching
+        //  (Issue 4 fix): explicit full-replacement environment, matching
         // the PTY path — no ambient app-process env is inherited. The complete
         // final env for a libproot.so invocation comes from the single source
         // (BootstrapManager.prootEnv + PRootLauncher + filtered config env),
@@ -3348,12 +4559,66 @@ class PRootContainerRuntime @Inject constructor(
         // added to one launch path can't silently fail to reach the others.
         pb.environment().clear()
         pb.environment().putAll(spec.env)
-        val process = pb.start()
-        // Phase 0: capture the guest host identity immediately. The timeout
-        // path must address THIS launch's tree, never the workspace.
+        val slot = request.slot
+        var gateRefused = false
+        workspaceLaunchLock(request.workspaceId).withLockBlocking {
+            if (request.workspaceId in stoppingWorkspaces || slot.stopping.get()) {
+                gateRefused = true
+            } else {
+                // publish before the fork so a workspace stop either
+                // refuses this launch or snapshots this slot — it can never
+                // miss a host forked after its snapshot.
+                publishSlot(slot)
+            }
+        }
+        if (gateRefused) {
+            Logger.w(
+                TAG,
+                "exec launch refused for ${request.workspaceId}: the workspace started stopping before fork"
+            )
+            releaseUntransferredProcessRequest(request)
+            return ProcessResult(
+                exitCode = -1,
+                output = "",
+                outcome = CommandOutcome.CANCELLED
+            )
+        }
+        val process = try {
+            pb.start()
+        } catch (t: Throwable) {
+            // Failure before a host exists: remove the pre-fork slot and
+            // release the reservation/scratch (no process to confirm).
+            workspaceLaunchLock(request.workspaceId).withLockBlocking {
+                removeSlot(slot)
+            }
+            releaseUntransferredProcessRequest(request)
+            throw t
+        }
+        // capture the guest host identity immediately. The timeout
+        // and stop paths must address THIS launch's tree, never the workspace.
         val hostIdentity = captureIdentity(process)
-        val reader = Executors.newSingleThreadExecutor()
+        slot.process = process
+        slot.identity = hostIdentity
+        request.transferred.set(true)
+        // the per-exec output reader is a temporary T10 thread. Name it
+        // so a thread dump identifies the one-shot exec instead of
+        // `pool-N-thread-1`; the executor's non-daemon lifetime is unchanged
+        // and `shutdownNow()` still runs in the `finally` below.
+        val reader = Executors.newSingleThreadExecutor(
+            LinexaThreadFactories.named("linexa-exec-reader")
+        )
         return try {
+            // A stop may have committed between the pre-fork publish and the
+            // identity capture. That attempt owns its own confirmed-only
+            // retirement instead of running after the stop snapshot.
+            if (request.workspaceId in stoppingWorkspaces || slot.stopping.get()) {
+                runSlotCleanupBlocking(slot) { terminateProcessSlot(slot) }
+                return ProcessResult(
+                    exitCode = -1,
+                    output = "",
+                    outcome = CommandOutcome.CANCELLED
+                )
+            }
             val outputFuture = reader.submit<String> {
                 try {
                     if (onLine != null) {
@@ -3389,8 +4654,10 @@ class PRootContainerRuntime @Inject constructor(
                     false
                 }
                 if (!delivered) {
-                    process.destroyForcibly()
-                    process.waitFor(DAEMON_STOP_GRACE_MS, TimeUnit.MILLISECONDS)
+                    // no bare destroyForcibly before confirmation.
+                    // Terminate and verify the component tree, then reap the
+                    // host inside the confirmed-only cleanup.
+                    runSlotCleanupBlocking(slot) { terminateProcessSlot(slot) }
                     val drained = try {
                         outputFuture.get(5, TimeUnit.SECONDS)
                     } catch (_: Exception) {
@@ -3399,50 +4666,71 @@ class PRootContainerRuntime @Inject constructor(
                     return ProcessResult(exitCode = -1, output = drained)
                 }
             }
-            val completed = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            // wait in short slices so a cooperative cancel is acted
+            // on within CANCEL_POLL_MS instead of after the full operation
+            // timeout. The timeout remains the outer bound; process exit wins
+            // the race against a simultaneous cancel (the command finished).
+            val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+            var completed = false
+            var cancelled = false
+            while (true) {
+                val remainingNanos = deadlineNanos - System.nanoTime()
+                val sliceMs = minOf(
+                    TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L),
+                    CANCEL_POLL_MS
+                )
+                val exited = process.waitFor(sliceMs, TimeUnit.MILLISECONDS)
+                when (
+                    ProcessWaitPolicy.decide(
+                        exited = exited,
+                        cancelRequested = control?.isCancelRequested == true,
+                        remainingNanos = remainingNanos
+                    )
+                ) {
+                    ProcessWaitPolicy.Decision.EXITED -> {
+                        completed = true
+                        break
+                    }
+                    ProcessWaitPolicy.Decision.CANCEL -> {
+                        cancelled = true
+                        break
+                    }
+                    ProcessWaitPolicy.Decision.TIMEOUT -> break
+                    ProcessWaitPolicy.Decision.WAIT -> Unit
+                }
+            }
             if (!completed) {
-                // Phase 0 (finding 004): a timed-out exec terminates ONLY its
+                val reason = if (cancelled) "cancel" else "timeout"
+                // a stopped exec terminates ONLY its
                 // own process tree. The tree is snapshotted before the host is
                 // killed (PRoot tracees reparent to init afterwards), and every
                 // member is signalled by identity so PID reuse is inert.
                 //
-                // The old path called killRootfsProcesses() here, which
-                // SIGKILLed every guest process of the workspace started at or
-                // after this exec — including a terminal's bash and a running
-                // apt transaction.
-                if (hostIdentity != null) {
-                    val report = terminator().terminate(
-                        roots = listOf(hostIdentity),
-                        graceMs = EXEC_TIMEOUT_STOP_GRACE_MS,
-                        hardLimitMs = EXEC_TIMEOUT_STOP_HARD_LIMIT_MS
-                    )
-                    if (!report.confirmed) {
-                        Logger.w(
-                            TAG,
-                            "exec timeout containment unconfirmed: " +
-                                "targets=${report.targets} survivors=${report.survivors}"
-                        )
-                    }
-                } else {
-                    Logger.w(
-                        TAG,
-                        "exec timeout has no /proc identity — killing the recorded host only (no workspace sweep)"
-                    )
-                }
-                process.destroyForcibly()
-                process.waitFor(DAEMON_STOP_GRACE_MS, TimeUnit.MILLISECONDS)
+                // confirmed-only cleanup. Missing identity, incomplete
+                // scans or survivors throw [ShutdownIncompleteException] and
+                // retain the slot/activity/scratch for a retry.
+                Logger.i(TAG, "exec $reason: terminating component tree ${request.component}")
+                runSlotCleanupBlocking(slot) { terminateProcessSlot(slot) }
                 val drained = try { outputFuture.get(5, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                return ProcessResult(exitCode = -1, output = drained)
+                return ProcessResult(
+                    exitCode = -1,
+                    output = drained,
+                    outcome = if (cancelled) CommandOutcome.CANCELLED else CommandOutcome.TIMED_OUT
+                )
             }
             val output = try { outputFuture.get(10, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-            ProcessResult(exitCode = process.exitValue(), output = output)
+            val exitCode = process.exitValue()
+            // even a naturally-exited host must be confirmed gone via
+            // a complete process-table scan before releasing its slot/scratch.
+            runSlotCleanupBlocking(slot) { terminateProcessSlot(slot) }
+            ProcessResult(exitCode = exitCode, output = output)
         } finally {
             reader.shutdownNow()
         }
     }
 
     /**
-     * §1.50: On the first openTerminal of the process, probe whether this
+     * On the first openTerminal of the process, probe whether this
      * kernel is affected by the seccomp/ptrace incompatibility. Returns a
      * spec with `PROOT_NO_SECCOMP=1` pre-applied when needed; otherwise the
      * input spec unchanged. Memoized — one probe per process, then the
@@ -3451,7 +4739,10 @@ class PRootContainerRuntime @Inject constructor(
      * stall an arbitrary calling thread (e.g. the UI dispatcher) up to the
      * probe timeout.
      */
-    private suspend fun resolveSeccompFallback(spec: LaunchSpec): LaunchSpec {
+    private suspend fun resolveSeccompFallback(
+        spec: LaunchSpec,
+        workspaceId: String? = null
+    ): LaunchSpec {
         val t0 = System.currentTimeMillis()
         Logger.d(TAG, "CHAIN: ENTER resolveSeccompFallback needsNoSeccomp=${BootstrapManager.needsNoSeccomp} probeDone=${BootstrapManager.seccompProbeDone}")
         if (BootstrapManager.needsNoSeccomp) {
@@ -3463,19 +4754,39 @@ class PRootContainerRuntime @Inject constructor(
             return spec
         }
         BootstrapManager.seccompProbeDone = true
+        val probeWorkspaceId = workspaceId ?: workspaceIdForSpec(spec)
+        if (probeWorkspaceId == null) {
+            // No workspace association: skip the fork rather than run an
+            // untracked PRoot component that no workspace stop could address.
+            Logger.w(TAG, "CHAIN: seccomp probe skipped — no workspace identity for launch spec")
+            return spec
+        }
         val probe = withContext(Dispatchers.IO) {
-            runProcess(
-                // §1.193: the probe must test the KERNEL, not the launch's
-                // own workaround. A fake-root spec now always carries
-                // PROOT_NO_SECCOMP=1 (§1.193), so probing it verbatim would
-                // silently never detect the §1.50 kernel bug for the
-                // normal-user sessions that still rely on this probe.
-                spec.copy(
-                    args = listOf("/bin/sh", "-c", "exit 0"),
-                    env = spec.env - BootstrapManager.NO_SECCOMP_ENV.keys
-                ),
-                timeoutSeconds = PROBE_TIMEOUT_SECONDS
-            )
+            // the diagnostic probe is a tracked component with its own
+            // fresh probe scope/slot; it never shares or releases the caller's
+            // scratch and carries its own activity reservation.
+            val probeRequest = createProcessSlotRequest(probeWorkspaceId, "probe")
+            try {
+                runProcess(
+                    probeRequest,
+                    // the probe must test the KERNEL, not the launch's
+                    // own workaround. A fake-root spec now always carries
+                    // PROOT_NO_SECCOMP=1, so probing it verbatim would
+                    // silently never detect the kernel bug for the
+                    // normal-user sessions that still rely on this probe.
+                    specWithAttemptTmp(
+                        spec.copy(
+                            args = listOf("/bin/sh", "-c", "exit 0"),
+                            env = spec.env - BootstrapManager.NO_SECCOMP_ENV.keys
+                        ),
+                        probeRequest
+                    ),
+                    timeoutSeconds = PROBE_TIMEOUT_SECONDS
+                )
+            } catch (t: Throwable) {
+                releaseUntransferredProcessRequest(probeRequest)
+                throw t
+            }
         }
         Logger.i(
             TAG,
@@ -3493,16 +4804,16 @@ class PRootContainerRuntime @Inject constructor(
         return spec
     }
 
-    /** §1.68 chain diagnostic: ms since [t0]. */
+    /**  chain diagnostic: ms since [t0]. */
     private fun elapsed(t0: Long): String = "${System.currentTimeMillis() - t0}ms"
 
     /**
-     * §1.48/§1.97: the PROOT_TMP_DIR scratch scope owned by one terminal —
+     * the PROOT_TMP_DIR scratch scope owned by one terminal
      * keyed by BOTH workspace and terminal so independent terminals in the
      * same workspace get independent scratch dirs. The scope string is used
      * as a directory name under the shared proot_tmp parent, so it must be
      * filesystem-safe; terminal ids are charset-constrained (`[A-Za-z0-9_-]`,
-     * §9.1 of the audit).
+     *  of the audit).
      */
     private fun prootTmpScope(workspaceId: String, terminalId: String): String =
         "$workspaceId/$terminalId"
@@ -3510,7 +4821,10 @@ class PRootContainerRuntime @Inject constructor(
     companion object {
         private const val TAG = "ContainerRuntime"
 
-        /** LINEXA-PERF-009: bound on remembered exec signatures (see fields). */
+        /** Durable marker written by the lifecycle layer before service teardown. */
+        private const val SHUTDOWN_MARKER_FILE = ".shutdown-pending"
+
+        /** bound on remembered exec signatures (see fields). */
         private const val MAX_LOGGED_LAUNCH_SIGNATURES = 128
 
         /**
@@ -3542,7 +4856,7 @@ class PRootContainerRuntime @Inject constructor(
         /**
          * Shell candidates to try inside a rootfs, in priority order.
          * Checked by [resolveShellPath] for every new session.
-         * Every supported distro (§0) guarantees `/bin/sh`; bash is tried
+         * Every supported distro guarantees `/bin/sh`; bash is tried
          * first for the full interactive experience (history, prompt, profile).
          */
         private val SHELL_CANDIDATES = listOf("/bin/bash", "/usr/bin/bash", "/bin/sh")
@@ -3554,10 +4868,10 @@ class PRootContainerRuntime @Inject constructor(
          */
         private val POSIX_SH_SHELLS = setOf("sh", "dash")
 
-        // FEATURE_STORAGE moved to com.fem.linexa.domain.runtime.FeatureIds (Phase 6b).
+        // FEATURE_STORAGE moved to com.fem.linexa.domain.runtime.FeatureIds.
         // It is a plain string constant with no PRoot-specific meaning, so it lives in
         // the domain layer alongside DEFAULT_TERMINAL_ID / CommandResult / RuntimeState /
-        // TerminalState — the same Phase 6a precedent. Imported at the top of this file.
+        // TerminalState — the same precedent. Imported at the top of this file.
         // The previous in-companion declaration made every ui.* consumer of the constant
         // a frozen Rule-3 violator (the source-scan backstop that catches inlined
         // `const val` reads the bytecode-based Rule 2 cannot see).
@@ -3595,7 +4909,7 @@ class PRootContainerRuntime @Inject constructor(
         const val FIRST_BOOT_ATTEMPTS_FILE = "first-boot.attempts"
 
         /**
-         * F-7 (2026-08-25 audit): debconf frontend for the ONE-SHOT exec
+         *  (2026-08-25 audit): debconf frontend for the ONE-SHOT exec
          * bridge only — layered in [execInternal], never in the base launch
          * env (interactive terminal sessions keep full debconf
          * interactivity). The bridge has no TTY and an unwritable stdin, so
@@ -3605,22 +4919,29 @@ class PRootContainerRuntime @Inject constructor(
         val NONINTERACTIVE_EXEC_ENV: Map<String, String> =
             mapOf("DEBIAN_FRONTEND" to "noninteractive")
 
-        /** §1.50: Bounded time for the one-time seccomp probe launch. */
+        /** Bounded time for the one-time seccomp probe launch. */
         private const val PROBE_TIMEOUT_SECONDS = 30L
 
-        /** §1.83: grace period for a daemon's PRoot host to exit on SIGTERM before SIGKILL. */
+        /** grace period for a daemon's PRoot host to exit on SIGTERM before SIGKILL. */
         private const val DAEMON_STOP_GRACE_MS = 2_000L
 
-        /** Phase 0: verification window after SIGKILL for a stopped daemon tree. */
+        /** verification window after SIGKILL for a stopped daemon tree. */
         private const val DAEMON_STOP_HARD_LIMIT_MS = 3_000L
 
-        /** Phase 0: post-SIGTERM grace for a timed-out exec's process tree. */
+        /** post-SIGTERM grace for a timed-out exec's process tree. */
         private const val EXEC_TIMEOUT_STOP_GRACE_MS = 1_000L
 
-        /** Phase 0: post-SIGKILL verification window for a timed-out exec tree. */
+        /** post-SIGKILL verification window for a timed-out exec tree. */
         private const val EXEC_TIMEOUT_STOP_HARD_LIMIT_MS = 3_000L
 
-        /** Phase 04: sweep debug lines truncate a candidate's argv to this. */
+        /**
+         * how often the one-shot wait loop re-checks the operation's
+         * cooperative cancel flag. Bounds cancellation latency without a busy
+         * spin; process exit is still observed by the same `waitFor` slice.
+         */
+        private const val CANCEL_POLL_MS = 100L
+
+        /** sweep debug lines truncate a candidate's argv to this. */
         private const val CMDLINE_LOG_LIMIT = 200
 
         /**
@@ -3632,15 +4953,17 @@ class PRootContainerRuntime @Inject constructor(
 
     }
 
-    /** §1.83: a live guest daemon and the scratch scope it owns.
+    /** a live guest daemon and the scratch scope it owns.
      *
-     * §8 supervision: [stopping] distinguishes an intentional stop
+     *  supervision: [stopping] distinguishes an intentional stop
      * (stopDaemon / idempotent restart / workspace teardown) from an
      * unexpected daemon death — the exit watcher only reports the latter.
      * An [java.util.concurrent.atomic.AtomicBoolean] because the watcher
      * thread and the stopping caller race on opposite sides of process exit.
      */
     private data class ManagedDaemon(
+        val workspaceId: String,
+        val name: String,
         val process: Process,
         val scope: String,
         val stopping: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
@@ -3652,22 +4975,29 @@ class PRootContainerRuntime @Inject constructor(
          * process tree, so a same-workspace terminal can never be caught by a
          * daemon stop and PID reuse can never target a stranger.
          */
-        val identity: ProcessIdentity? = null
+        val identity: ProcessIdentity? = null,
+        /**  component slot owning identity/scope/cleanup confirmation. */
+        val slot: ComponentSlot
     )
 
-    /** Result of a bounded one-shot launch (§1.50). */
-    private data class ProcessResult(val exitCode: Int, val output: String)
+    /** Result of a bounded one-shot launch. */
+    private data class ProcessResult(
+        val exitCode: Int,
+        val output: String,
+        /** distinguishes a stop from an ordinary non-zero exit. */
+        val outcome: CommandOutcome = CommandOutcome.COMPLETED
+    )
 }
 
 /**
- * §1.52: shellQuote for the diagnostics "shell-copyable" echo. The
+ * shellQuote for the diagnostics "shell-copyable" echo. The
  * real runner passes [ProcessBuilder] argv directly (no shell); this
  * only helps a human paste the exact same invocation into a shell.
  */
 private fun shellQuote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
 /**
- * §1.52: verbose file-metadata fingerprint for one pipeline path.
+ * verbose file-metadata fingerprint for one pipeline path.
  * Reports every view the audit needs (original/absolute/canonical/
  * normalized, existence, kind, permission bits, and the symlink
  * target) without ever throwing — a metadata failure becomes a field,

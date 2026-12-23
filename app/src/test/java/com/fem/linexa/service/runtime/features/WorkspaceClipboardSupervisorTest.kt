@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -17,7 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.112: [WorkspaceClipboardSupervisor] — the host half of the Clipboard
+ * [WorkspaceClipboardSupervisor] — the host half of the Clipboard
  * feature, driven against a real temp-folder bridge and the fake guest/clipboard
  * seams.
  *
@@ -48,7 +50,8 @@ class WorkspaceClipboardSupervisorTest {
 
     private fun supervisor(
         guest: RecordingGuestFeatureHost = RecordingGuestFeatureHost(),
-        clipboard: RecordingHostClipboard = RecordingHostClipboard()
+        clipboard: RecordingHostClipboard = RecordingHostClipboard(),
+        foreground: MutableStateFlow<Boolean> = MutableStateFlow(true)
     ): WorkspaceClipboardSupervisor {
         val root = temp.newFolder("rootfs-${counter++}")
         outDir = File(root, ClipboardBridgeProvisioner.OUT_RELATIVE_PATH).apply { mkdirs() }
@@ -60,7 +63,17 @@ class WorkspaceClipboardSupervisorTest {
             scope = scope,
             outDirFor = { outDir },
             mirrorFileFor = { mirror },
-            pollIntervalMillis = 10L
+            pollIntervalMillis = 10L,
+            // The same shared loop production injects, wired to a controllable
+            // visibility signal: a background poll must still drain the guest
+            // spool but must not attempt the API-29+ clipboard read.
+            watcher = SpoolWatcher(
+                scope = scope,
+                intervalMillis = 10L,
+                backgroundIntervalMillis = 50L,
+                foreground = foreground
+            ),
+            focus = foreground
         )
     }
 
@@ -119,7 +132,7 @@ class WorkspaceClipboardSupervisorTest {
 
     @Test
     fun enablingWithoutALiveSessionIsUnavailableNotAFailure() = runBlocking {
-        // The toggle stays on; §1.110's launch reconcile installs the shims once
+        // The toggle stays on; 's launch reconcile installs the shims once
         // a guest exists. Reporting Failed here would look broken.
         val guest = RecordingGuestFeatureHost(sessionAlive = false)
         val state = supervisor(guest).reconcileClipboard(ws, enabled = true)
@@ -220,7 +233,7 @@ class WorkspaceClipboardSupervisorTest {
         assertEquals(1, supervisor.activeWatcherCount(ws))
     }
 
-    // ── UI/UX Phase 6: the alias selection ──
+    // ── UI/UX: the alias selection ──
 
     @Test
     fun onlyTheSelectedAliasesAreInstalled() = runBlocking {
@@ -258,7 +271,7 @@ class WorkspaceClipboardSupervisorTest {
         // The shim that most needs removing is precisely the one the user just
         // deselected — filtering the removal by the current selection would
         // strand every alias ever turned off. Safe to sweep unconditionally
-        // because uninstallCommand is content-guarded on the §1.112 marker.
+        // because uninstallCommand is content-guarded on the marker.
         val guest = RecordingGuestFeatureHost()
         val supervisor = supervisor(guest)
 
@@ -292,6 +305,20 @@ class WorkspaceClipboardSupervisorTest {
 
         assertEquals(listOf("from the guest"), clipboard.writes)
         assertTrue("a consumed record must be deleted or it re-applies forever", records().isEmpty())
+    }
+
+    @Test
+    fun aNonceBearingRecordNameIsConsumedLikeAnyOther() {
+        val clipboard = RecordingHostClipboard()
+        val supervisor = supervisor(clipboard = clipboard)
+        // The guest shim names records "<counter>.<timestamp>.<nonce>.clip";
+        // dots in the stem must not hide the record from the drain filter.
+        writeRecord("7.1699999999.5f2a9c", "nonce")
+
+        supervisor.drainOnce(ws)
+
+        assertEquals(listOf("nonce"), clipboard.writes)
+        assertTrue(records().isEmpty())
     }
 
     @Test
@@ -423,6 +450,36 @@ class WorkspaceClipboardSupervisorTest {
     }
 
     @Test
+    fun aBackgroundedAppNeverAttemptsTheClipboardReadButStillDrainsTheGuestSpool() = runBlocking {
+        val clipboard = RecordingHostClipboard(text = "phone clipboard")
+        val foreground = MutableStateFlow(false)
+        val supervisor = supervisor(clipboard = clipboard, foreground = foreground)
+
+        supervisor.reconcileClipboard(ws, enabled = true)
+        // Give the background loop several ticks. It may list the spool (cheap),
+        // but an API 29+ clipboard read without focus is guaranteed to fail, so
+        // it must not even be attempted.
+        delay(120)
+        assertEquals(0, clipboard.readCount)
+        assertNull(mirrorText())
+
+        writeRecord("1", "copied inside the workspace")
+        supervisor.drainOnce(ws)
+        assertEquals(listOf("copied inside the workspace"), clipboard.writes)
+
+        // The primary-clip listener must obey the same rule: a copy in another
+        // app while Linexa is invisible cannot be read and must not be tried.
+        clipboard.userCopies("copied while away")
+        assertEquals(0, clipboard.readCount)
+
+        foreground.value = true
+        supervisor.mirrorOnce(ws)
+
+        assertEquals("copied while away", mirrorText())
+        assertTrue("a visible screen may read again", clipboard.readCount > 0)
+    }
+
+    @Test
     fun aClipboardChangeFansOutToEveryEnabledWorkspace() = runBlocking {
         val clipboard = RecordingHostClipboard(text = "first")
         val supervisor = supervisor(clipboard = clipboard)
@@ -530,7 +587,7 @@ class WorkspaceClipboardSupervisorTest {
         assertNull("an empty clipboard is not an empty mirror", mirrorText())
     }
 
-    // ── host-state release (the §1.110 teardown path) ──
+    // ── host-state release (the teardown path) ──
 
     @Test
     fun releasingHostStateDeletesTheMirrorWithoutTouchingTheGuest() = runBlocking {

@@ -5,7 +5,7 @@ import com.fem.linexa.service.commands.QuickCommandNode
 import com.fem.linexa.service.commands.QuickNodeType
 
 /**
- * One node of the workspace Commands hierarchy (UI/UX Phase 5C).
+ * One node of the workspace Commands hierarchy (UI/UX).
  *
  * Deliberately two cases and no third: a node either **navigates** or it
  * **runs**. The Commands list used to be flat, so a command whose declared title

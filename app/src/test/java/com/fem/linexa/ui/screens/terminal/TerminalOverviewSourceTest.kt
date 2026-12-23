@@ -49,7 +49,8 @@ class TerminalOverviewSourceTest {
         get() = overview.substringAfter("LazyVerticalGrid(").substringBefore("gridItems(")
 
     private val pager: String
-        get() = overview.substringAfter("HorizontalPager(").substringBefore("PagerDots(")
+        get() = overview.substringAfter("HorizontalPager(")
+            .substringBefore("private fun OverviewFooter(")
 
     private val card: String
         get() = overview.substringAfter("private fun TerminalWindowCard(")
@@ -72,29 +73,30 @@ class TerminalOverviewSourceTest {
                 overview.contains("LazyVerticalGrid(")
         )
         assertTrue(
-            "horizontally is a real pager, one page per session",
-            overview.contains("HorizontalPager(")
+            "horizontally is a fixed-page pager, one page per session",
+            overview.contains("HorizontalPager(") &&
+                overview.contains("PageSize.Fixed(cardWidth)")
         )
-        assertFalse(
-            "the old snapping carousel must never return",
-            overview.contains("rememberSnapFlingBehavior") ||
-                overview.contains("SnapFlingBehavior")
+        assertTrue(
+            "the carousel composes the neighbours that peek at both edges",
+            overview.contains("beyondBoundsPageCount = 1")
         )
     }
 
     @Test
-    fun bothLayoutsShareOnePortraitCardShape() {
+    fun bothLayoutsShareOnePortraitPreviewShape() {
         assertTrue(
-            "every card derives its height from the shared aspect ratio",
-            overview.contains("aspectRatio(TerminalOverviewMetrics.CARD_ASPECT_RATIO)")
+            "every card derives its preview height from a shared portrait ratio",
+            overview.contains("TerminalOverviewMetrics.PREVIEW_ASPECT_RATIO") &&
+                overview.contains("TerminalOverviewMetrics.HORIZONTAL_PREVIEW_ASPECT_RATIO")
         )
         assertTrue(
             "the grid column count is chosen from available width",
             overview.contains("TerminalOverviewMetrics.columnsForWidth(maxWidth.value)")
         )
         assertTrue(
-            "horizontal cards are capped from width only",
-            overview.contains("TerminalOverviewMetrics.HORIZONTAL_MAX_CARD_WIDTH_DP")
+            "the horizontal card uses the concept's fixed width",
+            overview.contains("TerminalOverviewMetrics.HORIZONTAL_CARD_WIDTH_DP")
         )
         assertTrue("cards fill the page or cell width", overview.contains(".fillMaxWidth()"))
     }
@@ -158,7 +160,8 @@ class TerminalOverviewSourceTest {
         )
         assertTrue(
             "the card opens that exact window",
-            overview.contains("onClick = { onSelectWindow(window.terminalId) }")
+            overview.contains("onClick = { onSelectWindow(window.terminalId) }") &&
+                overview.contains("onClick = centerOrOpen")
         )
         assertTrue(
             "the selected window is distinguishable",
@@ -168,16 +171,14 @@ class TerminalOverviewSourceTest {
             "close is labelled for accessibility",
             card.contains("R.string.terminal_window_close")
         )
+        assertTrue(
+            "horizontal swipe-to-close cannot be the only accessible close path",
+            card.contains("CustomAccessibilityAction(closeLabel)")
+        )
     }
 
     @Test
     fun theNewActionIsTrailingInBothLayouts() {
-        val header = overview.substringAfter("private fun OverviewHeader(")
-            .substringBefore("private fun VerticalSessions(")
-        assertTrue(
-            "the header keeps a New Terminal shortcut",
-            header.contains("R.string.terminals_new")
-        )
         val vertical = overview.substringAfter("private fun VerticalSessions(")
             .substringBefore("private fun HorizontalSessions(")
         assertTrue(
@@ -193,15 +194,15 @@ class TerminalOverviewSourceTest {
             "the pager indicator counts the New Session page",
             overview.contains("pageCount = windows.size + 1")
         )
+        val newSession = overview.substringAfter("private fun NewSessionCard(")
         assertTrue(
-            "the New Session action gates rapid taps",
-            overview.substringAfter("private fun NewSessionCard(")
-                .contains("enabled = !isCreating")
+            "the New Session action gates rapid taps and the cap",
+            newSession.contains("enabled = !isCreating && !atCapacity")
         )
         assertTrue(
-            "the empty state offers the same primary action",
-            overview.substringAfter("private fun ColumnScope.EmptySessions(")
-                .contains("R.string.terminals_new")
+            "an empty overview still explains what the tile is for",
+            overview.contains("R.string.terminal_overview_empty_body") &&
+                overview.contains("emptyHint = windows.isEmpty()")
         )
     }
 
@@ -234,29 +235,28 @@ class TerminalOverviewSourceTest {
 
     @Test
     fun selectionChangesChromeNotGeometry() {
-        assertFalse("no card scale animation", card.contains(".scale("))
-        assertFalse("no graphics-layer transform", card.contains("graphicsLayer"))
+        assertFalse("no card scale animation on select", card.contains(".scale("))
         assertTrue(
-            "selection is a colour/border change only",
-            card.contains("animateColorAsState(")
+            "selection is an animated border colour only",
+            card.contains("animateColorAsState(") &&
+                card.contains("border(width = 2.5.dp, color = outline, shape = shape)")
         )
     }
 
     @Test
-    fun chromeUsesOnDarkTerminalTokens() {
-        // The overview paints on h.term in BOTH themes. Light-theme
-        // `surface`/`text` tokens would vanish on it, so its chrome must use
-        // the terminal's own on-dark tokens.
+    fun chromeUsesOnDarkTerminalTokensInsideThePreview() {
+        // The preview is always the terminal surface in both themes. The
+        // header sits on the themed page background, so its title uses h.text.
         assertTrue(
-            "card base and preview are the terminal surface",
+            "the preview base is the terminal surface",
             card.contains(".background(h.term)")
         )
         assertTrue(
-            "card text uses the on-dark token",
+            "preview text uses the on-dark token",
             card.contains("color = h.termText")
         )
         assertFalse(
-            "no light surface may sit behind on-dark card text",
+            "no light surface may sit behind on-dark preview text",
             card.contains(".background(h.surface)") ||
                 card.contains(".background(h.surface2)")
         )
@@ -264,16 +264,21 @@ class TerminalOverviewSourceTest {
 
     @Test
     fun redundantFooterTextIsGone() {
-        // The card title is already the session identity; the footer is only
-        // a live foreground process or an honest process state.
+        // The card title is already the session identity; the overlay is only
+        // the honest state label and the stable desktop label.
         assertFalse(
-            "the footer must not repeat the window label",
+            "the footer must not repeat the window title",
             card.contains("footer = window.displayLabel") ||
                 card.contains("text = window.title,\n                    style = HavenType.desc")
         )
         assertTrue(
-            "the footer falls back to process state only when no process is live",
-            card.contains("!window.hasLiveProcess -> statusText")
+            "the state label comes from the shared process/idle classifier",
+            card.contains("sessionStatusLabel(window)") &&
+                overview.contains("R.string.terminal_overview_idle")
+        )
+        assertTrue(
+            "the footer action uses the shared idle picker",
+            overview.contains("IdleTerminalPicker.isIdle(")
         )
     }
 

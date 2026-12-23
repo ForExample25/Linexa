@@ -7,7 +7,8 @@ package com.fem.linexa.ui.screens.terminal
  * (`TerminalChain`) so a first Root Shell launch can be diagnosed without
  * guessing which surface wrote the active id:
  *
- *  - [RootShellLaunch] — the Apps toolbar's explicit Root Shell action.
+ *  - [RootShellLaunch] — the terminal's Recent Sessions menu action that
+ *  opens the emulated-root shell (moved out of the Apps grid by).
  *  - [ExternalOpenRequest] — an app launch, notification deep link, or a
  *    runtime-created/replacement terminal announcing itself.
  *  - [WindowRestore] — an explicit window focus (Recent Sessions card, the

@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * UI/UX Phase 5B — the `/proc` text formats the performance panel depends on.
+ * UI/UX — the `/proc` text formats the performance panel depends on.
  *
  * Every case here is a format trap that produces a *plausible wrong number*
  * rather than an error, which is why they are asserted rather than eyeballed on a

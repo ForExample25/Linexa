@@ -7,18 +7,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * UI Phase 2 — the Home card's text rules.
+ * UI — the Home card's text rules.
  *
  * These are the cases that only occur on *real* installed workspaces and would
  * otherwise be verified by looking at a screenshot of whichever workspace the
- * developer happened to have on device: a pre-§1.118 workspace with no
+ * developer happened to have on device: a pre- workspace with no
  * declaration at all, an imported archive whose version was never detected (the
  * literal string `"unknown"`, persisted by `InstallCoordinator.buildSummary`), a
  * rolling release with a codename but no version, and a `.tiny.yaml` image whose
  * `description:` just repeats its own name.
  *
  * [WorkspaceCardContent] is pure precisely so this file can exist — the repo has
- * no Compose UI test harness and no Robolectric (§1.124(a)).
+ * no Compose UI test harness and no Robolectric ((a)).
  */
 class WorkspaceCardContentTest {
 
@@ -48,7 +48,7 @@ class WorkspaceCardContentTest {
     @Test
     fun `title is always the user's workspace name, never the image's`() {
         // The declared display_name is only the install screen's pre-filled
-        // value (§1.119); showing it here would make Rename look like a no-op.
+        // value; showing it here would make Rename look like a no-op.
         val content = WorkspaceCardContent.from(
             workspace(name = "Dev box", imageDescription = "Debian Bookworm Desktop")
         )
@@ -215,7 +215,7 @@ class WorkspaceCardContentTest {
 
     @Test
     fun `the headline falls back to the short code when no name was declared`() {
-        // A real shape: `linexa.distro.id` with no `distro.name` (§1.118 makes
+        // A real shape: `linexa.distro.id` with no `distro.name` (makes
         // the name optional), where the code is the only identity available.
         val content = WorkspaceCardContent.from(workspace(distroCode = "archlinux"))
         assertEquals("archlinux", content.distroHeadline)
@@ -231,7 +231,7 @@ class WorkspaceCardContentTest {
     @Test
     fun `an unmeasurable size is absent rather than zero`() {
         // HomeViewModel maps `getWorkspaceSize() == 0` — a workspace whose
-        // directory does not exist yet, or is being deleted (§1.117) — to null.
+        // directory does not exist yet, or is being deleted — to null.
         // "0 B" on an installed workspace would state a measurement nobody took.
         assertNull(WorkspaceCardContent.from(workspace(storageUsedLabel = null)).sizeLabel)
     }

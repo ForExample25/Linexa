@@ -92,6 +92,20 @@ The workspace terminal is a desktop-style window manager over the PTY runtime:
   writes the catalog launch command once the PTY exists. A per-app in-flight job ignores
   rapid double taps; a launch whose PTY never resolves closes the provisional session and
   reports failure instead of leaking an orphan shell.
+- **Live app state.** `AppRunningTracker` joins those recorded identities with the
+  runtime's per-terminal `TerminalState`. Only `Starting`/`Running` count; when one app
+  owns several live terminals a `Running` terminal wins over a `Starting` one, then the
+  smallest terminal id is the representative. `LauncherState.running` feeds the tile,
+  sheet and install guard, and a closed/stopped/errored terminal drops the app back to its
+  measured state. Nothing is persisted, so restarting the app cannot resurrect `Running`
+  unless a terminal is actually alive.
+- **Stop semantics.** There is no app-level "Stop" action. An app runs inside its
+  terminal, so **Close terminal** is the only stop affordance; it terminates that
+  terminal's PRoot component tree. A future **Restart app** feature would be close-then-launch,
+  never a pid/name signal. With `feature.terminal.persistence` the PTY child is a tmux
+  client, so closing the window may detach and leave the guest session running — that is
+  why the action is not labeled "Stop". See
+  [`../decisions/ADR_REGISTER.md`](../decisions/ADR_REGISTER.md) ADR-32.
 
 ## 4. Launch paths
 
@@ -109,17 +123,30 @@ to sockets.
 
 tmux is optional and off the critical launch path. The PTY child is PRoot directly. With
 `feature.terminal.persistence` enabled, `TmuxPersist` wraps launches in a tmux session so a
-closed terminal can reattach while the workspace runtime is alive. App-process death ends
-the guest; tmux persists only within the running container.
+closed terminal can reattach while the workspace runtime is alive. App-process death resets
+runtime state; a host-side tmux server may survive as unverified state, startup recovery only
+inventories its socket, and automatic reattach after process death is not implemented.
+
+An additive per-app request, `AppLaunchProfile.keepSessionAlive` (stored at
+`app.<id>.launch.keepSessionAlive`), is shown only on the AI-agent sheet as **Keep session
+alive (experimental)** and off by default. It can enable the same backend for one app
+without the workspace opt-in and cannot disable the workspace opt-in. The app-process
+limit is identical: runtime state resets on app death, a host-side tmux server may survive
+as unverified state, and there is no durable reattach after an app restart. The UI states
+this limit rather than promising persistence, and the kill-app/reopen path has not yet been
+device-verified.
 
 ## 6. Behavior notes and limits
 
 - The one-shot exec path cannot answer interactive prompts; use the Root Shell for those.
 - The initial terminal size is set at fork time and corrected after the view's first layout.
-- tmux persistence is opt-in and does not survive app-process death.
-- Terminal output, commands, paths, and identifiers remain left-to-right in both languages.
-  The app chrome is always LTR as well; Persian text outside the terminal still uses RTL bidi
-  rendering (see [`../design/ACCESSIBILITY_AND_LOCALIZATION.md`](../design/ACCESSIBILITY_AND_LOCALIZATION.md) §4.2.1).
+- tmux persistence is opt-in. A closed terminal can reattach while the workspace runtime
+  is alive; app-process death resets runtime state, host-side tmux servers/sockets may
+  survive as unverified state, and no automatic reattach is implemented.
+- Terminal output, commands, paths, and identifiers remain left-to-right in every language.
+  The terminal viewport is a scoped LTR island inside the app chrome; in Persian the surrounding
+  chrome mirrors to RTL while the terminal surface keeps its columns and cursor coordinates (see
+  [`../design/ACCESSIBILITY_AND_LOCALIZATION.md`](../design/ACCESSIBILITY_AND_LOCALIZATION.md) §4.2.1).
 - A non-zero exit is described by `TerminalExitDescription`; `126`/`127`/`137`/`139` are
   conventional meanings with a next step, not proven causes. The error card offers Restart,
   Diagnostics, and Copy error. See

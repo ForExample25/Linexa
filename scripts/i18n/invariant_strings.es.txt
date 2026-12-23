@@ -1,0 +1,8 @@
+# Per-language invariant keys for es.
+# Only individually reviewed identifiers / words that are genuinely
+# identical in this language. Do NOT add whole sentences here.
+# Reviewed 2026-12-13. "Error:", "Audio" and "internet" are spelled identically in Spanish; they are real translations, not fallbacks.
+
+desktop_error
+device_network_internet
+feature_audio_title

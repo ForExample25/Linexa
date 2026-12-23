@@ -141,22 +141,23 @@ class WorkspaceTerminalOverlaySourceTest {
     fun oneMergedTopBarCarriesTheWindowControls() {
         assertTrue(
             "the desktop must compose ONE merged top bar",
-            panel.contains("TerminalWindowTopBar(")
+            panel.contains("TerminalWindowTopBar(") && panel.contains("TerminalWindowBar(")
         )
         assertFalse(
             "the separate workspace bar and per-window title bar are gone",
             panel.contains("TerminalDesktopTopBar(") || panel.contains("TerminalWindowTitleBar(")
         )
         assertTrue(
-            "the window title comes from the window's resolved identity",
-            panel.contains("text = window?.title ?: workspaceName")
+            "the window identity is the compact label plus the workspace name",
+            panel.contains("window?.displayLabel") && panel.contains("joinToString(\" · \")")
         )
+        val bar = source("src/main/java/com/fem/linexa/ui/components/haven/TerminalWindowBar.kt")
         for (action in listOf(
             "terminal_window_close",
             "terminal_window_minimize",
             "terminals_recent_title"
         )) {
-            assertTrue("missing window control: $action", panel.contains(action))
+            assertTrue("missing window control: $action", bar.contains(action))
         }
         assertTrue(
             "minimize only leaves the screen (go home); it never touches the pty",
@@ -172,17 +173,33 @@ class WorkspaceTerminalOverlaySourceTest {
     @Test
     fun closingARunningWindowIsConfirmedAndGoesThroughTheViewModel() {
         assertTrue(
-            "the destructive close must be gated on live process state",
-            panel.contains("terminalsViewModel.requiresCloseConfirmation(")
+            "the close action must enter the ViewModel's shared decision path",
+            panel.contains("terminalsViewModel::requestClose")
+        )
+        assertTrue(
+            "the panel renders the ViewModel's prompt instead of owning the decision",
+            panel.contains("terminalsViewModel.closePrompt")
         )
         assertTrue(
             "the confirmation dialog exists",
             panel.contains("terminal_window_close_title")
         )
-        val occurrences = Regex("closeTerminal").findAll(panel).count()
         assertTrue(
-            "every close must go through the terminals ViewModel (found $occurrences)",
-            occurrences >= 1
+            "confirm and dismiss are ViewModel actions",
+            panel.contains("terminalsViewModel::confirmClose") &&
+                panel.contains("terminalsViewModel::dismissClosePrompt")
+        )
+        assertFalse(
+            "the stale local predicate must not come back",
+            panel.contains("requiresCloseConfirmation")
+        )
+        assertFalse(
+            "the panel must not keep its own pending close id",
+            panel.contains("pendingCloseTerminalId")
+        )
+        assertTrue(
+            "the overview's X shares the same request path",
+            panel.contains("onCloseWindow = requestClose")
         )
         assertFalse(
             "the panel must never destroy a pty directly",
@@ -225,6 +242,34 @@ class WorkspaceTerminalOverlaySourceTest {
             screen.contains(
                 "if (showOverview) onShowOverviewChange(false) else onTerminalOpenChange(false)"
             )
+        )
+    }
+
+    @Test
+    fun theTerminalActionOpensDirectlyAndCreatesOnlyWhenNeeded() {
+        assertTrue(
+            "the workspace terminal action must restore or create through the guarded ViewModel path",
+            codeOnly(screen).contains("terminalsViewModel.openTerminalOrCreate()")
+        )
+        assertTrue(
+            "it must land on the desktop, never the Recent Sessions gate",
+            codeOnly(screen).contains("onShowOverviewChange(false)") &&
+                codeOnly(screen).contains("onTerminalOpenChange(true)")
+        )
+        assertFalse(
+            "the old overview-on-entry policy is gone",
+            screen.contains("opensOverviewOnEntry")
+        )
+    }
+
+    @Test
+    fun backingOutOfAnEmptyRecentSessionsClosesTheSurface() {
+        assertTrue(
+            "back from the empty overview must close the terminal surface, not reveal the idle page",
+            Regex(
+                "if \\(terminalItems\\.isEmpty\\(\\)\\) \\{\\s*" +
+                    "onGoHome\\(\\)"
+            ).containsMatchIn(codeOnly(panel))
         )
     }
 

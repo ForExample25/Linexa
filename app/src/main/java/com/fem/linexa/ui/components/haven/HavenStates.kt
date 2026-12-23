@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.components.haven
 
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,7 +57,7 @@ fun HEmpty(
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp)))
                 .background(h.surface),
             contentAlignment = Alignment.Center
         ) {
@@ -145,7 +146,7 @@ fun HError(
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp)))
                 .background(h.redTint),
             contentAlignment = Alignment.Center
         ) {

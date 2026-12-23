@@ -356,6 +356,7 @@ class TerminalWindowManager {
     fun updateRuntimeTitle(terminalId: String, runtimeTitle: String?): TerminalDesktopState {
         val target = state.window(terminalId) ?: return state
         val cleaned = TerminalWindowTitles.clean(runtimeTitle)
+        if (target.runtimeTitle == cleaned) return state
         state = state.copy(
             windows = state.windows.map {
                 if (it.terminalId == terminalId) {
@@ -381,7 +382,10 @@ class TerminalWindowManager {
         preview: String,
         foregroundProcess: String? = null
     ): TerminalDesktopState {
-        if (state.window(terminalId) == null) return state
+        val target = state.window(terminalId) ?: return state
+        if (target.preview == preview && target.foregroundProcess == foregroundProcess) {
+            return state
+        }
         state = state.copy(
             windows = state.windows.map {
                 if (it.terminalId == terminalId) {
@@ -399,13 +403,6 @@ class TerminalWindowManager {
         )
         return state
     }
-
-    /**
-     * Closing a window with a live pty is destructive; the UI must confirm it.
-     * This is a pure predicate so the dialog and the window list cannot drift.
-     */
-    fun requiresCloseConfirmation(terminalId: String): Boolean =
-        state.window(terminalId)?.hasLiveProcess == true
 
     companion object {
         fun defaultTitle(displayLabel: String): String =

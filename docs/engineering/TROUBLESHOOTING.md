@@ -10,11 +10,11 @@ current behavior.
 
 | Symptom | Likely cause | Remedy |
 |---|---|---|
-| `UnsatisfiedLinkError: libm.so.6 not found` during KSP | aarch64 Bionic JVM (Termux) using a glibc-linked SQLite native | Set `JAVA_TOOL_OPTIONS` to a Bionic-compatible SQLite native, or build on a glibc host/CI. See [`BUILD_AND_DEVELOPMENT.md`](./BUILD_AND_DEVELOPMENT.md) section 9 |
+| `UnsatisfiedLinkError: libm.so.6 not found` during KSP | aarch64 Bionic JVM (Termux) using a glibc-linked SQLite native | Set `JAVA_TOOL_OPTIONS` to a Bionic-compatible SQLite native, or build on a glibc host/CI. See [`BUILD_AND_DEVELOPMENT.md`](./BUILD_AND_DEVELOPMENT.md) |
 | Release build fails with a signing error | Missing `signing.*` properties or keystore | Provide all four signing properties in `local.properties`; the build fails rather than producing an unsigned release |
-| `testDebugUnitTest` is red on aarch64 only for four Robolectric classes | No Conscrypt native for `linux-aarch_64` | Expected on aarch64; the default task excludes them. Run on x86_64 or CI for those classes |
+| `testDebugUnitTest` excludes seven Robolectric classes on aarch64 | No Conscrypt native for `linux-aarch_64` | Expected on aarch64; the default task excludes only those seven classes. Run on x86_64 or CI for them; `testDebugUnitTestEnvironmentOnly` runs them by name and is expected to fail on this host |
 | Gradle cannot resolve dependencies | Offline mode or missing network access | Build online on the first run; the wrapper and repositories are committed |
-| `lintDebug` fails with `[LintError] Unexpected failure during lint analysis` | AGP 8.5's lint cannot read Kotlin 2.1 metadata; the Compose StateFlow detector crashes | The detector is disabled in `app/build.gradle.kts`; re-enable it with the AGP/Kotlin upgrade (F-032) |
+| `lintDebug` fails with `[LintError] Unexpected failure during lint analysis` | AGP 8.5's lint cannot read Kotlin 2.1 metadata; the Compose StateFlow detector crashes | The detector is disabled in `app/build.gradle.kts`; re-enable it after a coordinated AGP/Kotlin upgrade |
 
 ---
 
@@ -53,9 +53,11 @@ current behavior.
 | Desktop refuses to start unauthenticated | `vncpasswd` provisioning failed while a password is configured | Fix the guest/Xvnc installation or clear the password; the app fails closed by design |
 | VNC is reachable beyond the device | Guest Xvnc is older than 1.11 and does not support `-localhost` | Configure a VNC password, upgrade Xvnc, or accept the exposure knowingly |
 | Cursor lags behind the pointer | No cursor pseudo-encoding; cursor updates are part of the framebuffer | Use the relative-pointer input mode where appropriate |
-| Frame rate is low on a high-resolution display | Raw decode and upload cost at high resolution | Select the 720p or 900p preset, or enable ZRLE for the workspace |
+| Frame rate is low on a high-resolution display | Raw decode and upload cost at high resolution | Select a smaller preset (720p/900p), try Desktop scale 75% or 67%, enable 16-bit color (RGB565), or enable ZRLE; changes apply on the next desktop start |
 | Letterboxing after rotation | Framebuffer geometry was chosen before the final window size | Restart the desktop after the device settles in landscape, or use a matching preset |
-| Pointer or keyboard input seems delayed | Input writes and frame delivery share the client scope | Check `VncRenderStats`; input is on IO, but a saturated decode/upload path still delays display |
+| Desktop stops updating while the app is in the background | `ON_STOP` pauses framebuffer update requests while keeping the connection open | Return to the foreground; `ON_START` resumes updates automatically. Reconnect only if the connection was closed |
+| XFCE compositing is disabled on first launch | First-run `xfconf-query` guard creates `xfwm4` `use_compositing=false` only when the property does not exist | Set the property in the guest with `xfconf-query`; later launches never overwrite an existing value |
+| Pointer or keyboard input seems delayed | Input writes are serialized on one IO lane to preserve ordering; saturated decode/upload can still delay display | Check `VncRenderStats`, lower the scale or preset, and avoid heavy full-screen redraws |
 | WebView mode shows a blank page | Guest web server not listening on the expected loopback port | Check the guest command and the daemon log; WebView is pinned to the origin it opened |
 | WebView mode cannot load `http://` | Network security config or a non-loopback origin | Cleartext is allowed only for `127.0.0.1`/`localhost`; use HTTPS elsewhere |
 
@@ -93,7 +95,7 @@ current behavior.
 |---|---|---|
 | A database inspection shows the VNC password as ciphertext | Password is stored as an AES-GCM envelope | Expected; the repository decrypts on read. Do not add a plaintext fallback |
 | A restored install cannot start the desktop | Keystore key is device-bound and cannot decrypt the restored ciphertext | Set the VNC password again; the unreadable marker is intentional |
-| Shared storage is not visible | No SAF tree grant | Grant a folder through the file manager's Android storage entry |
+| Shared storage is not visible | No shared-storage mount or folder grant | Enable Shared Storage in the workspace feature settings; SAF folder grants are records only and guest sync is not implemented yet |
 | Backup does not restore workspaces or settings | Backup rules exclude the database, workspaces, logs, bootstrap, and settings | Expected; use a RootFS export for workspace content |
 | Guest root can write files the user cannot | Root-emulated processes run with `-0`; files created by them may be owned by the app but restricted by mode | Use `sudo`/Root Shell for those paths, or fix ownership inside the guest |
 
@@ -103,7 +105,7 @@ current behavior.
 
 | Symptom | Likely cause | Remedy |
 |---|---|---|
-| `sudo` exits 125 immediately | Bridge is not running or the marker is missing | Open a terminal in the workspace to start the bridge, or use Apps → Root shell |
+| `sudo` exits 125 immediately | Bridge is not running or the marker is missing | Open a terminal in the workspace to start the bridge, or use the terminal's Recent Sessions menu → Root shell |
 | `sudo` exits 125 after ~30 s | App process died or the bridge heartbeat stopped | Restart the workspace; unclaimed requests are swept |
 | `sudo` rejects an option | Option is unsupported or requests another user | Use the documented options; for an interactive shell use Root shell |
 | `sudo apt install` hangs on a prompt | The bridge has no stdin/TTY forwarding | Use `-y` and noninteractive package operations, or run it in Root shell |
@@ -116,9 +118,22 @@ current behavior.
 
 - Workspace diagnostics show install phases, runtime trace events, daemon
   logs, and failure reasons.
+- Update checks show why an update was rejected (missing size or SHA-256,
+  package name, signer, version or digest mismatch).
+- On Android 16 KB-page devices, updating `libtermux.so` is pending; see
+  [`DEVICE_COMPATIBILITY.md`](./DEVICE_COMPATIBILITY.md).
+- If a workspace is marked `Broken` or isolated after an interrupted stop or
+  process death, inspect the diagnostic reason and perform an explicit stop
+  before relaunching; automatic app-death recovery is not implemented.
+- `InstallCoordinator` has a known background race where a fresh download
+  decision can be published before the reuse decision is assigned; it is
+  tracked for a 0.3.x fix.
 - The Device & System Information screen shows host capabilities and why a
   category is unavailable.
-- `VncRenderStats` exposes frame and upload counters for desktop work.
+- `VncRenderStats` exposes frame, upload, and dirty-region counters for
+  desktop work. Smooth mode (100/75/67), RGB565, background pause and the
+  first-run XFCE compositor guard are source/JVM-verified; device performance
+  measurements remain pending.
 - Android `logcat` is still the source of truth for crashes, ANRs, and service
   lifecycle problems.
 

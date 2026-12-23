@@ -77,8 +77,8 @@ import java.time.format.DateTimeFormatter
  *
  * Below: the real terminal sessions from [RuntimeBinder.terminalSessions] as
  * task-manager rows (status, duration, CPU, RAM, overflow menu), with search,
- * filters and sorting. Process-level drill-downs deliberately live on the
- * dedicated Task Manager screen — the cards surface session-level facts only.
+ * filters and sorting. The rows surface session-level facts only; per-process
+ * drill-down belongs to the session itself, not a second global screen.
  * Every action shown is wired to the runtime; nothing is decorative.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -89,18 +89,12 @@ fun SessionsSegment(
     runtimeState: RuntimeState,
     onOpenTerminal: (String) -> Unit,
     viewModel: SessionsViewModel,
-    modifier: Modifier = Modifier,
-    /**
-     * LINEXA-PERF-014: the Task Manager route existed and was wired all the way
-     * to `WorkspaceNavGraph`, but no composable ever invoked it, so the screen
-     * was unreachable in production. The Sessions header is its natural home —
-     * this segment *is* the workspace's task surface.
-     */
-    onOpenTaskManager: () -> Unit = {}
+    modifier: Modifier = Modifier
 ) {
     val h = HavenTheme.colors
     val state by viewModel.state.collectAsState()
-    val runningPid = (runtimeState as? RuntimeState.Running)?.pid
+    val endPrompt by viewModel.endPrompt.collectAsState()
+    val runningPid = (runtimeState as? RuntimeState.Running)?.processId
     val workspaceRunning = runtimeState is RuntimeState.Running
     val foreground by rememberIsForeground()
 
@@ -124,7 +118,6 @@ fun SessionsSegment(
 
     var menuSessionId by remember { mutableStateOf<String?>(null) }
     var detailSessionId by rememberSaveable(workspaceId) { mutableStateOf<String?>(null) }
-    var endTarget by remember { mutableStateOf<SessionsViewModel.SessionUi?>(null) }
     var restartTarget by remember { mutableStateOf<SessionsViewModel.SessionUi?>(null) }
 
     val detailSession = detailSessionId?.let { id -> state.sessions.firstOrNull { it.terminalId == id } }
@@ -175,8 +168,22 @@ fun SessionsSegment(
                 color = h.muted,
                 modifier = Modifier.weight(1f)
             )
+            // n/N is the runtime's terminal cap (the same number the
+            // terminal surface enforces); the process count comes from the
+            // live session samples and stays hidden until a sample exists.
+            val liveProcessCount = state.sessions
+                .filter { it.isActive }
+                .sumOf { it.processCount }
             Text(
-                text = stringResource(R.string.sessions_count, state.runningCount),
+                text = stringResource(
+                    R.string.sessions_terminal_capacity,
+                    state.sessions.size,
+                    state.terminalSlotsMax
+                ) + if (liveProcessCount > 0) {
+                    " · " + stringResource(R.string.sessions_processes_count, liveProcessCount)
+                } else {
+                    ""
+                },
                 style = HavenType.small,
                 color = h.muted
             )
@@ -187,11 +194,6 @@ fun SessionsSegment(
                     onClick = viewModel::startTerminal
                 )
             }
-            HIconGhost(
-                iconRes = R.drawable.ic_haven_cpu,
-                contentDescription = stringResource(R.string.tm_open_task_manager),
-                onClick = onOpenTaskManager
-            )
             HIconGhost(
                 iconRes = R.drawable.ic_haven_refresh,
                 contentDescription = stringResource(R.string.tm_refresh),
@@ -301,9 +303,9 @@ fun SessionsSegment(
                         onOpen = { viewModel.openSession(session) },
                         onMenuOpen = { menuSessionId = session.terminalId },
                         onMenuDismiss = { menuSessionId = null },
-                        onEndRequest = { endTarget = session },
+                        onEndRequest = { viewModel.requestEnd(session) },
                         onRestartRequest = { restartTarget = session },
-                        onRemove = { viewModel.endSession(session) },
+                        onRemove = { viewModel.requestEnd(session) },
                         onViewDetails = {
                             menuSessionId = null
                             detailSessionId = session.terminalId
@@ -332,29 +334,41 @@ fun SessionsSegment(
             },
             onEnd = {
                 detailSessionId = null
-                if (session.isActive) endTarget = session else viewModel.endSession(session)
+                viewModel.requestEnd(session)
             }
         )
     }
 
-    endTarget?.let { session ->
+    endPrompt?.let { prompt ->
+        // the ViewModel already applied the shared close policy with a
+        // fresh foreground probe. This dialog only renders its snapshot and
+        // can confirm/dismiss that one terminal id.
         HDialog(
-            title = stringResource(R.string.sessions_end_confirm_title, session.label),
-            body = stringResource(R.string.sessions_end_confirm_body),
-            onDismiss = { endTarget = null },
+            title = stringResource(R.string.terminal_window_close_title),
+            body = if (prompt.isPackageManager) {
+                stringResource(
+                    R.string.terminal_window_close_message_package_manager,
+                    prompt.title,
+                    prompt.foregroundProcess
+                )
+            } else {
+                stringResource(
+                    R.string.terminal_window_close_message,
+                    prompt.title,
+                    prompt.foregroundProcess
+                )
+            },
+            onDismiss = viewModel::dismissEndPrompt,
             actions = {
                 HButton(
                     label = stringResource(R.string.common_cancel),
-                    onClick = { endTarget = null },
+                    onClick = viewModel::dismissEndPrompt,
                     variant = HavenButtonVariant.SECONDARY,
                     size = HavenButtonSize.SMALL
                 )
                 HButton(
                     label = stringResource(R.string.sessions_end),
-                    onClick = {
-                        endTarget = null
-                        viewModel.endSession(session)
-                    },
+                    onClick = viewModel::confirmEnd,
                     variant = HavenButtonVariant.DANGER,
                     size = HavenButtonSize.SMALL
                 )
@@ -573,7 +587,7 @@ private fun TaskRow(
                         .padding(start = 12.dp, end = 8.dp)
                 ) {
                     Text(
-                        text = kindLabel(session.kind),
+                        text = kindLabel(session.kind, session.identity?.title),
                         style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
                         color = if (active) h.text else h.text2,
                         maxLines = 2
@@ -601,7 +615,8 @@ private fun TaskRow(
                         text = statusLabel(session.state),
                         color = statusColor(session.state),
                         container = h.surface2,
-                        withDot = true
+                        withDot = true,
+                        compact = true
                     )
                 }
                 HIconGhost(
@@ -776,7 +791,7 @@ private fun SessionDetailsSheet(
     HSheet(
         onDismiss = onDismiss,
         title = stringResource(R.string.sessions_details_title, session.label),
-        subtitle = "${kindLabel(session.kind)} · ${statusLabel(session.state)}"
+        subtitle = "${kindLabel(session.kind, session.identity?.title)} · ${statusLabel(session.state)}"
     ) {
         Column(
             modifier = Modifier
@@ -874,19 +889,30 @@ private fun DetailRow(label: String, value: String) {
 }
 
 @Composable
-private fun kindLabel(kind: SessionsViewModel.SessionKind): String = stringResource(
+private fun kindLabel(
+    kind: SessionsViewModel.SessionKind,
+    appTitle: String? = null
+): String = stringResource(
     when (kind) {
         SessionsViewModel.SessionKind.TERMINAL -> R.string.sessions_kind_terminal
         SessionsViewModel.SessionKind.SHELL -> R.string.sessions_kind_shell
+        SessionsViewModel.SessionKind.ROOT -> R.string.sessions_kind_root
+        // The catalog title is the app identity; the generic label is only a
+        // fallback for an older registry entry that has an appId but no title.
+        SessionsViewModel.SessionKind.APP -> R.string.sessions_kind_app
         SessionsViewModel.SessionKind.CLAUDE -> R.string.sessions_kind_claude
         SessionsViewModel.SessionKind.PYTHON -> R.string.sessions_kind_python
         SessionsViewModel.SessionKind.NODE -> R.string.sessions_kind_node
         SessionsViewModel.SessionKind.GIT -> R.string.sessions_kind_git
         SessionsViewModel.SessionKind.PACKAGE -> R.string.sessions_kind_package
     }
-)
+).let { label ->
+    if (kind == SessionsViewModel.SessionKind.APP) appTitle ?: label else label
+}
 
 private fun kindIcon(kind: SessionsViewModel.SessionKind): Int = when (kind) {
+    SessionsViewModel.SessionKind.ROOT -> R.drawable.ic_haven_shield
+    SessionsViewModel.SessionKind.APP -> R.drawable.ic_haven_grid
     SessionsViewModel.SessionKind.CLAUDE -> R.drawable.ic_haven_activity
     SessionsViewModel.SessionKind.PYTHON -> R.drawable.ic_haven_terminal
     SessionsViewModel.SessionKind.NODE -> R.drawable.ic_haven_globe
@@ -900,6 +926,8 @@ private fun kindIcon(kind: SessionsViewModel.SessionKind): Int = when (kind) {
 private fun kindAccent(kind: SessionsViewModel.SessionKind): androidx.compose.ui.graphics.Color {
     val h = HavenTheme.colors
     return when (kind) {
+        SessionsViewModel.SessionKind.ROOT -> h.amber
+        SessionsViewModel.SessionKind.APP -> h.blue
         SessionsViewModel.SessionKind.CLAUDE -> h.primary
         SessionsViewModel.SessionKind.PYTHON -> h.blue
         SessionsViewModel.SessionKind.NODE -> h.blue

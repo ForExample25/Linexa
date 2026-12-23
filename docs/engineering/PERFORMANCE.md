@@ -131,29 +131,54 @@ supervisors and the app's own PID are protected.
   the whole screen.
 - Many screens still use inline `.dp` values and direct Material 3 colors.
   This is a consistency cost, not a runtime cost.
-- There are no baseline profiles or macrobenchmarks in the repository.
+- There are no baseline profiles or macrobenchmarks in the repository. A
+  `:baselineprofile` module is deferred: dependency verification metadata has
+  no `androidx.benchmark`/`androidx.baselineprofile` entries and the local
+  offline cache lacks those modules, so adding them requires a verified
+  dependency/toolchain update rather than weakening verification.
 
 ---
 
 ## 8. Desktop and VNC
 
-- The RFB receive loop and pointer/key writes run on `Dispatchers.IO`. The
-  client owns its own coroutine scope; `disconnect()` stops it.
+- The RFB receive loop and handshake writes run on `Dispatchers.IO`. Keyboard,
+  pointer and wheel writes share one serialized
+  `Dispatchers.IO.limitedParallelism(1)` lane; input-write coalescing is
+  deferred.
+- `VncViewer` streams frames directly into `VncSurfaceView`; `VncFrame` is not
+  composition state. Only a distinct boolean `hasFrame` is collected for the
+  viewer chrome, avoiding per-frame recomposition of the viewer tree.
+- Raw rectangle payloads reuse a growable wire buffer (grown only when a larger
+  rectangle arrives and reset on disconnect), use length-aware exact reads,
+  and decode in batches into the shared framebuffer.
 - Dirty regions are tracked per published generation. An acknowledgement
   retires every generation it covers, which prevents the previous
   full-frame-upload ratchet.
-- Raw rectangles are decoded into the shared framebuffer and uploaded by
-  `VncSurfaceView`. Uploads are coalesced with `uploadInFlight`; there is no
-  Choreographer hop.
+- Uploads are coalesced with `uploadInFlight`; there is no Choreographer hop.
+- `DesktopScreen` pauses framebuffer update requests on `ON_STOP` and resumes
+  with one request on `ON_START`; the socket and server stay connected.
+- Optional smooth mode scales geometry uniformly to 75% or 67%
+  (`DesktopScale`, aspect ratio preserved, DPI scaled with it) and RGB565
+  halves wire and bitmap size; both default off (1:1 / 32-bit ARGB_8888).
+  RGB565 suppresses the ZRLE offer and rejects ZRLE rectangles loudly.
+- First-time XFCE starts create `xfwm4` `use_compositing=false` only when the
+  user has no existing setting; existing choices are never overwritten.
+- APT desktop presets install explicit package lists with
+  `--no-install-recommends`, suppressed translation indexes, and
+  `--force-unsafe-io` only for the initial install; the size simulation
+  mirrors the same options and packages.
 - ZRLE is available but not offered by default. On loopback, the bandwidth
   saving is small relative to decode cost; it can be enabled per workspace.
 - No cursor pseudo-encoding is negotiated, so cursor updates ride the normal
   framebuffer path.
-- Framebuffer geometry is fixed at start. A smaller preset (720p) reduces
-  per-frame pixel work substantially on slow devices.
+- Framebuffer geometry is fixed at start. Presets (720p/900p/1080p) and smooth
+  scaling reduce per-frame pixel work on slow devices.
 
 `VncRenderStats` exposes frame, upload, and dirty-region counters through the
-diagnostics surface for measuring changes.
+diagnostics surface for measuring changes. No device measurements (update
+rate/upload area for window moves, browser scrolling or video, XFCE install
+timing, or cold start/frame timing) have been collected in this environment;
+they remain open for a device run.
 
 ---
 
@@ -166,8 +191,11 @@ diagnostics surface for measuring changes.
   never acquired automatically.
 - `onTaskRemoved` keeps the foreground service for an active workspace and
   stops an idle one.
-- App startup runs a recovery sweep: stale own-UID workspace processes, PRoot
-  scratch scopes, dead tmux sockets, and stale GPU host servers.
+- A fresh app process runs a non-destructive startup recovery inventory: unverified
+  `PROOT_TMP_DIR` scopes, tmux sockets, and `.shutdown-pending` markers are counted and
+  retained, never deleted or signaled. GPU host processes are not stopped here; marked
+  workspaces are isolated until an explicit stop confirms teardown, and app-death recovery
+  remains deferred.
 - RootFS overlays are refreshed only for running workspaces.
 
 ---
@@ -178,9 +206,10 @@ diagnostics surface for measuring changes.
 |---|---|---|
 | RootFS install | Extraction and validation are I/O- and CPU-heavy | Staged install, progress reporting, no activation before verification |
 | Workspace start | Multiple sequential PRoot execs and daemon starts | Steps are ordered and fail-fast; no parallel preflight |
-| Desktop start | Sequential probes plus 150 ms port polling | Fixed presets and provider probing avoid unnecessary installs |
-| VNC Raw decode | Pixel copies per rectangle | Dirty-region generations and upload coalescing |
-| VNC ZRLE | Inflate cost on loopback | Not offered by default |
+| Desktop start | Sequential probes plus 150 ms port polling; APT preset installs | Fixed presets, smooth scaling, explicit lightweight APT lists, and first-run compositor default |
+| VNC Raw decode | Wire reads, pixel copies and per-frame work | Reusable wire buffer, length-aware reads, batched decode, dirty-region generations, upload coalescing; optional smooth mode and RGB565 |
+| VNC input writes | Serialized on one IO lane to preserve ordering | Coalescing is deferred; write ordering is preserved |
+| VNC ZRLE | Inflate cost on loopback | Not offered by default; suppressed for RGB565 |
 | Process sampling | Reads `/proc` for each visible process | Shared 2 s cadence, one snapshot per scope |
 | Large Compose screens | Broad recomposition scope | Split state holders when changing a screen |
 
@@ -192,13 +221,25 @@ cadence.
 ## 11. Limitations
 
 - No macrobenchmark, baseline profile, or startup-time measurement is checked
-  in.
+  in. Baseline Profiles are deferred until verified benchmark dependencies can
+  be added to dependency verification and the offline cache.
+- GPU VirGL acceleration is not bundled: the required native VirGL binaries
+  and libraries are absent, so the optional path reports unavailable; the GPU
+  panel remains limited to vendor sysfs readings.
+- Stage 0 device measurements (`VncRenderStats` update rates and upload areas
+  for window moves, browser scrolling and video; XFCE/APT install timing; cold
+  start and frame timing on a 3–4 GB device) have not been collected;
+  JVM/source tests cannot substitute for them.
+- Removing `PROOT_NO_SECCOMP=1` for privileged launches is deferred pending
+  on-device measurement and a reproducer; the workaround remains in place.
 - GPU busy/clock values depend on vendor sysfs nodes. Adreno devices may
   expose them; other GPUs report unknown.
 - `/proc/stat` may be restricted on modern Android, so device CPU can be
   unavailable rather than zero.
-- Release builds are not minified. R8 safety for Hilt, serialization, JNI, and
-  the PRoot naming scheme has not been established.
+- Release builds run R8 shrinking and resource shrinking
+  (`isMinifyEnabled = true`, `isShrinkResources = true`) with the keep rules
+  in `app/proguard-rules.pro`. Minified release builds are the production
+  configuration, but no startup or frame-time macrobenchmark is checked in.
 - Performance work is hardware-dependent; emulator results are not
   representative for PRoot or VNC.
 

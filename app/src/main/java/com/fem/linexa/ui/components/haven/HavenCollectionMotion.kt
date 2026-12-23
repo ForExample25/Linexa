@@ -220,8 +220,8 @@ fun <T> rememberEnteringKeys(
 fun Modifier.motionItem(
     phase: ItemPhase,
     enterOrdinal: Int = 0,
-    scaleFrom: Float = 0.94f,
-    liftFrom: Dp = 8.dp
+    scaleFrom: Float = 1f,
+    liftFrom: Dp = 14.dp
 ): Modifier {
     val motions = LocalHavenMotions.current
     val enteredWithAnimation = remember { phase == ItemPhase.ENTERING }

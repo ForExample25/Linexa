@@ -1,0 +1,46 @@
+# Keys whose value is intentionally identical to the English source in every language:
+# product names, protocol/file-format names, shell prompts and command syntax that the
+# app must not translate (see docs/engineering/LOCALIZATION_GUIDE.md, "What not to translate").
+#
+# Reviewed 2026-12-06. Add a key only if the string is a technical identifier or a
+# proper name. Do NOT add a key to silence a genuinely untranslated sentence.
+app_name
+command_bar_help
+command_bar_placeholder
+design_style_haven_name
+design_style_prompt_native_name
+device_info_summary_android
+device_row_bootloader
+device_row_selinux
+device_section_android
+device_section_swap_zram
+device_selinux_enforcing
+device_selinux_permissive
+feature_settings_desktop_preset_lxqt
+feature_settings_desktop_preset_openbox
+feature_settings_desktop_preset_xfce
+file_manager_template_html
+file_manager_template_java
+file_manager_template_javascript
+file_manager_template_json
+file_manager_template_kotlin
+file_manager_template_markdown
+file_manager_template_python
+file_manager_template_typescript
+file_manager_template_yaml
+haven_root_shell
+install_section_rootfs
+launcher_category_jetbrains
+perf_device_android
+perf_memory_swap
+process_state_wakekill
+runtime_notification_title
+sessions_kind_claude
+sessions_kind_node
+sessions_kind_python
+sessions_kind_root
+sessions_kind_shell
+storage_rootfs
+terminal_overview_prompt
+terminal_toolbar_preset_shell
+whats_new_beta

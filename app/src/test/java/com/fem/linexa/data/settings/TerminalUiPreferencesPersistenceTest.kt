@@ -2,6 +2,7 @@ package com.fem.linexa.data.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.settings.RecentSessionsLayout
 import com.fem.linexa.domain.settings.TerminalShortcut
 import com.fem.linexa.domain.settings.TerminalToolbarPreset
@@ -128,6 +129,47 @@ class TerminalUiPreferencesPersistenceTest {
     }
 
     @Test
+    fun freshInstallUsesTheDefaultTerminalLimit() = runBlocking {
+        val repository = repository()
+        assertEquals(TerminalLimits.DEFAULT_PER_WORKSPACE, repository.currentTerminalLimit())
+        assertEquals(
+            TerminalLimits.DEFAULT_PER_WORKSPACE,
+            repository.observeTerminalLimit().first()
+        )
+    }
+
+    @Test
+    fun terminalLimitIsClampedToTheSupportedRange() = runBlocking {
+        val repository = repository()
+
+        repository.setTerminalLimit(1)
+        assertEquals(TerminalLimits.MIN_PER_WORKSPACE, repository.currentTerminalLimit())
+        assertEquals(TerminalLimits.MIN_PER_WORKSPACE, stored[KEY_TERMINAL_LIMIT])
+
+        repository.setTerminalLimit(99)
+        assertEquals(TerminalLimits.MAX_PER_WORKSPACE, repository.currentTerminalLimit())
+        assertEquals(TerminalLimits.MAX_PER_WORKSPACE, stored[KEY_TERMINAL_LIMIT])
+    }
+
+    @Test
+    fun aChosenTerminalLimitSurvivesANewRepositoryInstance() = runBlocking {
+        repository().setTerminalLimit(7)
+
+        assertEquals(7, repository().currentTerminalLimit())
+        assertEquals(7, stored[KEY_TERMINAL_LIMIT])
+    }
+
+    @Test
+    fun theTerminalLimitFlowEmitsImmediatelyAfterAWrite() = runBlocking {
+        val repository = repository()
+        assertEquals(TerminalLimits.DEFAULT_PER_WORKSPACE, repository.observeTerminalLimit().first())
+
+        repository.setTerminalLimit(6)
+
+        assertEquals(6, repository.observeTerminalLimit().first())
+    }
+
+    @Test
     fun anUnknownPersistedLayoutFallsBackToTheDefault() = runBlocking {
         stored[KEY_LAYOUT] = "diagonal"
         assertEquals(
@@ -142,6 +184,7 @@ class TerminalUiPreferencesPersistenceTest {
         const val KEY_ROW_MODE = "terminal_toolbar_row_mode"
         const val KEY_CUSTOM_ROW_1 = "terminal_toolbar_custom_row_1"
         const val KEY_CUSTOM_ROW_2 = "terminal_toolbar_custom_row_2"
+        const val KEY_TERMINAL_LIMIT = "terminal_limit"
     }
 }
 
@@ -150,7 +193,7 @@ class TerminalUiPreferencesPersistenceTest {
  * repository makes. Mocking the interfaces keeps this a plain JVM test (the
  * project's Robolectric baseline cannot load conscrypt on this host).
  */
-private class InMemoryPreferences(
+internal class InMemoryPreferences(
     private val values: MutableMap<String, Any?>
 ) {
     private val editor: SharedPreferences.Editor =

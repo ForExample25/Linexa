@@ -8,7 +8,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 
 /**
- * §1.168 — extracts a hardlink-bearing tar archive the way
+ * extracts a hardlink-bearing tar archive the way
  * `proot --link2symlink tar -xf … -C <staging>` does on a device, so
  * [com.fem.linexa.service.installer.L2sLinkRewriter] can be tested against the
  * artifact shape it exists to repair.

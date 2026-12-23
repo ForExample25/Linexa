@@ -8,37 +8,47 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Phase 1 regression guard — the top-level tab crossfade stays the documented,
- * measured 90 ms simultaneous fade.
+ *  regression guard — the top-level tab crossfade stays the documented,
+ * simultaneous fade (concept `vx`: 160 ms, linear).
  *
  * Why this is two assertions and not one source scan:
  *
  *  - [TabTransition.spec] is production code. Its `TweenSpec.durationMillis`
  *    and `delay` are public properties, so the behaviour can be asserted on
  *    the JVM without mounting a Compose UI harness (the project has none — see
- *    `ImportBoundaryTest`'s note on §1.124(a)).
+ *  `ImportBoundaryTest`'s note on (a)).
  *  - Navigation wiring is private lambdas inside `NavGraph.kt`; there is no
  *    public seam to invoke without a real `NavHost`. The source check therefore
  *    asserts the *wiring fact* (all three tab destinations still point at the
  *    two shared lambdas, and both lambdas still call the frozen spec), not an
  *    arbitrary implementation string.
+ *
+ * 2026-12 concept pass: the value moved from the measured 90 ms crossfade to
+ * the concept's 160 ms `vx` fade. The invariant that matters for jank is not
+ * the exact millisecond but the **zero enter delay** (no background gap) and
+ * a duration well under the library default's ~310 ms double-composition
+ * window; both are still pinned here.
  */
 class TabTransitionGuardTest {
 
     @Test
-    fun tabCrossfadeIsTheDocumentedNinetyMilliseconds() {
+    fun tabCrossfadeIsTheDocumentedConceptFade() {
         assertEquals(
-            "The top-level tab crossfade is a measured regression fix; changing it reintroduces " +
-                "the blank-gap/double-composition behaviour documented in NavGraph.kt.",
-            90,
+            "The top-level tab crossfade follows the concept's 160 ms `vx` fade; changing it " +
+                "must stay a simultaneous, short fade — see NavGraph.kt.",
+            160,
             TabTransition.TAB_FADE_MS
         )
         val spec = TabTransition.spec()
-        assertEquals("tab crossfade duration", 90, spec.durationMillis)
+        assertEquals("tab crossfade duration", 160, spec.durationMillis)
         assertEquals(
             "The tab crossfade must stay simultaneous: a positive delay is the blank-gap defect.",
             0,
             spec.delay
+        )
+        assertTrue(
+            "The concept's top-level fade is linear, not eased.",
+            spec.easing == androidx.compose.animation.core.LinearEasing
         )
     }
 

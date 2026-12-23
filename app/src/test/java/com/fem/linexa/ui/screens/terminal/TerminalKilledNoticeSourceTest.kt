@@ -8,12 +8,12 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.191 — structural source-invariant test for the SIGKILL notice wiring.
+ * structural source-invariant test for the SIGKILL notice wiring.
  *
- * The behavioural half of §1.191 is already covered where it is observable:
+ * The behavioural half of is already covered where it is observable:
  * [com.fem.linexa.service.runtime.WorkspaceTerminalManagerTest] pins the exit
  * status onto `TerminalState.Error`, pins `killedBySigkill` to `-9` only, and
- * pins the §P0 guarantee that a killed terminal never ends the workspace; the
+ * pins the guarantee that a killed terminal never ends the workspace; the
  * derivation itself is additionally pinned behaviourally on the domain type in
  * `TerminalStateTest`, where the two source pins this file used to carry
  * (`exitCode == SIGKILL_EXIT_STATUS`, the `-9` literal) moved in 10D.
@@ -29,8 +29,8 @@ import org.junit.Test
  *     becomes the generic treatment for every terminal failure;
  *  2. it stays an inline per-terminal block and is never "promoted" to an
  *     Activity/route/dialog — the tiny_container `Signal9Activity` pattern that
- *     §1.191 explicitly rejects, because a full-screen takeover would contradict
- *     Linexa's per-terminal error model (§P0);
+ *  explicitly rejects, because a full-screen takeover would contradict
+ *  Linexa's per-terminal error model;
  *  3. it stays diagnosis-only — it must not restart, close, or otherwise touch
  *     the terminal.
  */
@@ -56,7 +56,7 @@ class TerminalKilledNoticeSourceTest {
 
     /**
      * Comments are documentation, not behaviour. The lifecycle-safety assertion
-     * below looks for *calls*, and §1.191's kdoc legitimately discusses what the
+     * below looks for *calls*, and 's kdoc legitimately discusses what the
      * notice must not do ("never restarts, closes, ..."). Matching prose would
      * make the guard fire on the very comment explaining it, so strip comments
      * before asserting on code.
@@ -218,7 +218,7 @@ class TerminalKilledNoticeSourceTest {
 
     @Test
     fun noticeUsesTheComposeUiLifecycleOwner() {
-        // §1.105: androidx.lifecycle.compose's identically-named LocalLifecycleOwner
+        // androidx.lifecycle.compose's identically-named LocalLifecycleOwner
         // is not provided by compose-ui 1.6.x and throws at read time, taking the
         // screen down. AccessSettingsGroup and WorkspaceNavGraph already learned this.
         val src = notice

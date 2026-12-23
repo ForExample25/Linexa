@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.filemanager
 
 /**
- * §1.115 — pure parser for `ls -la` long-format output.
+ * pure parser for `ls -la` long-format output.
  *
  * Extracted from `WorkspaceFileManagerImpl` (which parsed by fixed field
  * index and got the columns wrong) so it can be JVM-tested against real

@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Isolated S6/`PERF-014`/`AP-001` measurement: the pure Home list policy at
+ * Isolated S6/``/`AP-001` measurement: the pure Home list policy at
  * synthetic workspace counts.
  *
  * The owner's production database must never receive synthetic rows, and the
@@ -15,7 +15,7 @@ import org.junit.Test
  * `stateIn(viewModelScope)` — i.e. on Main — without a device or the owner's data.
  *
  * The timing output is a JVM/host probe, not a device measurement. It is printed
- * with the `PERF-014-PROBE` prefix so the raw line can be quoted in the
+ * with the `-PROBE` prefix so the raw line can be quoted in the
  * performance reports without inventing a value. The generous elapsed bound only
  * catches a pathological regression; the printed median is the evidence.
  */

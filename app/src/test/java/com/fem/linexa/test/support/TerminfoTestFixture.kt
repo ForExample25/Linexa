@@ -4,7 +4,7 @@ import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
 import java.util.Base64
 
 /**
- * §1.75 test fixture — real ncurses terminfo bytes for the host-side tmux
+ *  test fixture — real ncurses terminfo bytes for the host-side tmux
  * fix.
  *
  * The `x/xterm-256color` bytes are the actual artifact generated on this

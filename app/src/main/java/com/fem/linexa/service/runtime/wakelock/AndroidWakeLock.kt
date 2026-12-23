@@ -5,7 +5,7 @@ import android.os.PowerManager
 import com.fem.linexa.core.logging.Logger
 
 /**
- * §1.142 — the real [HostWakeLock]: one `PARTIAL_WAKE_LOCK` from the platform
+ * the real [HostWakeLock]: one `PARTIAL_WAKE_LOCK` from the platform
  * `PowerManager`.
  *
  * The lock object is created lazily and reused, and it is created

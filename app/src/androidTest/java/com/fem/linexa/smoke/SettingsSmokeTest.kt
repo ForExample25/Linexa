@@ -11,7 +11,7 @@ import org.junit.runner.RunWith
 import androidx.test.ext.junit.runners.AndroidJUnit4
 
 /**
- * 10B (OPT-TEST-002) smoke row 3: Settings opens from the top-level tabs and
+ * 10B smoke row 3: Settings opens from the top-level tabs and
  * renders a stable row. The stable anchors are the Appearance section header
  * (`global_settings_appearance_group`) and the "Keyboard toolbar" row
  * (`terminal_settings_toolbar_title`) from the 2026-11 settings pass — both

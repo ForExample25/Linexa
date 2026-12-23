@@ -9,7 +9,7 @@ import org.junit.Test
  * 2026-08-30 (Issue 3) — the strict Haven ⇄ terminal color boundary.
  *
  * Why a source test: the boundary is an ownership rule ("who may name whose
- * colors"), which a JVM-only harness (§1.124(a)) can pin exactly by scanning
+ * colors"), which a JVM-only harness ((a)) can pin exactly by scanning
  * who references whose vocabulary. [com.fem.linexa.architecture.ImportBoundaryTest]
  * Rule 4 already confines `com.termux.*` to the sanctioned terminal adapters;
  * this test pins the two directions the architecture brief adds:

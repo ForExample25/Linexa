@@ -23,9 +23,9 @@ import org.junit.Test
 
 /**
  * JVM tests for the Device-info screen's pure mapper — the layer where the
- * §18 "typed data, never command parsing" contract becomes renderable strings.
+ *  "typed data, never command parsing" contract becomes renderable strings.
  *
- * These tests assert the Phase 8 accuracy chain end-to-end from the only legal
+ * These tests assert the accuracy chain end-to-end from the only legal
  * input (a typed [HostSystemInfoSnapshot]): formatting, known/unknown honesty,
  * the capability matrix ordering, and the ANDROID-HOST vs LINEXA-ENVIRONMENT
  * separation. The mapper must never need Android on the classpath.
@@ -148,7 +148,7 @@ class DeviceInfoMapperTest {
         assertEquals(DeviceInfoState.DASH, state.summaryRam)
     }
 
-    // ── Summary header (Phase 6) ─────────────────────────────────────────────
+    // ── Summary header ─────────────────────────────────────────────
 
     @Test
     fun `summary merges manufacturer and model`() {
@@ -184,7 +184,7 @@ class DeviceInfoMapperTest {
         assertEquals(DeviceInfoState.DASH, state.summaryUptime)
     }
 
-    // ── Formatting helpers (the Phase 8 UI columns) ──────────────────────────
+    // ── Formatting helpers (the UI columns) ──────────────────────────
 
     @Test
     fun `kB formatting routes through the shared byte formatter`() {
@@ -468,7 +468,7 @@ class DeviceInfoMapperTest {
         assertFalse(findRow(state.deviceRows, InfoRowId.DEVICE_NAME)!!.known)
     }
 
-    // ── Refresh behavior flags (Phase 7) ─────────────────────────────────────
+    // ── Refresh behavior flags ─────────────────────────────────────
 
     @Test
     fun `refresh pass keeps the previous collected stamp visible`() {

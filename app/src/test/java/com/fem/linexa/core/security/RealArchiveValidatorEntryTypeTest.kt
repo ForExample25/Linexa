@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Phase 3 unit tests for the entry-type-aware [ArchiveValidator.checkEntry]
+ *  unit tests for the entry-type-aware [ArchiveValidator.checkEntry]
  * contract: hardlink targets use the same escape boundary as symlinks (and
  * fail closed on ambiguity), while character devices, block devices and FIFOs
  * are refused outright.

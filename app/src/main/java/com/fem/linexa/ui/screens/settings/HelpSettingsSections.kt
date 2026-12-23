@@ -1,5 +1,7 @@
 package com.fem.linexa.ui.screens.settings
 
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -30,7 +32,7 @@ import com.fem.linexa.R
 import com.fem.linexa.ui.theme.LinexaColors
 
 /**
- * UI/UX Phase 4 (2) — Help and the project's own links.
+ * UI/UX — Help and the project's own links.
  *
  * Two groups rather than one, because the plan asks two different questions and they
  * have different answers: "how do I use this / where do I report that it broke" is
@@ -101,7 +103,7 @@ private fun LinkRows(links: List<HelpLink>, onOpen: (HelpLink) -> Unit) {
 }
 
 /**
- * UI/UX Phase 4 (3) — the About footer: the app's icon and its real version.
+ * UI/UX — the About footer: the app's icon and its real version.
  *
  * Sits at the very bottom of the scroll, centred and unboxed (no settings group card),
  * because it is an identification of the app rather than a setting — giving it a card
@@ -152,7 +154,7 @@ fun AppInfoFooter(modifier: Modifier = Modifier) {
  * bitmap resources only — it routes anything else through `BitmapFactory`, which cannot
  * decode an adaptive-icon XML, so that call throws at runtime rather than failing to
  * compile. Drawing the background colour and the foreground vector directly is the same
- * two layers the launcher composites, with no new dependency (§1.124(b) — the build
+ * two layers the launcher composites, with no new dependency ((b) — the build
  * resolves `--offline`, so an image-loading library is not an option).
  *
  * The foreground vector is inset because an adaptive icon's foreground is designed with
@@ -166,7 +168,7 @@ private fun AppIcon() {
             .size(64.dp)
             .background(
                 color = colorResource(R.color.ic_launcher_background),
-                shape = RoundedCornerShape(18.dp)
+                shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 18.dp))
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -183,7 +185,7 @@ private fun AppIcon() {
 /**
  * Opens a link in whatever handles it.
  *
- * Wrapped for the same reason as the About screen's source links (§1.130): there is no
+ * Wrapped for the same reason as the About screen's source links: there is no
  * guarantee a device has an activity for `https` (or for `t.me`), and `startActivity`
  * throws rather than returning. Failing silently is acceptable *here specifically*
  * because the row already displays the URL — the information is not lost, and a toast

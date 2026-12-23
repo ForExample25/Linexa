@@ -6,7 +6,7 @@ package com.fem.linexa.ui.theme
  * Composables apply tints by calling `MaterialTheme.colorScheme.*.copy(alpha = …)`.
  * Before this object existed, the *same* alpha literal (0.12f, 0.16f, 0.28f, …)
  * was restated in ~20 places across `ShortcutCard`, `FeatureItem`,
- * `WorkspacePerformancePanel`, `GlobalSettingsScreen`, `WhatsNewCard`,
+ * `WorkspacePerformancePanel`, `GlobalSettingsScreen`,
  * `TerminalSessionOverview`,
  * `TerminalKilledNotice`, `VncViewer`, `SettingsTab`, `DesktopScreen`, and
  * `PackageManagerScreen`. Drift was inevitable — `0.12f` had already drifted to

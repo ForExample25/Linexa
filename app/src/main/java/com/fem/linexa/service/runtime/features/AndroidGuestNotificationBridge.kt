@@ -17,13 +17,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.111 — posts a guest's `notify-send` as a real Android notification.
+ * posts a guest's `notify-send` as a real Android notification.
  *
  * Kept separate from [WorkspaceNotificationSupervisor] (which owns the spool and
  * the reconcile) so all Android types live behind [GuestNotificationBridge] and
  * the parse → post chain stays JVM-testable.
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.111):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Its own channel, separate from the runtime FGS channel.** The runtime
  *   notification (`RuntimeService.CHANNEL_ID`, IMPORTANCE_LOW, ongoing) is
@@ -45,7 +45,7 @@ import javax.inject.Singleton
  *   The workspace display name goes in the subtext, so a user with two
  *   workspaces can tell which one is talking; nothing a guest posts is
  *   `setOngoing`, so all of it is dismissible. Tapping opens the workspace
- *   (the existing `linexa://workspace/{id}` deep link, §1.97/W4) rather than any
+ *  (the existing `linexa://workspace/{id}` deep link,) rather than any
  *   guest-controlled target — a guest supplies no intent, no URL and no action.
  */
 @Singleton

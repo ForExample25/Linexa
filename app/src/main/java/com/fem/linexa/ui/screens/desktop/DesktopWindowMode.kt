@@ -1,14 +1,14 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * UI/UX Phase 8 (§1.138) — what the *window* must look like for a given desktop
+ * UI/UX — what the *window* must look like for a given desktop
  * state, as a value rather than as branches inside a `DisposableEffect`.
  *
  * ## What was wrong
  *
- * §1.125 fixed the leak of hidden system bars (the effect became a
+ *  fixed the leak of hidden system bars (the effect became a
  * `DisposableEffect` that shows them again `onDispose`), but the desktop was
- * never made **landscape**. The X framebuffer has been landscape since §1.125
+ * never made **landscape**. The X framebuffer has been landscape since
  * ([DesktopGeometry] takes the long edge as the width), and the viewer
  * contain-scales, so on a phone held in portrait the desktop was drawn into a
  * portrait window as a letterboxed strip across the middle: roughly 20% of the
@@ -46,7 +46,7 @@ package com.fem.linexa.ui.screens.desktop
  * Keeping this as a value means the two states are asserted in a JVM test. The
  * pre-Phase-8 version was an `if (isRunning) hide() else show()` inside the
  * effect, which is exactly the shape that let the missing-restore bug live
- * through §1.114 — the code read as though it handled both directions.
+ * through — the code read as though it handled both directions.
  */
 internal data class DesktopWindowMode(
     /** Whether the system status/navigation bars are hidden. */

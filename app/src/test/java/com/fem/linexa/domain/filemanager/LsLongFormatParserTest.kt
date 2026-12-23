@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.115 — JVM tests for [LsLongFormatParser].
+ * JVM tests for [LsLongFormatParser].
  *
  * The fixtures are **captured from real `ls -la` output**, not invented: the
  * GNU/coreutils block below was produced on-device (Android/Termux, note the

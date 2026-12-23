@@ -1,11 +1,14 @@
 package com.fem.linexa.service.runtime.container
 
+import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager.TerminfoTestSeam
 import com.fem.linexa.test.support.FakeProot
 import com.fem.linexa.test.support.ProotRuntimeTestHarness
 import com.fem.linexa.test.support.TerminfoTestFixture
 import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +26,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * F-6 (2026-08-25 audit) regression tests for dpkg-lock safety across the
+ *  (2026-08-25 audit) regression tests for dpkg-lock safety across the
  * REAL [PRootContainerRuntime], fake PRoot and controllable stub sessions.
  *
  * The audit's scenario: `ensureDpkgHealthy` deleted `var/lib/dpkg/lock*`
@@ -66,19 +69,25 @@ class PRootDpkgLockConcurrencyTest {
         )
         TerminfoTestSeam.overrideBytes = TerminfoTestFixture.validEntries
         harness.create()
-        // F-6: sessions must stay alive until the test completes them.
+        // sessions must stay alive until the test completes them.
         harness.ptyFactory.controllable = true
+        // the runtime trace is gated by the process-wide debug flag.
+        // These tests assert the recorded lock evidence, so enable it here.
+        DebugCapture.setEnabled(true)
     }
 
     @After
     fun tearDown() {
         TerminfoTestSeam.overrideBytes = null
+        DebugCapture.resetForTesting()
     }
 
     /** Plants both dpkg lock files (a stale or live-held dpkg's leftovers). */
     private fun plantLocks(rootfs: File) {
         val dpkgDir = File(rootfs, "var/lib/dpkg")
-        require(dpkgDir.mkdirs()) { "could not create $dpkgDir" }
+        // Idempotent: 's verifiedRootfs already carries a dpkg status
+        // database, so the directory usually exists.
+        dpkgDir.mkdirs()
         File(dpkgDir, "lock").writeText("held")
         File(dpkgDir, "lock-frontend").writeText("held")
     }
@@ -94,7 +103,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun noLiveActivityRecoversStaleLocks() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-1")
         plantLocks(rootfs)
         assertTrue(locksExist(rootfs))
 
@@ -107,7 +116,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun secondTerminalPreservesLocksHeldByFirstTerminal() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-2")
 
         // T0 is live (controllable session stays alive until completed).
         openSession("ws-f6-2", rootfs)
@@ -121,7 +130,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun packageManagerExecDuringLiveTerminalPreservesLocks() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-3")
 
         // Interactive terminal T0 running (the user's apt could be mid-run).
         openSession("ws-f6-3", rootfs)
@@ -141,7 +150,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun inFlightExecProtectsLocksAgainstConcurrentExec() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-4")
 
         // A long-running one-shot exec (Package Manager UI's apt install) on
         // its own scope: runBlocking would wait for the launched child, which
@@ -184,7 +193,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun recoveryReturnsOnceAllActivityEnded() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-5")
 
         val session = openSession("ws-f6-5", rootfs)
         plantLocks(rootfs)
@@ -216,7 +225,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun workspaceCloseReleasesActivityAndRestoresRecovery() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-6")
 
         openSession("ws-f6-6", rootfs)
         plantLocks(rootfs)
@@ -240,9 +249,9 @@ class PRootDpkgLockConcurrencyTest {
     fun normalStartupDoesNotDeadlock() {
         // Regression for the "do not create a deadlock in normal terminal
         // startup" requirement: two terminals of one workspace, opened
-        // sequentially, both complete promptly (the F-6 guard mutex is a
+        // sequentially, both complete promptly (the guard mutex is a
         // leaf and bounded). If the guard deadlocked, withTimeout would fire.
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-f6-7")
         runBlocking {
             withTimeout(60_000) {
                 harness.runtime.openTerminal("ws-f6-7", rootfs.absolutePath, "T0", asRoot = false)
@@ -254,7 +263,7 @@ class PRootDpkgLockConcurrencyTest {
 
     // ── LX-2 (2026-08-29): Linexa must not fight live package operations ──
     //
-    // The F-6 gate protected the lock FILES from deletion under a live dpkg,
+    // The gate protected the lock FILES from deletion under a live dpkg,
     // but the `dpkg --configure -a` RECOVERY (openTerminal preflight + the
     // exec prepend) still fired on partial-state evidence that is ambiguous
     // while a live apt runs: apt writes `archives/partial` while downloading
@@ -268,11 +277,11 @@ class PRootDpkgLockConcurrencyTest {
     /** Plants an interrupted-dpkg signature: locks + a partial journal. */
     private fun plantPartialDpkgState(rootfs: File) {
         val dpkgDir = File(rootfs, "var/lib/dpkg")
-        require(dpkgDir.mkdirs()) { "could not create $dpkgDir" }
+        dpkgDir.mkdirs()
         File(dpkgDir, "lock").writeText("held")
         File(dpkgDir, "lock-frontend").writeText("held")
         val updates = File(dpkgDir, "updates")
-        require(updates.mkdirs()) { "could not create $updates" }
+        updates.mkdirs()
         File(updates, "0000").writeText("partial journal")
     }
 
@@ -283,7 +292,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun secondTerminalDefersDpkgConfigurePreflightWhileFirstIsLive() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-lx2-1")
 
         // T0 is live (controllable session stays alive until completed).
         openSession("ws-lx2-1", rootfs)
@@ -305,7 +314,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun idleOpenRunsDpkgConfigurePreflight() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-lx2-2")
         plantPartialDpkgState(rootfs)
         assertEquals(0, dpkgConfigureInvocationCount())
 
@@ -323,7 +332,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun execDefersConfigurePrependWhileTerminalIsLive() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-lx2-3")
 
         openSession("ws-lx2-3", rootfs)
         plantPartialDpkgState(rootfs)
@@ -344,7 +353,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun execOnIdleWorkspacePrependsConfigureRecovery() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-lx2-4")
         plantPartialDpkgState(rootfs)
 
         // No live sessions: the exec path's recovery must still fire.
@@ -360,7 +369,7 @@ class PRootDpkgLockConcurrencyTest {
 
     @Test
     fun linexaInitiatedPackageOperationsSerializePerWorkspace() {
-        val rootfs = harness.fakeRootfs()
+        val rootfs = harness.verifiedRootfs("ws-lx2-5")
 
         // A long-running Linexa-initiated package operation (feature
         // provisioner / Package Manager UI shape) on its own scope.
@@ -399,5 +408,106 @@ class PRootDpkgLockConcurrencyTest {
         )
 
         runBlocking { withTimeout(30_000) { firstJob.join() } }
+    }
+
+    // ── : the lock itself, not only the registry ──
+
+    @Test
+    fun liveLockHolderDefersPreflightEvenWhenTheRegistryIsIdle() {
+        val rootfs = harness.verifiedRootfs("ws-rfs1-1")
+        plantPartialDpkgState(rootfs)
+        val lock = File(rootfs, "var/lib/dpkg/lock")
+
+        FileChannel.open(
+            lock.toPath(),
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE
+        ).use { channel ->
+            val held = channel.lock()
+            try {
+                val before = dpkgConfigureInvocationCount()
+
+                // The registry sees no guest activity (this is the first
+                // terminal), but the lock is fcntl-held. : recovery
+                // must be deferred on the lock evidence alone.
+                openSession("ws-rfs1-1", rootfs)
+
+                assertEquals(
+                    "a live fcntl lock must defer dpkg --configure -a even when the registry is idle",
+                    before,
+                    dpkgConfigureInvocationCount()
+                )
+                assertTrue("the held lock must be preserved", lock.exists())
+                assertTrue(
+                    "a stale sibling must not be deleted while another lock is live",
+                    File(rootfs, "var/lib/dpkg/lock-frontend").exists()
+                )
+                assertTrue(
+                    "the lock evidence must be visible in the runtime trace",
+                    harness.runtimeTrace.render("ws-rfs1-1").contains("locksBusy=true")
+                )
+            } finally {
+                held.release()
+            }
+        }
+    }
+
+    @Test
+    fun recoveryRunsAfterTheLiveLockHolderIsReleased() {
+        val rootfs = harness.verifiedRootfs("ws-rfs1-2")
+        plantPartialDpkgState(rootfs)
+        val lock = File(rootfs, "var/lib/dpkg/lock")
+
+        FileChannel.open(
+            lock.toPath(),
+            StandardOpenOption.READ,
+            StandardOpenOption.WRITE
+        ).use { channel ->
+            val held = channel.lock()
+            try {
+                openSession("ws-rfs1-2", rootfs)
+                assertTrue(lock.exists())
+            } finally {
+                held.release()
+            }
+        }
+        runBlocking { harness.runtime.closeWorkspaceSessions("ws-rfs1-2") }
+
+        val before = dpkgConfigureInvocationCount()
+        openSession("ws-rfs1-2", rootfs)
+        assertTrue(
+            "recovery must return once the lock is provably stale (RFS-001)",
+            dpkgConfigureInvocationCount() > before
+        )
+        assertFalse("the now-stale locks must be recovered", lock.exists())
+    }
+
+    @Test
+    fun execRecoveryCommandKeepsDpkgExitStatusObservable() {
+        val rootfs = harness.verifiedRootfs("ws-pkg006-1")
+        plantPartialDpkgState(rootfs)
+
+        val result = runBlocking {
+            harness.runtime.exec("ws-pkg006-1", rootfs.absolutePath, "true")
+        }
+        assertEquals(0, result.exitCode)
+
+        val command = FakeProot.invocations(prootDir)
+            .map { it.argv.joinToString(" ") }
+            .firstOrNull { it.contains("dpkg --configure -a") }
+        val recoveryCommand = command
+            ?: error("the recovery command must reach PRoot: ${FakeProot.readLog(prootDir)}")
+        assertTrue(
+            "the recovery must capture dpkg's rc and emit a stable marker: $recoveryCommand",
+            recoveryCommand.contains("linexa: dpkg --configure -a failed (exit")
+        )
+        assertFalse(
+            "a status-discarding pipeline must not be used: $recoveryCommand",
+            recoveryCommand.contains("| tail -5")
+        )
+        assertTrue(
+            "the user's command must still run after a failed recovery: $recoveryCommand",
+            recoveryCommand.contains("true")
+        )
     }
 }

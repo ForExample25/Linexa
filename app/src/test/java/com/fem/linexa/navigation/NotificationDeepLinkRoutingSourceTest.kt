@@ -11,7 +11,7 @@ import org.junit.Test
  *
  * Why a source test: the path spans Activity lifecycle (onCreate/onNewIntent),
  * PendingIntent flags, service-side notification rebuilds and compose
- * navigation — none of which a JVM-only harness (§1.124(a)) can execute. The
+ * navigation — none of which a JVM-only harness ((a)) can execute. The
  * pins below capture the exact mechanisms the fix relies on, so a future edit
  * cannot silently reintroduce the flash:
  *

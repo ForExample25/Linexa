@@ -1,14 +1,14 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §16.3.4 — the retry policy for `DesktopViewModel.waitForVncPort`, as a pure
+ * the retry policy for `DesktopViewModel.waitForVncPort`, as a pure
  * function of elapsed time and remaining budget.
  *
  * ## Why this is its own object
  *
  * The poll itself cannot be unit tested. `waitForVncPort` is a private member of
  * an `AndroidViewModel` that needs a real `Application`, and this module has no
- * Robolectric harness (§1.124(a)) — the same constraint that forced
+ * Robolectric harness ((a)) — the same constraint that forced
  * [DesktopStartupProbe] and [DesktopGeometry] out of the ViewModel. The *policy*,
  * however, is arithmetic, so it is extracted here where it can be asserted
  * exactly and without a clock. What stays in the ViewModel is the socket loop,
@@ -17,7 +17,7 @@ package com.fem.linexa.ui.screens.desktop
  * ## Why the interval is not simply "as short as possible"
  *
  * The poll sits on the serial startup chain — Xvnc launch → port poll → X
- * session launch → RFB connect (§16.3) — so every millisecond between Xvnc
+ * session launch → RFB connect — so every millisecond between Xvnc
  * binding and the poll noticing is a millisecond the user waits. For a schedule
  * with attempt instants `t₀ < t₁ < …`, a server that begins listening at time `T`
  * is detected at the first `tᵢ ≥ T`, so the lateness is
@@ -60,7 +60,7 @@ package com.fem.linexa.ui.screens.desktop
 internal object DesktopPortPoll {
 
     /**
-     * Per-attempt `Socket.connect` timeout. Unchanged from the pre-§16.3.4 code:
+     * Per-attempt `Socket.connect` timeout. Unchanged from the pre- code:
      * on loopback a refused connection returns immediately, so this ceiling only
      * ever applies to a pathological stack, and lowering it could only turn a
      * slow success into a spurious failure.
@@ -73,7 +73,7 @@ internal object DesktopPortPoll {
      * because the tests need it to prove the schedule stays inside it.
      *
      * Deliberately **not** substituted into `startDesktop`'s call: that call also
-     * feeds `R.string.desktop_xvnc_port_timeout`, and §16.3.4's scope is the poll
+     * feeds `R.string.desktop_xvnc_port_timeout`, and 's scope is the poll
      * itself. `DesktopPortPollTest.callerBudgetMatchesTheDocumentedTimeout` pins
      * the two together so they cannot drift silently.
      */
@@ -93,7 +93,7 @@ internal object DesktopPortPoll {
      * and the caller should stop.
      *
      * Clamped to [remainingMs] so the backoff can never push the loop past its
-     * deadline: the pre-§16.3.4 code slept a full 150 ms after an attempt begun
+     * deadline: the pre- code slept a full 150 ms after an attempt begun
      * one millisecond before the deadline, overshooting the advertised timeout.
      * The clamp makes the bound exact instead of approximate, and can only ever
      * shorten the wait.

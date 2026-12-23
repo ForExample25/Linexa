@@ -10,10 +10,10 @@ import com.fem.linexa.domain.launcher.LauncherApp
  * is one explicit rule instead of ad-hoc copies:
  *
  *  - a job starts QUEUED and is active;
- *  - queue → running (INSTALLING/REMOVING) → verifying transitions never
- *    revive a terminal job;
- *  - exactly one terminal result (INSTALLED/REMOVED/FAILED/CANCELLED) is
- *    written, and the first terminal result wins (a late exception cannot
+ *  - queue → running (INSTALLING/UPDATING/REMOVING) → verifying transitions
+ *    never revive a terminal job;
+ *  - exactly one terminal result (INSTALLED/UPDATED/REMOVED/FAILED/CANCELLED)
+ *    is written, and the first terminal result wins (a late exception cannot
  *    overwrite a verified cancellation);
  *  - progress lines are appended only while the job is active;
  *  - terminal states expose `isActive == false`, which is the single switch
@@ -47,13 +47,31 @@ object AppInstallJobLifecycle {
         return state.copy(output = combined.takeLast(MAX_OUTPUT_CHARS))
     }
 
-    /** Writes the terminal result; a second terminal write is ignored. */
+    /**
+     * Writes the terminal result; a second terminal write is ignored.
+     *
+     * the measured versions travel with the terminal write so a finished
+     * job can explain *what* changed ("1.2.3 → 1.2.4") instead of only that
+     * something ran. Both stay null when nothing was measured — an install that
+     * never reported a version must not fabricate one.
+     */
     fun finished(
         state: AppInstallCoordinator.JobState,
         result: AppInstallCoordinator.JobState.Result,
-        message: String? = null
+        message: String? = null,
+        versionBefore: AppPrerequisites.Version? = null,
+        versionAfter: AppPrerequisites.Version? = null
     ): AppInstallCoordinator.JobState =
-        if (!state.isActive) state else state.copy(result = result, message = message)
+        if (!state.isActive) {
+            state
+        } else {
+            state.copy(
+                result = result,
+                message = message,
+                versionBefore = versionBefore,
+                versionAfter = versionAfter
+            )
+        }
 
     fun cancelled(state: AppInstallCoordinator.JobState): AppInstallCoordinator.JobState =
         finished(

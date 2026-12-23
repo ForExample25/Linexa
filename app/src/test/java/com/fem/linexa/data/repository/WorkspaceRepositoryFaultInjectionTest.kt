@@ -27,7 +27,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * 10E (OPT-TEST-005) — the fault-injected deletion contract: a walk that
+ * 10E — the fault-injected deletion contract: a walk that
  * fails PARTWAY through (some entries already gone) must behave exactly like
  * the intact-failure case `WorkspaceRepositoryDeletionTest` covers — the row
  * survives for a retry, and the row-delete never fires.

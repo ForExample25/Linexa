@@ -3,6 +3,7 @@ package com.fem.linexa.service.runtime.container
 import com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID
 import com.fem.linexa.test.support.FakeProot
 import com.fem.linexa.test.support.ProotRuntimeTestHarness
+import com.fem.linexa.test.support.buildWorkspaceMetadata
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -14,7 +15,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.73 — Roadmap Item 7: end-to-end JVM tests for the config.yaml launch
+ * Roadmap Item 7: end-to-end JVM tests for the config.yaml launch
  * overrides (shell, shellArgs, bindMounts) through the REAL
  * [PRootContainerRuntime] launch path against the fake PRoot stand-in
  * ([FakeProot]).
@@ -22,7 +23,7 @@ import org.junit.rules.TemporaryFolder
  * These assert the actual wiring — config.yaml is read by
  * [PRootContainerRuntime], the shell/args/binds flow into
  * [PRootLauncher.buildLaunchSpec]'s argv, the env merge still goes through
- * the HOST_ENV_KEYS filter — and the §1.73 must-not-breaks:
+ * the HOST_ENV_KEYS filter — and the must-not-breaks:
  *
  *  - no config.yaml → default `resolveShellPath` fallback + POSIX `-l`
  *    because the probe falls back to `/bin/sh` (dash rejects `--login`),
@@ -61,6 +62,18 @@ class PRootOpenSessionConfigOverridesTest {
     }
 
     /**
+     * custom binds are only valid inside `{externalFilesDir}/shared`.
+     * The harness maps `getExternalFilesDir(null)` to `{filesDir}/shared`, so
+     * the allowed root is `{filesDir}/shared/shared` (the launcher appends the
+     * same `shared` component).
+     */
+    private fun allowedBindHost(name: String): String {
+        val dir = File(harness.filesDir, "shared/shared/$name")
+        require(dir.mkdirs()) { "could not create allowed bind host $dir" }
+        return dir.absolutePath
+    }
+
+    /**
      * Opens a session against a rootfs containing [shells] as executable
      * scripts. RootFS finding 018 rejects a `launch.shell` that is missing,
      * non-executable, or points at a script whose interpreter is absent, so
@@ -82,6 +95,8 @@ class PRootOpenSessionConfigOverridesTest {
 
     @Test
     fun launchOverridesReachThePtyArgv() {
+        val bindHost = allowedBindHost("foo")
+        harness.workspaceRepository.add(buildWorkspaceMetadata("ws-1"))
         writeConfig(
             "ws-1",
             """
@@ -95,7 +110,7 @@ class PRootOpenSessionConfigOverridesTest {
                   - --login
                   - --no-globalrc
                 bindMounts:
-                  - host: /sdcard/foo
+                  - host: $bindHost
                     guest: /mnt/foo
             """.trimIndent()
         )
@@ -113,12 +128,12 @@ class PRootOpenSessionConfigOverridesTest {
         // extra binds must appear as typed -b host:guest tokens
         val bindIndex = args.indexOf("-b")
         assertTrue("extra bind must be present", bindIndex >= 0)
-        assertTrue("extra bind token must be typed", args.contains("/sdcard/foo:/mnt/foo"))
+        assertTrue("extra bind token must be typed", args.contains("$bindHost:/mnt/foo"))
         assertTrue(
             "extra bind must precede the command",
-            args.indexOf("/sdcard/foo:/mnt/foo") < args.indexOf("/bin/zsh")
+            args.indexOf("$bindHost:/mnt/foo") < args.indexOf("/bin/zsh")
         )
-        // env override applied; host-owned PATH untouched (§1.49 discipline)
+        // env override applied; host-owned PATH untouched (discipline)
         assertEquals("my-value", call.env["MY_KEY"])
         assertNotEquals("PATH must stay host-launcher-owned", "should-be-dropped", call.env["PATH"])
     }
@@ -181,7 +196,7 @@ class PRootOpenSessionConfigOverridesTest {
         assertTrue("no config must add no binds", !args.contains("/mnt/foo:/mnt/foo"))
         // ── RE-BASELINED 2026-08-26 (host-info track; explicit re-decision) ──
         // The old pin asserted exactly FOUR -b tokens (/dev, rootfs /dev/shm,
-        // /proc, /sys). That was true pre-R-1..R-6 only: Runtime-Parity (Track
+        // /proc, /sys). That was true pre--6 only: Runtime-Parity (Track
         // F, same working tree) DELIBERATELY grew the default bind set —
         // /proc/self/fd + stdin/out/err, /dev/urandom:/dev/random, /run — and
         // pre-existing in pristine tree runs already counted 10 here. Counting
@@ -229,6 +244,8 @@ class PRootOpenSessionConfigOverridesTest {
 
     @Test
     fun execAppliesExtraBindsButKeepsShCatchAllBridge() {
+        val bindHost = allowedBindHost("foo")
+        harness.workspaceRepository.add(buildWorkspaceMetadata("ws-1"))
         writeConfig(
             "ws-1",
             """
@@ -239,7 +256,7 @@ class PRootOpenSessionConfigOverridesTest {
                 shell: /bin/zsh
                 shellArgs: ["--login"]
                 bindMounts:
-                  - host: /sdcard/foo
+                  - host: $bindHost
                     guest: /mnt/foo
             """.trimIndent()
         )
@@ -255,10 +272,10 @@ class PRootOpenSessionConfigOverridesTest {
             invocation.argv.takeLast(3)
         )
         // but extra binds DO apply to one-shot execs
-        assertTrue("exec must carry the extra bind", invocation.argv.contains("/sdcard/foo:/mnt/foo"))
+        assertTrue("exec must carry the extra bind", invocation.argv.contains("$bindHost:/mnt/foo"))
         assertTrue(
             "exec bind must precede the command",
-            invocation.argv.indexOf("/sdcard/foo:/mnt/foo") < invocation.argv.indexOf("/bin/sh")
+            invocation.argv.indexOf("$bindHost:/mnt/foo") < invocation.argv.indexOf("/bin/sh")
         )
         assertEquals("exec env override must apply", "my-value", invocation.env["MY_KEY"])
     }

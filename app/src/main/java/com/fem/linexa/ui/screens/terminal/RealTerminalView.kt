@@ -27,6 +27,7 @@ import com.fem.linexa.service.runtime.pty.PtyEvent
 import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.service.runtime.pty.TermuxTerminalSessionProvider
 import com.fem.linexa.ui.components.haven.HavenTerminalModifiers
+import com.fem.linexa.ui.i18n.EmbeddedLinuxSurface
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
@@ -75,7 +76,7 @@ interface TerminalHandle {
  * to the caller so the extra-keys pill can dispatch real `KeyEvent`s and the
  * sheet can reach the terminal-owned font.
  *
- * **§1.145 lifetime rule (unchanged):** the `terminalViewState` holder must
+ * ** lifetime rule (unchanged):** the `terminalViewState` holder must
  * NOT be keyed on `ptySession.id` — `AndroidView`'s factory runs once per
  * composition instance, so switching the rendered terminal re-attaches the new
  * session to the SAME view via the `update` block below.
@@ -177,85 +178,98 @@ fun RealTerminalView(
         focusTerminalView(context, terminalViewState.value)
     }
 
-    AndroidView(
-        modifier = modifier.clipToBounds(),
-        factory = { factoryContext ->
-            // The vendored view's only constructor takes (Context, AttributeSet)
-            // — built programmatically here, so no attribute set.
-            val terminalView = TerminalView(factoryContext, null).apply {
-                isFocusable = true
-                isFocusableInTouchMode = true
-                keepScreenOn = true
-            // The renderer's size unit is px (Paint.setTextSize); the
-            // stored preference unit is dp — converted here, matching
-            // Termux's own store-px-apply-px behaviour with a
-            // density-independent store.
-            setTextSize(TerminalFontPreference.toPx(fontSizeDpState.value, factoryContext))
-            // 2026-08-29 (appearance fix, Issue 3): terminal-owned font —
-            // if the workspace HOME carries a Termux-format
-            // `.termux/font.ttf`, the terminal uses it (no remote fonts, no
-            // app settings). Malformed/missing files fall back to the
-            // default monospace silently.
-            try {
-                val fontFile = ptySession.terminalConfigHome?.let { home ->
-                    java.io.File(home, ".termux/font.ttf")
-                }
-                if (fontFile != null && fontFile.isFile) {
-                    setTypeface(android.graphics.Typeface.createFromFile(fontFile))
-                    Logger.i("TerminalView", "Terminal font loaded from ${fontFile.path}")
-                }
-            } catch (e: Exception) {
-                Logger.w("TerminalView", "Ignoring invalid .termux/font.ttf: ${e.message}")
-            }
-            }
-            terminalView.setTerminalViewClient(
-                havenViewClient(
-                    context = factoryContext,
-                    view = terminalView,
-                    modifiers = modifiers,
-                    // The tracked dp is the single source of truth for the
-                    // current size: the renderer's own mTextSize field is
-                    // package-private upstream, and the state is updated by
-                    // every writer (factory, pinch, sheet) anyway.
-                    currentFontDp = { fontSizeDpState.value },
-                    onFontSizeChanged = { nextDp ->
-                        fontSizeDpState.value = nextDp
-                        TerminalFontPreference.save(context, nextDp)
+    // LTR island: a terminal is column-addressed technical content. The
+    // surrounding Haven chrome mirrors in Persian, but the emulator viewport
+    // must not: the renderer draws runs with `isRtl = false`, and reversing the
+    // view's layout direction would flip IME positioning, selection handles and
+    // accessibility traversal relative to the glyph columns. `EmbeddedLinuxSurface`
+    // re-provides `LocalLayoutDirection = Ltr` for this subtree only.
+    EmbeddedLinuxSurface(modifier = modifier) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            factory = { factoryContext ->
+                // The vendored view's only constructor takes (Context, AttributeSet)
+                // — built programmatically here, so no attribute set.
+                val terminalView = TerminalView(factoryContext, null).apply {
+                    // The vendored view is a raw platform View; pin its resolved
+                    // layout direction too (the Compose provider above only covers
+                    // Compose children). English terminal output, paths and columns
+                    // stay LTR in every app language.
+                    layoutDirection = android.view.View.LAYOUT_DIRECTION_LTR
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    keepScreenOn = true
+                // The renderer's size unit is px (Paint.setTextSize); the
+                // stored preference unit is dp — converted here, matching
+                // Termux's own store-px-apply-px behaviour with a
+                // density-independent store.
+                setTextSize(TerminalFontPreference.toPx(fontSizeDpState.value, factoryContext))
+                // 2026-08-29 (appearance fix, Issue 3): terminal-owned font —
+                // if the workspace HOME carries a Termux-format
+                // `.termux/font.ttf`, the terminal uses it (no remote fonts, no
+                // app settings). Malformed/missing files fall back to the
+                // default monospace silently.
+                try {
+                    val fontFile = ptySession.terminalConfigHome?.let { home ->
+                        java.io.File(home, ".termux/font.ttf")
                     }
+                    if (fontFile != null && fontFile.isFile) {
+                        setTypeface(android.graphics.Typeface.createFromFile(fontFile))
+                        Logger.i("TerminalView", "Terminal font loaded from ${fontFile.path}")
+                    }
+                } catch (e: Exception) {
+                    Logger.w("TerminalView", "Ignoring invalid .termux/font.ttf: ${e.message}")
+                }
+                }
+                terminalView.setTerminalViewClient(
+                    havenViewClient(
+                        context = factoryContext,
+                        view = terminalView,
+                        modifiers = modifiers,
+                        // The tracked dp is the single source of truth for the
+                        // current size: the renderer's own mTextSize field is
+                        // package-private upstream, and the state is updated by
+                        // every writer (factory, pinch, sheet) anyway.
+                        currentFontDp = { fontSizeDpState.value },
+                        onFontSizeChanged = { nextDp ->
+                            fontSizeDpState.value = nextDp
+                            TerminalFontPreference.save(context, nextDp)
+                        }
+                    )
                 )
-            )
-            val attached = terminalView.attachSession(nativeSession)
-            Logger.i(
-                "TerminalChain",
-                "TerminalView FACTORY workspaceId=${ptySession.workspaceId} sessionId=${ptySession.id} " +
-                    "sessionIsAlive=${ptySession.isAlive} attached=$attached view=${System.identityHashCode(terminalView)}"
-            )
-            terminalViewState.value = terminalView
-            onViewReady(handle)
-            terminalView
-        },
-        update = { terminalView ->
-            if (terminalView.currentSession !== nativeSession) {
+                val attached = terminalView.attachSession(nativeSession)
                 Logger.i(
                     "TerminalChain",
-                    "TerminalView UPDATE re-attach old=" +
-                        (terminalView.currentSession?.let { System.identityHashCode(it) } ?: "null") +
-                        " new=${System.identityHashCode(nativeSession)} view=${System.identityHashCode(terminalView)}"
+                    "TerminalView FACTORY workspaceId=${ptySession.workspaceId} sessionId=${ptySession.id} " +
+                        "sessionIsAlive=${ptySession.isAlive} attached=$attached view=${System.identityHashCode(terminalView)}"
                 )
-                terminalView.attachSession(nativeSession)
+                terminalViewState.value = terminalView
+                onViewReady(handle)
+                terminalView
+            },
+            update = { terminalView ->
+                if (terminalView.currentSession !== nativeSession) {
+                    Logger.i(
+                        "TerminalChain",
+                        "TerminalView UPDATE re-attach old=" +
+                            (terminalView.currentSession?.let { System.identityHashCode(it) } ?: "null") +
+                            " new=${System.identityHashCode(nativeSession)} view=${System.identityHashCode(terminalView)}"
+                    )
+                    terminalView.attachSession(nativeSession)
+                }
+            },
+            onRelease = {
+                val releasedView = terminalViewState.value
+                terminalViewState.value = null
+                onViewReady(null)
+                Logger.i(
+                    "TerminalChain",
+                    "TerminalView RELEASE view=${releasedView?.let { System.identityHashCode(it) }} " +
+                        "sessionId=${ptySession.id}"
+                )
             }
-        },
-        onRelease = {
-            val releasedView = terminalViewState.value
-            terminalViewState.value = null
-            onViewReady(null)
-            Logger.i(
-                "TerminalChain",
-                "TerminalView RELEASE view=${releasedView?.let { System.identityHashCode(it) }} " +
-                    "sessionId=${ptySession.id}"
-            )
-        }
-    )
+        )
+    }
 
     // 2026-08-30 (session-lifecycle fix): the repaint bridge is now driven by
     // the session's conflated screenRevision StateFlow instead of the replay-less

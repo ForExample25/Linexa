@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.109: JVM tests for the pure sshd-provisioning logic — the guest-side
+ * JVM tests for the pure sshd-provisioning logic — the guest-side
  * consumer of the `ssh` workspace feature toggle.
  *
  * These pin the detection → package → command chain (so a distro can never
@@ -45,9 +45,9 @@ class SshdProvisionerTest {
     }
 
     /**
-     * The reason this delegates to [PackageManagerDetector] instead of copying
-     * XvncProvisioner's `head -1` shortcut: a rootfs carrying two managers must
-     * resolve to the distro's own one, not to probe order.
+     * Every feature delegates to [PackageManagerDetector] (removed
+     * XvncProvisioner's former private probe/mapper): a rootfs carrying two
+     * managers must resolve to the distro's own one, not to probe order.
      */
     @Test
     fun multiplePackageManagersAreBrokenByOsRelease() {
@@ -157,7 +157,7 @@ class SshdProvisionerTest {
         val command = SshdProvisioner.daemonCommand("/usr/sbin/sshd")
         assertEquals("/usr/sbin/sshd -D -e -p 8022", command)
         // -D is load-bearing: the daemon is the INITIAL TRACEE of its own proot
-        // host (§1.83), so a self-backgrounding sshd would exit that tracee and
+        // host, so a self-backgrounding sshd would exit that tracee and
         // --kill-on-exit would tear the whole host down.
         assertTrue(command.contains(" -D"))
         // -e sends the log to stderr, which the daemon host redirects to

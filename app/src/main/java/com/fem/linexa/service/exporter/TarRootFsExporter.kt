@@ -38,7 +38,7 @@ import javax.inject.Singleton
  *    detects it exactly the way it detects any downloaded image;
  *  - every entry name and symlink target is run through
  *    [ArchiveValidator.checkEntry] — the same per-entry security validation
- *    the installer's scan pass runs (§1.14) — so an entry that would be
+ *  the installer's scan pass runs — so an entry that would be
  *    rejected on re-import is refused here, before anything is called a
  *    backup;
  *  - entries carry the guest's real permission bits (`--preserve-permissions`

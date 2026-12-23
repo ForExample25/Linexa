@@ -12,7 +12,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Transformation spec §6/§13 — the runtime-owned X11 lifecycle:
+ * Transformation spec — the runtime-owned X11 lifecycle:
  * workspace-scoped display allocation, host-side socket readiness, and the
  * observable [X11SessionState] machine.
  */
@@ -21,7 +21,7 @@ class X11SessionManagerTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    // ── display allocation (§7 — workspace-owned resources) ──
+    // ── display allocation (— workspace-owned resources) ──
 
     @Test
     fun `first allocation is the historical display 1`() {
@@ -69,7 +69,7 @@ class X11SessionManagerTest {
         assertFalse("allocation must remove the stale socket so the new server can bind", stale.exists())
     }
 
-    // ── host-side socket readiness (§13 — no magic delays) ──
+    // ── host-side socket readiness (— no magic delays) ──
 
     @Test
     fun `awaitSocketReady returns true as soon as the socket file exists`() = runTest {
@@ -140,7 +140,7 @@ class X11SessionManagerTest {
         )
     }
 
-    // ── state machine (observable, §29) ──
+    // ── state machine (observable,) ──
 
     @Test
     fun `state transitions are recorded and readable`() {

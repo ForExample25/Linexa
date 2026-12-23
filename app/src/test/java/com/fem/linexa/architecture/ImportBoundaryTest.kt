@@ -11,7 +11,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 
 /**
- * Phase 6a — the import-boundary guard (Phase 6b — Phase 6a's frozen debt
+ * the import-boundary guard (— 's frozen debt
  * retired; the `CommandResult`/`FEATURE_STORAGE` layering fixes landed so
  * every rule below runs with **zero** `ignoreDependency(...)` / frozen-exception
  * carve-outs).
@@ -21,7 +21,7 @@ import org.junit.Test
  * The rule enforced here is the one `ContainerRuntime`'s own KDoc already
  * states: it is "the **internal** seam between
  * [com.fem.linexa.service.runtime.RuntimeService] and the concrete container
- * backend (§1.20)". "Internal" is the whole claim — the package holds the
+ * backend ". "Internal" is the whole claim — the package holds the
  * PRoot argv building, the launcher, the tmux persistence helper and the one
  * `ContainerRuntime` implementation, and only the runtime service layer (plus
  * the DI graph that binds it) is supposed to name any of it.
@@ -30,7 +30,7 @@ import org.junit.Test
  * `import com.fem.linexa.service.runtime.container.…` to a domain file fails
  * to compile, fails a test, or looks wrong in a diff — which is exactly how
  * the two violations this test was originally written to freeze arrived
- * (Phase 6a deliberately froze rather than fixed; Phase 6b did the fix). This
+ * (deliberately froze rather than fixed; did the fix). This
  * test makes the claim executable, so the boundary can only be crossed
  * deliberately, by editing this file.
  *
@@ -66,18 +66,18 @@ import org.junit.Test
  * dependency and never will.
  *
  * This was not a hypothetical: it was the exact shape of one of the two
- * violations this test was originally written to freeze. Phase 6b fixed it
+ * violations this test was originally written to freeze. fixed it
  * by moving `FEATURE_STORAGE` to `com.fem.linexa.domain.runtime.FeatureIds`,
  * so `FeatureConfig` no longer names `PRootContainerRuntime` at all. The
  * source-level [uiSourceMustNotImportConcreteContainerImplementations]
  * remains as the backstop, using the same read-the-module-source idiom as
  * `DebugInfoWiringSourceTest`/`FeatureSettingsWiringSourceTest` (this repo
- * has no Robolectric and no Compose UI harness, §1.124(a)). Rule 2 and
+ * has no Robolectric and no Compose UI harness, (a)). Rule 2 and
  * Rule 3 overlap on purpose: Rule 2 catches real typed usage the source scan
  * could miss (aliased imports, fully-qualified references), Rule 3 catches
  * inlined constants the bytecode scan cannot see — and that blind spot
  * applies to every future `const val` exposed from the seam, not just the
- * one Phase 6b retired.
+ * one retired.
  */
 class ImportBoundaryTest {
 
@@ -149,7 +149,7 @@ class ImportBoundaryTest {
          * compiler generates from its own body* (`Foo$bar$1` — suspend-lambda
          * and continuation classes), and nothing else.
          *
-         * Kept on after Phase 6b retired the last frozen exception that named
+         * Kept on after retired the last frozen exception that named
          * it: the rule does not currently carry any `ignoreDependency(...)`
          * line, but the helper documents the *shape* such an exception would
          * have to take if one is ever reintroduced. A bare class-literal would
@@ -175,7 +175,7 @@ class ImportBoundaryTest {
          * `BeforeClass` sanity assertion that the production-class scan found
          * the seam vocabulary, without which every rule below would vacuously
          * pass). It was the target side of every Rule-1 exception before
-         * Phase 6b; with the move into `domain.runtime`, those exceptions are
+         * ; with the move into `domain.runtime`, those exceptions are
          * gone and this predicate is only used by the sanity check.
          */
         private val commandResult: DescribedPredicate<JavaClass> =
@@ -225,9 +225,9 @@ class ImportBoundaryTest {
             // `domain -> WorkspaceFileManager` (9 files plus their Dagger
             // factories) stay out of scope, since `service.runtime` itself is
             // not listed. Those are a real but separate layering question and
-            // explicitly not this phase's business. — Phase 9A note
+            // explicitly not this phase's business. — note
             // (2026-11-13): that "separate layering question" is now THIS
-            // suite's business: the two tests under "Phase 9A rules" below
+            // suite's business: the two tests under " rules" below
             // enforce `domain → service` (and `domain → android`) with
             // documented, narrow exceptions.
             .consideringOnlyDependenciesInAnyPackage(CONTAINER_SEAM, DOMAIN)
@@ -248,9 +248,9 @@ class ImportBoundaryTest {
             // list outright ("At least 1 layer name must be provided").
             .whereLayer("Domain").mayNotAccessAnyLayer()
 
-            // Phase 6b retired the seven frozen exceptions this rule used to
+            //  retired the seven frozen exceptions this rule used to
             // carry: `CommandResult` moved to
-            // `com.fem.linexa.domain.runtime.CommandResult` (the same Phase 6a
+            // `com.fem.linexa.domain.runtime.CommandResult` (the same
             // precedent that moved `DEFAULT_TERMINAL_ID`), so the five
             // package-manager providers, `WorkspaceFileManagerImpl` (which
             // referenced it by fully-qualified name with no import line) and
@@ -275,10 +275,10 @@ class ImportBoundaryTest {
     /**
      * `ui` may hold the `ContainerRuntime` interface, never an implementation.
      *
-     * Currently green with **no** exceptions. Was green even before Phase 6b —
+     * Currently green with **no** exceptions. Was green even before
      * `FeatureConfig`'s pre-Phase-6b `PRootContainerRuntime` import was real
      * but invisible here, because it read an inlined `const val` (see this
-     * class' KDoc); Rule 3 was what held that case. Phase 6b moved
+     * class' KDoc); Rule 3 was what held that case. moved
      * `FEATURE_STORAGE` to `domain.runtime.FeatureIds`, so `FeatureConfig`
      * no longer imports `PRootContainerRuntime` at all and the gap Rule 3
      * was covering is closed at the source.
@@ -355,36 +355,73 @@ class ImportBoundaryTest {
         )
     }
 
-    // ── Phase 9A rules (2026-11-13, OPT-ARCH-001) ───────────────────────────
+    // ── rules (2026-11-13,) ───────────────────────────
 
     /**
-     * The one documented `domain → service` exception: LauncherApp.kt (the
-     * launcher's data model AND its catalog→app derivation object) names
-     * three pure service.commands model types (`QuickActionKind`,
-     * `QuickCommandNode`, `QuickNodeType`). They are plain Kotlin
-     * data/sealed types (zero android imports); moving them into `domain`
-     * is the mechanically correct fix but touches 12 files, 6 of them UI
-     * screens outside the 9A write set — so it is RECORDED here instead of
-     * silently pending. Everything else must go through the ports
-     * (`domain.runtime.CommandExecutor`, `domain.workspace.RootfsInspector`).
+     * The one documented `domain → service` exception: the launcher's data
+     * model ([com.fem.linexa.domain.launcher.LauncherApp]) and its catalog→app
+     * derivation + compatibility engine
+     * ([com.fem.linexa.domain.launcher.LauncherCompatibility]) name pure
+     * `service.commands` model types. They are plain Kotlin data/sealed types
+     * (zero android imports); moving them into `domain` is the mechanically
+     * correct fix but touches many files across UI/service — so it is
+     * RECORDED here instead of silently pending. Everything else must go
+     * through the ports (`domain.runtime.CommandExecutor`,
+     * `domain.workspace.RootfsInspector`).
      *
      * TWO origin classes, one file: the `LauncherApp` data class and the
      * `LauncherApps` object declared in the same file share its imports —
-     * an import-line scan sees only `LauncherApp.kt`'s three lines, while
-     * the bytecode names both classes. Both are excepted explicitly (the
-     * first rule run caught `LauncherApps`; this list is the corrected,
-     * complete version).
+     * an import-line scan sees only `LauncherApp.kt`'s lines, while the
+     * bytecode names both classes. Both are excepted explicitly (the first
+     * rule run caught `LauncherApps`; this list is the corrected, complete
+     * version).
+     *
+     *  added `QuickCommandMeta` to [LauncherApp] and
+     * `QuickAppRequirement`/`QuickCommandMeta`/`QuickLibc` to the compatibility
+     * engine; the environment and issue model types declared in the same file
+     * read `QuickLibc` too. These remain display/model-only reads of the same
+     * closed v2 vocabulary, not calls into service behavior.
+     *
+     * / added [AppMetadataFacts] (and its nested `Companion`, which
+     * reads `QuickCommandMeta` through the catalog metadata getter) plus
+     * [LauncherSecurity]'s `requires: [storage]` predicate. Same rule: pure
+     * catalog vocabulary, display-only, never service behavior.
      */
     private val domainServiceExceptions: Map<String, Set<String>> = mapOf(
         "com.fem.linexa.domain.launcher.LauncherApp" to setOf(
             "com.fem.linexa.service.commands.QuickActionKind",
+            "com.fem.linexa.service.commands.QuickCommandMeta",
             "com.fem.linexa.service.commands.QuickCommandNode",
             "com.fem.linexa.service.commands.QuickNodeType"
         ),
         "com.fem.linexa.domain.launcher.LauncherApps" to setOf(
             "com.fem.linexa.service.commands.QuickActionKind",
+            "com.fem.linexa.service.commands.QuickCommandMeta",
             "com.fem.linexa.service.commands.QuickCommandNode",
             "com.fem.linexa.service.commands.QuickNodeType"
+        ),
+        "com.fem.linexa.domain.launcher.LauncherCompatibility" to setOf(
+            "com.fem.linexa.service.commands.QuickAppRequirement",
+            "com.fem.linexa.service.commands.QuickCommandMeta",
+            "com.fem.linexa.service.commands.QuickLibc"
+        ),
+        "com.fem.linexa.domain.launcher.AppEnvironment" to setOf(
+            "com.fem.linexa.service.commands.QuickLibc"
+        ),
+        "com.fem.linexa.domain.launcher.AppCompatibilityIssue" to setOf(
+            "com.fem.linexa.service.commands.QuickLibc"
+        ),
+        "com.fem.linexa.domain.launcher.AppMetadataFacts" to setOf(
+            "com.fem.linexa.service.commands.QuickAppKind",
+            "com.fem.linexa.service.commands.QuickAppRequirement",
+            "com.fem.linexa.service.commands.QuickLibc"
+        ),
+        "com.fem.linexa.domain.launcher.AppMetadataFacts\$Companion" to setOf(
+            "com.fem.linexa.service.commands.QuickCommandMeta"
+        ),
+        "com.fem.linexa.domain.launcher.LauncherSecurity" to setOf(
+            "com.fem.linexa.service.commands.QuickAppRequirement",
+            "com.fem.linexa.service.commands.QuickCommandMeta"
         )
     )
 
@@ -430,13 +467,13 @@ class ImportBoundaryTest {
             name.startsWith("${fqn}Kt$")
 
     /**
-     * Phase 9A: `domain` may not depend on any `com.fem.linexa.service`
+     * `domain` may not depend on any `com.fem.linexa.service`
      * class, except the documented [domainServiceExceptions].
      *
      * This is the layering question Rule 1 deliberately scoped out (see the
-     * companion KDoc's Phase 9A note): the container seam is only a slice of
+     * companion KDoc's note): the container seam is only a slice of
      * `service`, and the domain's reach used to be `RuntimeBinder` +
-     * `WorkspaceFileManager` (9 files). Phase 9A replaced those with the
+     * `WorkspaceFileManager` (9 files). replaced those with the
      * `CommandExecutor`/`RootfsInspector` ports implemented BY the service
      * types, so a domain file that names `service.*` again has re-created
      * the cycle by hand — and this rule names it.
@@ -472,7 +509,7 @@ class ImportBoundaryTest {
     }
 
     /**
-     * Phase 9A: `domain` may not depend on `android.*` framework types,
+     * `domain` may not depend on `android.*` framework types,
      * except the documented [domainAndroidExceptions] (the terminal
      * preference models' platform value types).
      */
@@ -502,7 +539,7 @@ class ImportBoundaryTest {
     }
 
     /**
-     * Phase 9A source backstop for [domainMustNotDependOnTheServiceLayer]:
+     *  source backstop for [domainMustNotDependOnTheServiceLayer]:
      * the same const-inlining blindness that motivated Rule 3 applies here
      * (an import that only feeds an inlined `const val` leaves no bytecode
      * trace), so the import lines themselves are pinned, with exactly the
@@ -537,7 +574,7 @@ class ImportBoundaryTest {
     }
 
     /**
-     * Phase 9A source backstop for [domainMustNotDependOnAndroidTypes].
+     *  source backstop for [domainMustNotDependOnAndroidTypes].
      */
     @Test
     fun domainSourceMustNotImportAndroidExceptTheDocumentedExceptions() {
@@ -596,9 +633,9 @@ class ImportBoundaryTest {
             }
             .toList()
 
-        // Phase 6b retired the one frozen exception this rule carried:
+        //  retired the one frozen exception this rule carried:
         // `FEATURE_STORAGE` moved to
-        // `com.fem.linexa.domain.runtime.FeatureIds` (the same Phase 6a
+        // `com.fem.linexa.domain.runtime.FeatureIds` (the same
         // precedent that moved `DEFAULT_TERMINAL_ID`), so `FeatureConfig`
         // now imports the constant from `domain.runtime` and no longer names
         // `PRootContainerRuntime` at all. The source-scan rule below is

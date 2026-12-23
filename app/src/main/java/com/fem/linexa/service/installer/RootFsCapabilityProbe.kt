@@ -18,7 +18,7 @@ import java.io.File
  * [WorkspaceCapabilities]), written at install/import time and backfilled at
  * startup ([WorkspaceMetadataBackfillManager]) for workspaces that predate it.
  *
- * 2026-09-02 (desktop prerequisites, Phase 2): the package-manager probe is
+ * 2026-09-02 (desktop prerequisites,): the package-manager probe is
  * necessary but no longer sufficient — Xvnc auto-install proves nothing
  * about whether a *desktop session* exists. [DesktopEnvironmentProbe]
  * (below) checks the filesystem for an actual desktop session launcher, and
@@ -50,7 +50,7 @@ object RootFsCapabilityProbe {
     }
 
     /**
-     * 2026-09-02 (Phase 2): the persisted coarse capability flag for the
+     * 2026-09-02: the persisted coarse capability flag for the
      * Desktop button. `desktop=true` now records "a supported package
      * manager AND at least one desktop session launcher exist in the
      * rootfs" — user intent (the feature toggle) and this capability flag
@@ -80,7 +80,7 @@ object RootFsCapabilityProbe {
     fun assessDesktop(rootfs: File): DesktopAssessment = DesktopDetectionCache.assess(rootfs)
 
     /**
-     * 2026-09-02 (Phase 2/3): the per-desktop-environment state of [rootfs],
+     * 2026-09-02 (/3): the per-desktop-environment state of [rootfs],
      * for the guided installer and the Features screen's immediate re-check.
      * Checks the filesystem directly — never a cached attribute — so the
      * answer reflects manual installs, interrupted installs and removals.
@@ -90,7 +90,7 @@ object RootFsCapabilityProbe {
 }
 
 /**
- * 2026-09-02 (desktop prerequisites, Phase 2): filesystem probe for an
+ * 2026-09-02 (desktop prerequisites,): filesystem probe for an
  * actual **desktop session** in a rootfs.
  *
  * Source of truth is [DesktopPreset.sessionBinaryNames] — exactly the

@@ -3,7 +3,7 @@ package com.fem.linexa.data.repository
 import java.io.File
 
 /**
- * Phase 9C (OPT-ARCH-003) — the workspace repository's disk vocabulary.
+ * the workspace repository's disk vocabulary.
  *
  * `WorkspaceRepositoryImpl` used to mix four responsibilities in one class:
  * DB row persistence, filesystem layout, secret (de)cryption, and the row
@@ -12,15 +12,15 @@ import java.io.File
  *
  *  - [ensureWorkspaceDirs] / [getWorkspaceBasePath] — the layout, derived
  *    from the workspace ID ([com.fem.linexa.service.runtime.WorkspaceFileManager]
- *    stays the single path authority — Phase 9B);
+ *  stays the single path authority —);
  *  - [deleteWorkspaceTree] — the deletion primitive, tolerating read-only
- *    directories (Phase 01: "disk first, row second");
+ *  directories ("disk first, row second");
  *  - [invalidateRootfsSize] — the post-deletion cache drop, so a re-install
  *    re-measures instead of resurrecting a stale size.
  *
  * The DELETION ORDER itself (stop the runtime → install guard → disk → row)
  * is not a repository concern and is not here: `service.workspace.WorkspaceDeleter`
- * (§1.117) is the one path every user-facing deletion funnels through, and
+ *  is the one path every user-facing deletion funnels through, and
  * `WorkspaceRepository.deleteWorkspace` keeps its disk-first/row-second
  * contract on top of this store.
  *

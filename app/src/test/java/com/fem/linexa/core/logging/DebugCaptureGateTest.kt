@@ -2,6 +2,7 @@ package com.fem.linexa.core.logging
 
 import com.fem.linexa.domain.settings.AppLanguage
 import com.fem.linexa.domain.settings.ColorTheme
+import com.fem.linexa.domain.settings.DesignStyle
 import com.fem.linexa.domain.settings.RecentSessionsLayout
 import com.fem.linexa.domain.settings.SettingsRepository
 import com.fem.linexa.domain.settings.TerminalToolbarSettings
@@ -24,7 +25,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 7 — the one path from the persisted switch to the capture flag.
+ * UI/UX — the one path from the persisted switch to the capture flag.
  *
  * What is asserted here is mostly *ordering* and *liveness*, because those are the
  * two ways this class can be subtly wrong while looking right:
@@ -160,6 +161,10 @@ class DebugCaptureGateTest {
         override fun observeColorTheme(): Flow<ColorTheme> = MutableStateFlow(ColorTheme.ALPINE_BLUE)
         override fun currentColorTheme(): ColorTheme = ColorTheme.ALPINE_BLUE
         override suspend fun setColorTheme(theme: ColorTheme) = Unit
+        // Design style is not exercised by the capture gate either.
+        override fun observeDesignStyle(): Flow<DesignStyle> = MutableStateFlow(DesignStyle.DEFAULT)
+        override fun currentDesignStyle(): DesignStyle = DesignStyle.DEFAULT
+        override suspend fun setDesignStyle(style: DesignStyle) = Unit
         // Language is not exercised by the capture gate; the default keeps the
         // fake faithful to a fresh install.
         override fun observeAppLanguage(): Flow<AppLanguage> = MutableStateFlow(AppLanguage.SYSTEM)
@@ -172,9 +177,16 @@ class DebugCaptureGateTest {
         override fun observeTerminalToolbar(): Flow<TerminalToolbarSettings> =
             MutableStateFlow(TerminalToolbarSettings.DEFAULT)
         override suspend fun setTerminalToolbar(settings: TerminalToolbarSettings) = Unit
+        // The terminal cap is not exercised by the capture gate.
+        override fun observeTerminalLimit(): Flow<Int> = MutableStateFlow(5)
+        override fun currentTerminalLimit(): Int = 5
+        override suspend fun setTerminalLimit(limit: Int) = Unit
         // The terminal font size left the repository in the 2026-08-29 terminal
         // migration — the terminal owns its appearance (TerminalFontPreference).
-        override fun observeLastAcknowledgedWhatsNewVersion(): Flow<Int> = MutableStateFlow(0)
-        override suspend fun setLastAcknowledgedWhatsNewVersion(versionCode: Int) = Unit
+        // The first-run Intro is not exercised by the capture gate; a fresh
+        // install's default keeps the fake faithful.
+        override fun observeIntroSeen(): Flow<Boolean> = MutableStateFlow(false)
+        override fun currentIntroSeen(): Boolean = false
+        override suspend fun setIntroSeen(seen: Boolean) = Unit
     }
 }

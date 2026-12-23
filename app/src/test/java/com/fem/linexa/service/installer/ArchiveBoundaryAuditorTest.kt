@@ -18,7 +18,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * `RFS-03` post-extraction boundary tests.
+ * `` post-extraction boundary tests.
  *
  * The real extraction path is bundled GNU tar under PRoot; these fixtures
  * reproduce exactly the host-side shapes that path can materialize after
@@ -144,7 +144,7 @@ class ArchiveBoundaryAuditorTest {
 
     @Test
     fun `a composed link chain that leaves staging is rejected despite a lexical in-root path`() {
-        // MV-RF-06: p/q/r resolves to the staging root, so `p/q/r/..` is
+        // MV-: p/q/r resolves to the staging root, so `p/q/r..` is
         // lexically p/q but physically the staging parent. The old lexical
         // check accepted m.
         val staging = staging()

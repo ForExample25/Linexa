@@ -1,6 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 import com.fem.linexa.domain.runtime.CommandExecutor
+import com.fem.linexa.domain.runtime.CommandOutcome
 import com.fem.linexa.domain.runtime.CommandResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -11,23 +12,23 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.92 — Alpine Linux package provider, backed by apk.
+ * Alpine Linux package provider, backed by apk.
  *
- * §1.146 — reworked against real apk output from both generations still in
+ * reworked against real apk output from both generations still in
  * the wild (Alpine 3.18 / apk-tools 2.14.4, Alpine 3.24 / apk-tools 3.0.6):
  *
  * - Installed: on apk-tools 3 a single `apk query --installed --format yaml`
  *   returns name/version/description/installed-size (exact bytes). apk-tools
  *   2 has no `query` applet, so the provider falls back to
- *   `apk info -e -v` (names+versions) enriched by `apk info -s -v` (sizes,
+ *   `apk info -v` (all installed names+versions) enriched by `apk info -s -v` (sizes,
  *   formatted) and `apk info -d -v` (descriptions) — the `-v` form is what
  *   makes apk emit one line per package instead of multi-line blocks.
  *   Repository is genuinely not tracked per installed package by apk, so it
- *   stays null. §1.147: `apk version -l '<'` adds which packages have an
+ *  stays null.: `apk version -l '<'` adds which packages have an
  *   update, so the UP action appears only where apk would really upgrade.
  * - Store: `apk search -v <query>` returns `name-version - description` in
  *   one command, which is all apk's index exposes; download size is not in
- *   the index, so it stays null. §1.147: `apk info -w` over the visible page
+ *  the index, so it stays null.: `apk info -w` over the visible page
  *   supplies the upstream URL behind the card's OPEN action.
  * - Operations: `apk update`, `apk add`, `apk del`, `apk upgrade`, streamed
  *   live.
@@ -55,10 +56,12 @@ class ApkProvider @Inject constructor() : PackageProvider {
             val parsed = ApkOutputParser.parseQueryYaml(query.output)
             if (parsed.isNotEmpty()) return decorate(runtimeBinder, workspaceId, parsed)
         }
-        // Fallback (apk-tools 2): three cheap `apk info` calls. `-e -v` is the
-        // authoritative installed set; sizes/descriptions are best-effort
-        // enrichment and stay null if their call fails.
-        val base = runtimeBinder.execCommand(workspaceId, "apk info -e -v")
+        // Fallback (apk-tools 2): three cheap `apk info` calls. Plain
+        // `apk info -v` is the authoritative installed set (with no arguments
+        // `-e` prints nothing: existence mode requires package names); sizes/
+        // descriptions are best-effort enrichment and stay null if their call
+        // fails.
+        val base = runtimeBinder.execCommand(workspaceId, "apk info -v")
         if (base.exitCode != 0) return emptyList()
         val packages = ApkOutputParser.parseInstalled(base.output)
         if (packages.isEmpty()) return emptyList()
@@ -88,6 +91,49 @@ class ApkProvider @Inject constructor() : PackageProvider {
         )
     }
 
+    /**
+     * Installed names for install-state verification, including virtual names
+     * provided by installed packages.
+     *
+     * Alpine splits large packages and uses virtual provides: `apk add
+     * openssh-client` installs `openssh-client-default`, whose installed
+     * database entry provides `openssh-client=...`. A presence check against
+     * real package names only would therefore declare a successful install
+     * ("openssh-client" is absent from real `P:` names) as missing. This query
+     * keeps the strict all-declared-names contract while resolving package
+     * names the same way apk itself does.
+     *
+     * apk-tools 3: one `apk query` with `name,provides`. apk-tools 2 has no
+     * `query` applet, so it falls back to `apk info -v` plus
+     * `apk info -v -P <installed names>` (best-effort; a failed provides call
+     * still returns the authoritative real names rather than null).
+     */
+    override suspend fun installedNames(runtimeBinder: CommandExecutor, workspaceId: String): Set<String>? {
+        val query = runtimeBinder.execCommand(
+            workspaceId,
+            "apk query --installed --format yaml --fields ${ApkOutputParser.NAME_PROVIDES_FIELDS} '*'"
+        )
+        if (query.exitCode == 0 && !ApkOutputParser.isQueryUnsupported(query.output)) {
+            val names = ApkOutputParser.parseQueryNamesAndProvidesYaml(query.output)
+            if (names.isNotEmpty()) return names
+        }
+
+        val base = runtimeBinder.execCommand(workspaceId, "apk info -v")
+        if (base.exitCode != 0) return null
+        val packages = ApkOutputParser.parseInstalled(base.output)
+        if (packages.isEmpty()) return null
+        val names = LinkedHashSet<String>()
+        packages.mapTo(names) { it.name }
+        val safe = packages.map { it.name }.filter { PackageShell.isSafePackageName(it) }
+        for (chunk in safe.chunked(200)) {
+            runtimeBinder.execCommand(workspaceId, "apk info -v -P ${chunk.joinToString(" ")}")
+                .takeIf { it.exitCode == 0 }
+                ?.let { ApkOutputParser.parseProvidedNames(it.output) }
+                ?.let(names::addAll)
+        }
+        return names.takeIf { it.isNotEmpty() }
+    }
+
     override suspend fun search(
         runtimeBinder: CommandExecutor,
         workspaceId: String,
@@ -104,11 +150,11 @@ class ApkProvider @Inject constructor() : PackageProvider {
         if (result.exitCode != 0) {
             return PackageSearchPage(total = 0, packages = emptyList())
         }
-        // F-038 / R-27: keep only the requested page in memory.
+        // keep only the requested page in memory.
         val parsed = ApkOutputParser.parseSearchPage(result.output, offset, limit)
         val page = parsed.packages
         if (page.isEmpty()) return PackageSearchPage(total = parsed.total, packages = page)
-        // §1.147: `apk info -w` is the only apk command that reports the
+        // `apk info -w` is the only apk command that reports the
         // upstream project page, and it is what backs the Store card's OPEN
         // action. Queried for the visible page only; a failure leaves the URLs
         // null and the action simply is not rendered.
@@ -158,7 +204,7 @@ class ApkProvider @Inject constructor() : PackageProvider {
     // ── helpers ─────────────────────────────────────────────────────────────
 
     /**
-     * §1.147 — attach the two per-package UI facts apk reports separately:
+     * attach the two per-package UI facts apk reports separately:
      * which packages have an update (`apk version -l '<'`, apk's own upgrade
      * report) and which must not be removed (`apk info -e` over the
      * `.make-deps`-free world file is not a thing; apk's protected set is the
@@ -196,10 +242,14 @@ class ApkProvider @Inject constructor() : PackageProvider {
         val result = runtimeBinder.execCommandStreaming(workspaceId, command) { line ->
             trySend(OperationEvent.Progress(line))
         }
-        if (result.exitCode == 0) {
-            send(OperationEvent.Success(result.output))
-        } else {
-            send(OperationEvent.Failure(messageFor(result, operation), result.output))
+        when (result.outcome) {
+            CommandOutcome.CANCELLED -> send(OperationEvent.Cancelled(result.output))
+            CommandOutcome.TIMED_OUT -> send(OperationEvent.TimedOut(result.output))
+            CommandOutcome.COMPLETED -> if (result.exitCode == 0) {
+                send(OperationEvent.Success(result.output))
+            } else {
+                send(OperationEvent.Failure(messageFor(result, operation), result.output))
+            }
         }
         close()
     }.flowOn(Dispatchers.IO)

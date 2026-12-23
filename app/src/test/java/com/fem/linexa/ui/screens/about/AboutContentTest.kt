@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.130 — what the About screen says, asserted on the real catalog.
+ * what the About screen says, asserted on the real catalog.
  *
  * The interesting cases here are all *data* cases, which is the reason [AboutContent] is a
  * pure type at all: a component under two licenses at once, a component with no single
@@ -117,7 +117,7 @@ class AboutContentTest {
     @Test
     fun aComponentWithNoSingleVersionRendersNoVersionAtAll() {
         // AndroidX is pinned per artifact. "Unknown" would claim a fact was expected and
-        // missing (§1.127(c)); having no single version here is simply correct.
+        // missing ((c)); having no single version here is simply correct.
         assertNotNull("the AndroidX row must exist", row("androidx"))
         assertNull(row("androidx")?.versionLabel)
     }

@@ -3,7 +3,15 @@ package com.fem.linexa.ui.screens.terminal
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fem.linexa.core.logging.Logger
+import com.fem.linexa.domain.runtime.TerminalLimitReachedException
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.runtime.TerminalState
+import com.fem.linexa.domain.terminal.IdleTerminalCandidate
+import com.fem.linexa.domain.terminal.IdleTerminalPicker
+import com.fem.linexa.domain.terminal.TerminalChromePolicy
+import com.fem.linexa.domain.terminal.TerminalCloseDecision
+import com.fem.linexa.domain.terminal.TerminalClosePolicy
+import com.fem.linexa.domain.terminal.TerminalClosePrompt
 import com.fem.linexa.domain.terminal.TerminalDesktopState
 import com.fem.linexa.domain.terminal.TerminalWindowIdentityRegistry
 import com.fem.linexa.domain.terminal.TerminalWindowManager
@@ -12,38 +20,43 @@ import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.pty.PtyEvent
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * The workspace terminal selector (audit §18 W3): shows every open terminal
+ * The workspace terminal selector (audit W3): shows every open terminal
  * of a workspace (keyed by the authoritative runtime terminal id), exposes
  * the per-terminal process state, and offers a single "new terminal" action.
  *
  * It consumes the graph-scoped [RuntimeBinder] (the workspace's one service
- * bind, §1.2) via [attachBinder]; it never binds the service itself.
+ * bind,) via [attachBinder]; it never binds the service itself.
  *
- * **Duplicate-create protection (§11 matrix):** [createTerminal] is guarded
+ * **Duplicate-create protection (matrix):** [createTerminal] is guarded
  * by an in-flight [createJob] + [isCreating] flag, so a repeated tap on
  * "New Terminal" cannot launch more than one pty for one logical user
  * action. The created terminal's id is surfaced once through
  * [createdTerminal] (consumed by the screen via [consumeCreatedTerminal]),
  * never re-emitted.
  *
- * **Never zero terminals (§1.106):** the runtime guarantees a live workspace
- * always has at least one terminal, so [closeTerminal] can return the id of a
- * replacement the runtime opened. That id is published through the same
- * [createdTerminal] channel, which is why the channel is named for "the
- * terminal the screen should switch to" rather than strictly "created by the
- * user".
+ * **Zero terminals is a valid state (Part 15):** a running workspace owns no
+ * terminal until one is explicitly created, and closing the last terminal
+ * leaves none — [closeTerminal] never publishes a replacement and [items] may
+ * simply be empty (the panel shows its empty state, not a spinner).
+ *
+ * **Limit (Part 17):** the runtime rejects an open beyond
+ * [maxTerminals] terminals; the typed failure is surfaced once through
+ * [createFailure] so the panel can explain it, and the previous sessions and
+ * selection are left untouched.
  */
 @HiltViewModel
 class TerminalsViewModel @Inject constructor(
@@ -53,8 +66,8 @@ class TerminalsViewModel @Inject constructor(
     /**
      * One open terminal of the workspace, for the list UI.
      *
-     * 2026-08-31 (Phase 6, compact session numbering): [terminalId] is the
-     * STABLE internal runtime identity — a never-reuse allocator id (§9.1)
+     * 2026-08-31 (compact session numbering): [terminalId] is the
+     * STABLE internal runtime identity — a never-reuse allocator id
      * used as map key, TerminalKey, PROOT_TMP_DIR path scope, tmux session
      * name and notification deep-link arg — and is NEVER displayed as the
      * session number. [displayLabel] is the derived compact position
@@ -67,6 +80,16 @@ class TerminalsViewModel @Inject constructor(
         val displayLabel: String = ""
     )
 
+    /**
+     * one-shot notification that a close finished. [lastOpenWindow]
+     * is true only when the closed window was the last one left, so the
+     * surface can navigate home without re-deriving the rule in Compose.
+     */
+    data class ClosedWindow(
+        val terminalId: String,
+        val lastOpenWindow: Boolean
+    )
+
     private val _items = MutableStateFlow<List<TerminalItem>>(emptyList())
     val items: StateFlow<List<TerminalItem>> = _items.asStateFlow()
 
@@ -74,7 +97,7 @@ class TerminalsViewModel @Inject constructor(
     val isCreating: StateFlow<Boolean> = _isCreating.asStateFlow()
 
     /**
-     * UX-002: a restart the manager refused (not Error / no launch rootfs) or
+     * a restart the manager refused (not Error / no launch rootfs) or
      * an open that failed must be visible. The terminal's own state carries
      * Error reasons, but a refusal leaves the state untouched, so the user saw
      * "nothing happens". The panel renders this one-shot reason in a dialog.
@@ -87,10 +110,122 @@ class TerminalsViewModel @Inject constructor(
     }
 
     /**
-     * One-shot: the id of the terminal the screen should switch to. Set by
-     * [createTerminal] (a user-created terminal) and, per §1.106, by
-     * [closeTerminal] when closing the last terminal caused the runtime to open
-     * a replacement.
+     * Part 17.5: why the last [createTerminal] was refused or failed (typically
+     * [com.fem.linexa.domain.runtime.TerminalLimitReachedException]), one-shot.
+     * Held as the typed throwable so the screen resolves a *localized* message
+     * ([terminalCreateFailureMessage]) instead of showing exception text.
+     */
+    private val _createFailure = MutableStateFlow<Throwable?>(null)
+    val createFailure: StateFlow<Throwable?> = _createFailure.asStateFlow()
+
+    /**
+     * shells that can be closed to free a slot after a cap refusal.
+     * Only populated for a [TerminalLimitReachedException]; each entry was
+     * classified by the shared [IdleTerminalPicker] from a fresh probe.
+     */
+    private val _idleTerminals = MutableStateFlow<List<IdleTerminalCandidate>>(emptyList())
+    val idleTerminals: StateFlow<List<IdleTerminalCandidate>> = _idleTerminals.asStateFlow()
+
+    /** True while the cap dialog is asking every live pty for its foreground. */
+    private val _probingIdleTerminals = MutableStateFlow(false)
+    val probingIdleTerminals: StateFlow<Boolean> = _probingIdleTerminals.asStateFlow()
+
+    private var idleProbeJob: Job? = null
+    private var idleProbeSerial: Long = 0L
+
+    fun clearCreateFailure() {
+        idleProbeJob?.cancel()
+        idleProbeJob = null
+        idleProbeSerial++
+        _probingIdleTerminals.value = false
+        _idleTerminals.value = emptyList()
+        _createFailure.value = null
+    }
+
+    /**
+     * ask every live window for its current foreground process and
+     * publish the idle ones. This is deliberately a fresh off-main probe: the
+     * window's cached `foregroundProcess` comes from the overview preview poll
+     * and can be absent exactly when the cap is hit from the Apps screen.
+     */
+    fun refreshIdleTerminals() {
+        val wsId = workspaceId ?: return
+        val b = binder ?: return
+        idleProbeJob?.cancel()
+        val serial = ++idleProbeSerial
+        val windows = windowManager.state.windows.filter {
+            it.processState is TerminalState.Running && !it.isClosing
+        }
+        _probingIdleTerminals.value = true
+        idleProbeJob = viewModelScope.launch {
+            try {
+                val candidates = withContext(ioDispatcher) {
+                    windows.map { window ->
+                        val pty = b.getPtySession(wsId, window.terminalId)
+                        val foreground = if (pty != null && pty.isAlive) {
+                            runCatching { pty.foregroundProcessName() }.getOrNull()
+                        } else {
+                            null
+                        }
+                        IdleTerminalCandidate(
+                            terminalId = window.terminalId,
+                            title = window.title,
+                            processState = window.processState,
+                            foregroundProcess = foreground
+                        )
+                    }
+                }
+                if (serial != idleProbeSerial) return@launch
+                _idleTerminals.value = IdleTerminalPicker.pick(candidates)
+            } finally {
+                if (serial == idleProbeSerial) _probingIdleTerminals.value = false
+            }
+        }
+    }
+
+    /**
+     * close one terminal chosen from the cap dialog. The id is removed
+     * from the suggestion list immediately; the actual close goes through the
+     * same [requestClose] path as the window X, so the close policy is applied
+     * again and a now-busy terminal still gets its confirmation.
+     */
+    fun closeIdleTerminal(terminalId: String) {
+        _idleTerminals.update { list -> list.filterNot { it.terminalId == terminalId } }
+        requestClose(terminalId)
+    }
+
+    /**
+     * the single confirmation prompt shared by the window X and the
+     * overview X. The UI only renders this snapshot; it never recomputes the
+     * close policy or reads a stale [TerminalWindow.foregroundProcess].
+     */
+    private val _closePrompt = MutableStateFlow<TerminalClosePrompt?>(null)
+    val closePrompt: StateFlow<TerminalClosePrompt?> = _closePrompt.asStateFlow()
+
+    /** One-shot completion of a single-window close (see [ClosedWindow]). */
+    private val _closedWindow = MutableStateFlow<ClosedWindow?>(null)
+    val closedWindow: StateFlow<ClosedWindow?> = _closedWindow.asStateFlow()
+
+    fun consumeClosedWindow() {
+        _closedWindow.value = null
+    }
+
+    /**
+     * the runtime's settings-backed per-workspace terminal cap, mirrored
+     * for display only. The manager remains the sole enforcer. Kept as an Int
+     * getter for existing callers and tests; Compose collects
+     * [maxTerminalsFlow] so a setting changed in another screen updates `n/N`
+     * without recreating this ViewModel.
+     */
+    private val _maxTerminals = MutableStateFlow(TerminalLimits.DEFAULT_PER_WORKSPACE)
+    val maxTerminals: Int get() = _maxTerminals.value
+    val maxTerminalsFlow: StateFlow<Int> = _maxTerminals.asStateFlow()
+
+    /**
+     * One-shot: the id of the terminal the screen should switch to. Set only by
+     * [createTerminal] when the user explicitly created a terminal. (Until
+     * Part 15 [closeTerminal] also published a replacement here; that no longer
+     * exists.)
      */
     private val _createdTerminal = MutableStateFlow<String?>(null)
     val createdTerminal: StateFlow<String?> = _createdTerminal.asStateFlow()
@@ -108,10 +243,26 @@ class TerminalsViewModel @Inject constructor(
     private var workspaceId: String? = null
     private var binder: RuntimeBinder? = null
     private var observeJob: Job? = null
+    private var limitJob: Job? = null
     private var identityJob: Job? = null
     private var createJob: Job? = null
     private var closeAllJob: Job? = null
+    private var closeIdleJob: Job? = null
     private var previewJob: Job? = null
+    private var closeProbeJob: Job? = null
+
+    /**
+     * Foreground `/proc` probes run here (never on Main). JVM tests replace
+     * this with their controlled dispatcher so the async decision is
+     * deterministic; production keeps [Dispatchers.IO].
+     */
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+
+    /**
+     * Monotonic request token: a second close request on any window invalidates
+     * the first probe. Only the latest request may publish a prompt or close.
+     */
+    private var closeRequestSerial: Long = 0L
 
     /** Finding 011: one in-flight restart per terminal; a double tap is a no-op. */
     private val restartJobs = mutableMapOf<String, Job>()
@@ -157,6 +308,23 @@ class TerminalsViewModel @Inject constructor(
 
     private var overviewVisible = false
 
+    /**
+     * the screen-activation half of the preview gate. The overview can
+     * be "open" while the app is backgrounded or while the workspace entry is
+     * covered; the preview loop must not read PTYs then. Kept separate from
+     * [overviewVisible] because the two signals have different owners (overlay
+     * state vs. lifecycle/visibility) and either can change first.
+     */
+    private var previewScreenActive = false
+
+    /**  test/diagnostic hook: whether the 900 ms loop currently owns a job. */
+    internal val isPreviewPollingForTest: Boolean
+        get() = previewJob?.isActive == true
+
+    /**  test/diagnostic hook: loop iterations entered (refresh attempts). */
+    internal var previewRefreshesForTest: Long = 0L
+        private set
+
     fun attachBinder(workspaceId: String, binder: RuntimeBinder) {
         if (this.workspaceId == workspaceId && this.binder === binder) return
         Logger.d(TAG, "TerminalsViewModel attaching workspaceId=$workspaceId")
@@ -178,11 +346,20 @@ class TerminalsViewModel @Inject constructor(
         }
         this.workspaceId = workspaceId
         this.binder = binder
+        // mirror the settings-backed cap live. The initial value is read
+        // synchronously so the first frame never shows the wrong denominator.
+        _maxTerminals.value = binder.maxTerminalsPerWorkspace
+        limitJob?.cancel()
+        limitJob = viewModelScope.launch {
+            binder.terminalLimit.collect { limit ->
+                _maxTerminals.value = TerminalLimits.clampPerWorkspace(limit)
+            }
+        }
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
             binder.terminalStates.collect { states ->
                 val terminals = states[workspaceId].orEmpty()
-                // 2026-08-31 (Phase 6): display labels re-derived here and on
+                // 2026-08-31: display labels re-derived here and on
                 // the immediate sync below, so both paths emit identical items.
                 publishItems(terminals)
                 Logger.d(TAG, "terminal list for $workspaceId: ${_items.value.map { it.terminalId }}")
@@ -207,7 +384,7 @@ class TerminalsViewModel @Inject constructor(
         // Immediate sync from the current value (StateFlow always holds it).
         val terminals = binder.terminalStates.value[workspaceId].orEmpty()
         publishItems(terminals)
-        if (overviewVisible) startPreviewPolling()
+        startPreviewPollingIfAllowed()
     }
 
     /**
@@ -257,7 +434,7 @@ class TerminalsViewModel @Inject constructor(
                 runtimeTitle = pty?.title,
                 // Foreground /proc probes are intentionally NOT read here: this
                 // runs on the main thread for every terminal-state emission.
-                // The overview's preview poll (Dispatchers.IO) refreshes it.
+                // The overview's preview poll (off-main via ioDispatcher) refreshes it.
                 foregroundProcess = null
             )
         }
@@ -276,6 +453,7 @@ class TerminalsViewModel @Inject constructor(
             }
         }
         _desktop.value = windowManager.state
+        pruneClosePrompt()
         items.forEach { item ->
             if (titleJobs[item.terminalId]?.isActive == true) return@forEach
             val pty = b?.getPtySession(wsId, item.terminalId) ?: return@forEach
@@ -429,7 +607,7 @@ class TerminalsViewModel @Inject constructor(
         _desktop.value = windowManager.state
         // The overview is the minimized window's home. If it is already open,
         // keep it open; the caller may also choose to open it.
-        if (overviewVisible) startPreviewPolling()
+        startPreviewPollingIfAllowed()
     }
 
     fun toggleMaximizeTerminal(terminalId: String) {
@@ -437,23 +615,133 @@ class TerminalsViewModel @Inject constructor(
         _desktop.value = windowManager.state
     }
 
-    fun requiresCloseConfirmation(terminalId: String): Boolean =
-        windowManager.requiresCloseConfirmation(terminalId)
+    /**
+     * the single user-facing close entry for the desktop. It takes a
+     * fresh off-main foreground probe for exactly this terminal, applies
+     * [TerminalClosePolicy], and either closes immediately or publishes
+     * [closePrompt]. A second request replaces the first prompt/probe.
+     *
+     * The probe is deliberately not read from [TerminalWindow.foregroundProcess]
+     * (that value is only refreshed by the overview preview poll and can be
+     * stale or null when the user closes from the live terminal surface).
+     */
+    fun requestClose(terminalId: String) {
+        val wsId = workspaceId ?: return
+        val b = binder ?: return
+        val requested = windowManager.state.window(terminalId) ?: return
+        if (requested.isClosing) return
+
+        closeProbeJob?.cancel()
+        _closePrompt.value = null
+        val serial = ++closeRequestSerial
+        closeProbeJob = viewModelScope.launch {
+            val pty = withContext(ioDispatcher) {
+                b.getPtySession(wsId, terminalId)
+            }
+            if (serial != closeRequestSerial) return@launch
+            val foreground = if (pty != null && pty.isAlive) {
+                withContext(ioDispatcher) {
+                    runCatching { pty.foregroundProcessName() }.getOrNull()
+                }
+            } else {
+                null
+            }
+            if (serial != closeRequestSerial) return@launch
+
+            // The terminal may have exited, closed or been replaced while the
+            // probe ran. Only the id captured at request time may be acted on.
+            val current = windowManager.state.window(terminalId) ?: return@launch
+            if (current.isClosing) return@launch
+
+            when (val decision = TerminalClosePolicy.decide(current.processState, foreground)) {
+                TerminalCloseDecision.CloseImmediately -> closeTerminal(terminalId)
+                is TerminalCloseDecision.RequiresConfirmation -> {
+                    _closePrompt.value = TerminalClosePrompt(
+                        terminalId = terminalId,
+                        title = current.title,
+                        foregroundProcess = decision.foregroundProcess
+                    )
+                }
+            }
+        }
+    }
+
+    /** Confirms the current prompt; closes only the id captured in it. */
+    fun confirmClose() {
+        val prompt = _closePrompt.value ?: return
+        _closePrompt.value = null
+        val window = windowManager.state.window(prompt.terminalId) ?: return
+        // A terminal that stopped or started closing while the dialog was open
+        // must not be closed again, and no other id may be substituted.
+        if (window.isClosing || !window.hasLiveProcess) return
+        closeTerminal(prompt.terminalId)
+    }
+
+    fun dismissClosePrompt() {
+        _closePrompt.value = null
+    }
+
+    /**
+     * Drops a prompt whose terminal disappeared or stopped while the dialog
+     * was open. Mirrors the confirmation guard so the UI cannot keep showing a
+     * prompt for a session that no longer exists.
+     */
+    private fun pruneClosePrompt() {
+        val prompt = _closePrompt.value ?: return
+        val window = windowManager.state.window(prompt.terminalId)
+        if (window == null || window.isClosing || !window.hasLiveProcess) {
+            _closePrompt.value = null
+        }
+    }
 
     /**
      * Starts/cancels preview polling. The overview is the only surface that
      * needs every session's preview, so polling is tied to its visibility
      * rather than running for the workspace screen's whole lifetime.
+     *
+     * Visibility alone is not enough: the overview can remain open
+     * while the app is backgrounded or the workspace entry is covered. The
+     * actual loop requires both this flag and [setScreenActive].
      */
     fun setOverviewVisible(visible: Boolean) {
         if (overviewVisible == visible) return
         overviewVisible = visible
         if (visible) {
-            startPreviewPolling()
+            startPreviewPollingIfAllowed()
         } else {
-            previewJob?.cancel()
-            previewJob = null
+            stopPreviewPolling()
         }
+    }
+
+    /**
+     *  screen-activation gate. Fed by `ScreenEffect`
+     * `rememberScreenActive` from the terminal panel: true only while the host
+     * lifecycle is STARTED and the terminal surface is actually visible.
+     *
+     * This never touches a terminal session. Stopping the preview loop only
+     * stops reading preview snapshots; the PTYs, their processes and their
+     * output buffers continue exactly as before.
+     */
+    fun setScreenActive(active: Boolean) {
+        if (previewScreenActive == active) return
+        previewScreenActive = active
+        if (active) {
+            // Resume with one immediate refresh so the cards are not stale for
+            // a full 900 ms after returning, then continue the loop.
+            startPreviewPollingIfAllowed()
+        } else {
+            stopPreviewPolling()
+        }
+    }
+
+    private fun startPreviewPollingIfAllowed() {
+        if (!overviewVisible || !previewScreenActive) return
+        startPreviewPolling()
+    }
+
+    private fun stopPreviewPolling() {
+        previewJob?.cancel()
+        previewJob = null
     }
 
     private fun startPreviewPolling() {
@@ -461,6 +749,7 @@ class TerminalsViewModel @Inject constructor(
         if (workspaceId == null || binder == null) return
         previewJob = viewModelScope.launch {
             while (isActive) {
+                previewRefreshesForTest++
                 refreshPreviews()
                 delay(PREVIEW_POLL_MS)
             }
@@ -472,7 +761,7 @@ class TerminalsViewModel @Inject constructor(
         val b = binder ?: return
         val items = _items.value
         if (items.isEmpty()) return
-        val ptys = withContext(Dispatchers.IO) {
+        val ptys = withContext(ioDispatcher) {
             items.mapNotNull { item ->
                 b.getPtySession(wsId, item.terminalId)?.let { item.terminalId to it }
             }
@@ -496,18 +785,21 @@ class TerminalsViewModel @Inject constructor(
                 )
             }
         }
-        val foreground = withContext(Dispatchers.IO) {
+        val foreground = withContext(ioDispatcher) {
             ptys.associate { (terminalId, pty) ->
                 terminalId to runCatching { pty.foregroundProcessName() }.getOrNull()
             }
         }
+        val before = windowManager.state
         snapshots.forEach { read ->
             windowManager.updatePreview(read.terminalId, read.preview, foreground[read.terminalId])
             if (read.runtimeTitle != null) {
                 windowManager.updateRuntimeTitle(read.terminalId, read.runtimeTitle)
             }
         }
-        if (snapshots.isNotEmpty()) _desktop.value = windowManager.state
+        if (snapshots.isNotEmpty() && windowManager.state != before) {
+            _desktop.value = windowManager.state
+        }
     }
 
     private data class PreviewRead(
@@ -535,12 +827,42 @@ class TerminalsViewModel @Inject constructor(
                 Logger.i(TAG, "Terminal $wsId/$createdId created")
                 requestActiveTerminal(createdId, TerminalSelectionSource.ExternalOpenRequest)
                 _createdTerminal.value = createdId
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Logger.e(TAG, "Failed to create terminal for $wsId: ${e.message}", e)
+                // Part 18: the previous sessions and the current selection are
+                // untouched; the user is told why.: at the cap, also
+                // offer the idle shells that can free a slot.
+                _createFailure.value = e
+                if (e is TerminalLimitReachedException) refreshIdleTerminals()
             } finally {
                 _isCreating.value = false
             }
         }
+    }
+
+    /**
+     * The workspace Terminal action's single entry point.
+     *
+     * A live window is restored in place (the active one first, otherwise the
+     * first non-closing window); only an empty desktop creates a terminal,
+     * through [createTerminal]'s in-flight guard. This is deliberately not a
+     * "toggle": tapping the action twice cannot open two ptys, and a minimized
+     * session is reused instead of being replaced.
+     *
+     * @return true when an existing window was selected, false when a create
+     *   started (or the runtime is not attached yet).
+     */
+    fun openTerminalOrCreate(): Boolean {
+        val target = windowManager.state.activeWindow
+            ?: windowManager.state.windows.firstOrNull { !it.isClosing }
+        if (target != null && !target.isClosing) {
+            requestActiveTerminal(target.terminalId, TerminalSelectionSource.WindowRestore)
+            return true
+        }
+        createTerminal()
+        return false
     }
 
     /** Consumes the one-shot [createdTerminal] id after the screen navigated. */
@@ -578,7 +900,7 @@ class TerminalsViewModel @Inject constructor(
                 // open failed. The terminal's own state carries the failure;
                 // a restart must not replace that with a UI-side error.
                 Logger.e(TAG, "Failed to restart terminal $wsId/$terminalId: ${e.message}", e)
-                // UX-002: …but it must be visible. The reason is shown by the
+                // …but it must be visible. The reason is shown by the
                 // panel; a refusal would otherwise look like a no-op tap.
                 _restartFailure.value = e.message ?: e::class.java.simpleName
             } finally {
@@ -590,30 +912,40 @@ class TerminalsViewModel @Inject constructor(
     /**
      * Closes exactly one terminal of the workspace. Leaves siblings running.
      *
-     * §1.106: if this was the workspace's LAST terminal, the runtime opens a
-     * replacement (a Running Workspace never has zero terminal sessions) and
-     * returns its id; it is published through [createdTerminal] — the same
-     * one-shot channel a user-initiated "new terminal" uses — so the screen
-     * switches to the live replacement instead of stranding on the closed id.
+     * this is the internal verb, reached only after
+     * [requestClose]/[confirmClose] applied [TerminalClosePolicy]. The UI must
+     * call [requestClose], never this method.
+     *
+     * Part 15: if this was the workspace's LAST terminal the workspace simply
+     * has zero terminals afterwards — nothing is opened in its place and
+     * nothing is published through [createdTerminal]. The panel's empty state
+     * (with an explicit "Open terminal" action) takes over.
      */
-    fun closeTerminal(terminalId: String) {
+    private fun closeTerminal(terminalId: String) {
         val wsId = workspaceId ?: return
+        val window = windowManager.state.window(terminalId) ?: return
+        if (window.isClosing) return
+        val lastOpenWindow = TerminalChromePolicy.returnsHomeAfterClose(
+            openWindowCount = windowManager.state.windows.count { !it.isClosing },
+            closingIsOpen = !window.isClosing
+        )
         Logger.i(TAG, "Closing terminal $wsId/$terminalId")
         windowManager.beginClose(terminalId)
         _desktop.value = windowManager.state
         viewModelScope.launch {
             try {
-                val replacementId = binder?.closeTerminal(wsId, terminalId)
-                if (replacementId != null) {
-                    Logger.i(TAG, "Terminal $wsId/$terminalId was the last one; switching to replacement $replacementId")
-                    requestActiveTerminal(replacementId, TerminalSelectionSource.ExternalOpenRequest)
-                    _createdTerminal.value = replacementId
-                }
+                binder?.closeTerminal(wsId, terminalId)
             } finally {
                 // The backend close is complete; drop the card immediately so a
                 // missing state emission can never leave a CLOSING tombstone.
                 windowManager.finishClose(terminalId)
                 _desktop.value = windowManager.state
+                _closedWindow.value = ClosedWindow(
+                    terminalId = terminalId,
+                    // Re-check the live list: a create during the close must not
+                    // send the user home just because the old window was last.
+                    lastOpenWindow = lastOpenWindow && windowManager.state.windows.isEmpty()
+                )
             }
         }
     }
@@ -623,13 +955,9 @@ class TerminalsViewModel @Inject constructor(
      * task-manager card's "Close all").
      *
      * Each close goes through the same [binder.closeTerminal] hop the single
-     * close uses, so the manager's own invariants stay authoritative — in
-     * particular §1.106's never-zero rule: closing the final session makes the
-     * runtime open a fresh replacement, whose id lands in [createdTerminal]
-     * exactly as a single close's would, and the screen's existing effect
-     * switches into it and dismisses the overview. The user's "close all"
-     * therefore ends every running command and lands on one clean shell —
-     * which is what the button promises, given the runtime's invariant.
+     * close uses. Part 15: closing the final session leaves the workspace
+     * running with zero terminals — "close all" really closes all, and the
+     * panel shows its empty state.
      *
      * Serialized into one job (a second tap while draining is ignored), and
      * the item list is snapshotted up front: terminals that exit on their own
@@ -659,25 +987,88 @@ class TerminalsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * The overview's round "close idle" action. The ids come from the shared
+     * [IdleTerminalPicker] classification the screen rendered, but every close
+     * is re-probed here before it happens: a shell that started `vim` between
+     * the tap and the probe raises the normal confirmation instead of being
+     * killed. The loop is one job, because [requestClose] deliberately keeps a
+     * single probe in flight and would cancel its own predecessors.
+     */
+    fun closeIdleWindows(terminalIds: List<String>) {
+        val wsId = workspaceId ?: return
+        val b = binder ?: return
+        if (closeIdleJob?.isActive == true) return
+        val targets = terminalIds.distinct().filter { id ->
+            windowManager.state.window(id)?.isClosing == false
+        }
+        if (targets.isEmpty()) return
+        Logger.i(TAG, "Closing ${targets.size} idle terminal(s) of $wsId")
+        closeIdleJob = viewModelScope.launch {
+            for (terminalId in targets) {
+                val before = windowManager.state.window(terminalId) ?: continue
+                if (before.isClosing) continue
+                val pty = withContext(ioDispatcher) {
+                    b.getPtySession(wsId, terminalId)
+                }
+                val foreground = if (pty != null && pty.isAlive) {
+                    withContext(ioDispatcher) {
+                        runCatching { pty.foregroundProcessName() }.getOrNull()
+                    }
+                } else {
+                    null
+                }
+                val current = windowManager.state.window(terminalId) ?: continue
+                if (current.isClosing) continue
+                when (val decision = TerminalClosePolicy.decide(current.processState, foreground)) {
+                    TerminalCloseDecision.CloseImmediately -> closeTerminal(terminalId)
+                    is TerminalCloseDecision.RequiresConfirmation -> {
+                        // A user program appeared after the card classified the
+                        // session as idle. Ask now, and leave the remaining
+                        // idle sessions for the next tap.
+                        _closePrompt.value = TerminalClosePrompt(
+                            terminalId = terminalId,
+                            title = current.title,
+                            foregroundProcess = decision.foregroundProcess
+                        )
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
     /** Drops the binder observation; the terminals themselves stay alive. */
     fun detachBinder() {
         workspaceId = null
         binder = null
         observeJob?.cancel()
         observeJob = null
+        limitJob?.cancel()
+        limitJob = null
+        _maxTerminals.value = TerminalLimits.DEFAULT_PER_WORKSPACE
         identityJob?.cancel()
         identityJob = null
         previewJob?.cancel()
         previewJob = null
         overviewVisible = false
+        previewScreenActive = false
         titleJobs.values.forEach { it.cancel() }
         titleJobs.clear()
+        closeIdleJob?.cancel()
+        closeIdleJob = null
+        closeProbeJob?.cancel()
+        closeProbeJob = null
+        closeRequestSerial++
+        _closePrompt.value = null
+        _closedWindow.value = null
         clearPendingSelection()
         knownTerminalIds = emptySet()
         windowManager = TerminalWindowManager()
         _desktop.value = TerminalDesktopState()
         _items.value = emptyList()
         _isCreating.value = false
+        clearCreateFailure()
     }
 
     override fun onCleared() {
@@ -696,7 +1087,7 @@ class TerminalsViewModel @Inject constructor(
         const val PREVIEW_MAX_LINES = 14
         const val PREVIEW_MAX_CHARS = 2_400
 
-        /** §9.1 ids: "T0" < "T1" < … < "T10" (numeric suffix, then lexicographic). */
+        /**  ids: "T0" < "T1" < … < "T10" (numeric suffix, then lexicographic). */
         private val TERMINAL_ORDER: Comparator<TerminalItem> =
             compareBy<TerminalItem> { terminalNumber(it.terminalId) }.thenBy { it.terminalId }
 
@@ -706,7 +1097,7 @@ class TerminalsViewModel @Inject constructor(
             return n ?: Int.MAX_VALUE
         }
 
-        // 2026-08-31 (Phase 6, compact session numbering): one shared build
+        // 2026-08-31 (compact session numbering): one shared build
         // path — sort by TERMINAL_ORDER, then derive the compact visible
         // label from the list position, so labels are always 1..N with no
         // gaps regardless of which internal ids are still alive.

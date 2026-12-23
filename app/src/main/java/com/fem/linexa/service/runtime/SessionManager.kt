@@ -10,14 +10,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Tracks one RuntimeSession per active Workspace (§1.5).
+ * Tracks one RuntimeSession per active Workspace.
  * Internal component of RuntimeService, not a top-level module.
  */
 @Singleton
 class SessionManager @Inject constructor(
     private val runtimeTrace: RuntimeTrace,
     /**
-     * Transformation spec §6: the component-health registry backing
+     * Transformation spec: the component-health registry backing
      * [refreshHealth] — Running workspaces re-aggregate their
      * `RuntimeState.Running.health` from here whenever a component reports.
      */
@@ -90,7 +90,7 @@ class SessionManager @Inject constructor(
     }
 
     /**
-     * Transformation spec §6: re-aggregate a *running* workspace's health
+     * Transformation spec: re-aggregate a *running* workspace's health
      * from [WorkspaceHealthRegistry] into its [RuntimeState.Running.health].
      *
      * Called whenever a component reports (feature reconcile outcome, daemon
@@ -127,7 +127,7 @@ class SessionManager @Inject constructor(
     private companion object {
         const val TAG = "SessionManager"
 
-        /** §1.68: temporary diagnostic — caller of the state transition. */
+        /** temporary diagnostic — caller of the state transition. */
         fun stackSource(): String = Throwable().stackTrace
             .drop(2)
             .take(4)

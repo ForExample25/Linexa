@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 / §1.146 — JVM tests for the dnf output parsers.
+ *  / — JVM tests for the dnf output parsers.
  *
  * Fixtures are verbatim output from dnf5 5.4.2.1 (Fedora 44, aarch64) plus
  * the dnf4 dialects the parsers still accept. The previously untested
@@ -91,7 +91,7 @@ class DnfOutputParserTest {
     }
 
     /**
-     * §1.147 — rpm's `Unspecified`/`(none)` group is the absence of a category,
+     * rpm's `Unspecified`/`(none)` group is the absence of a category,
      * so it must not be rendered as one on the card.
      */
     @Test
@@ -152,7 +152,7 @@ class DnfOutputParserTest {
     }
 
     /**
-     * §1.147 — the OPEN action must only appear for a real page. rpm prints
+     * the OPEN action must only appear for a real page. rpm prints
      * `(none)` for a package that set no URL tag, which is not a URL.
      */
     @Test
@@ -185,7 +185,7 @@ class DnfOutputParserTest {
         assertEquals("fedora", parsed.single().repository)
     }
 
-    // ── dnf upgrade reporting (§1.147) ─────────────────────────────────────
+    // ── dnf upgrade reporting ─────────────────────────────────────
 
     /** `dnf repoquery --upgrades --queryformat '%{name}|%{evr}\n'`. */
     @Test

@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.124 — the pure decode-planning half of rendering a declared preview.
+ * the pure decode-planning half of rendering a declared preview.
  *
  * This exists as its own object precisely so it can be tested here: the decode
  * itself is `BitmapFactory`, which is a throwing stub on the JVM, and this repo

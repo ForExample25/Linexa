@@ -21,7 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The §13 behavioral core, proven on a JVM fake:
+ * The behavioral core, proven on a JVM fake:
  * TTL-driven refresh, selective snapshotOf (unnamed categories collect NOTHING),
  * forced-refresh rate guard, thermal's same-cycle battery mirror, and
  * last-known-good survival across collector failures. No Android class is
@@ -37,6 +37,7 @@ class AndroidHostSystemInfoProviderTest {
 
         val calls = mutableMapOf<String, Int>()
         var lastThermalBatteryTempSeen: Float? = null
+        var onCpu: (() -> Unit)? = null
 
         private fun record(name: String) {
             calls.merge(name, 1, Int::plus)
@@ -50,6 +51,7 @@ class AndroidHostSystemInfoProviderTest {
 
         override fun collectCpu(): HostCpuInfo {
             record("CPU")
+            onCpu?.invoke()
             return cpuValue ?: HostCpuInfo(
                 logicalCores = 8, onlineCores = null, architecture = null,
                 supportedAbis = emptyList(), cpuModelName = null,
@@ -261,7 +263,7 @@ class AndroidHostSystemInfoProviderTest {
         val before = HashMap(harness.sources.calls)
 
         // 100 ms is well inside CPU's 600 ms floor: a polling caller must not
-        // be able to defeat the cache (LINEXA-PERF-001).
+        // be able to defeat the cache.
         harness.nowMs += 100
         harness.provider.cachedSnapshotOf(setOf(HostInfoCategory.CPU))
         assertEquals(before, harness.sources.calls)
@@ -269,6 +271,43 @@ class AndroidHostSystemInfoProviderTest {
         harness.nowMs += HostInfoRefreshPolicy.CPU.ttlMillis + 50
         harness.provider.cachedSnapshotOf(setOf(HostInfoCategory.CPU))
         assertTrue("cpu must re-collect past its ttl", harness.callsOf("CPU") > (before["CPU"] ?: 0))
+    }
+
+    @Test
+    fun `invalidation during a collection discards the stale in-flight result`() = runBlocking {
+        val harness = Harness()
+        harness.provider.snapshot()
+        val cpuBefore = harness.callsOf("CPU")
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        harness.sources.onCpu = {
+            entered.countDown()
+            release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        }
+
+        harness.nowMs += HostInfoRefreshPolicy.CPU.ttlMillis + 50
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val future = worker.submit(java.util.concurrent.Callable {
+                runBlocking { harness.provider.snapshot() }
+            })
+            assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            harness.provider.invalidateAll()
+            release.countDown()
+            future.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } finally {
+            worker.shutdownNow()
+            harness.sources.onCpu = null
+        }
+
+        assertTrue("the blocked collection did run", harness.callsOf("CPU") > cpuBefore)
+        // The stale result was discarded, so the next snapshot re-collects CPU.
+        val beforeRecollect = harness.callsOf("CPU")
+        harness.provider.snapshot()
+        assertTrue(
+            "invalidation during collection must leave CPU expired",
+            harness.callsOf("CPU") > beforeRecollect
+        )
     }
 
     @Test

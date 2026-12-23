@@ -1,5 +1,6 @@
 package com.fem.linexa.domain.packagemanager
 
+import com.fem.linexa.test.support.FakeSettingsRepository
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.RuntimeTrace
@@ -23,7 +24,7 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito
 
 /**
- * §1.93 — Regression tests that a provider's operation stream always emits a
+ * Regression tests that a provider's operation stream always emits a
  * terminal [OperationEvent] (Success/Failure) and CLOSES once the underlying
  * process exits — a progress stream must never remain "Running" forever.
  *
@@ -49,9 +50,10 @@ class PackageProviderStreamTest {
             fileManager = fileManager,
             workspaceTerminalManager = WorkspaceTerminalManager(
                 containerRuntime = runtime,
-                runtimeTrace = RuntimeTrace()
+                runtimeTrace = RuntimeTrace(),
+                settingsRepository = FakeSettingsRepository()
             ),
-            // §1.110: the binder delegates its GuestFeatureHost methods; this
+            // the binder delegates its GuestFeatureHost methods; this
             // test doesn't exercise them, so the real (thin) host over the same
             // collaborators is the least surprising value.
             guestFeatureHost = RuntimeGuestFeatureHost(sessionManager, runtime, fileManager),

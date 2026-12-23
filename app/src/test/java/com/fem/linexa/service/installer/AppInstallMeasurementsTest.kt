@@ -21,6 +21,41 @@ class AppInstallMeasurementsTest {
     }
 
     @Test
+    fun `a removed app is absent even when an install prerequisite remains`() {
+        // EX-2026-12-14-1: after `apt-get autoremove --purge -y firefox-esr`
+        // the PPA prerequisite software-properties-common can stay installed.
+        // Verification is scoped to the app's own package, so the verdict is
+        // ABSENT rather than a false "still present".
+        assertEquals(
+            AppInstallMeasurements.Presence.ABSENT,
+            AppInstallMeasurements.presenceOf(
+                setOf("software-properties-common", "curl"),
+                listOf("firefox-esr")
+            )
+        )
+    }
+
+    @Test
+    fun `a virtual package name provided by an installed package counts as present`() {
+        assertEquals(
+            AppInstallMeasurements.Presence.PRESENT,
+            AppInstallMeasurements.presenceOf(
+                setOf("openssh-client-default", "openssh-client-common", "openssh-client"),
+                listOf("openssh-client")
+            )
+        )
+        // Without the virtual provide in the measured set, the strict verdict
+        // still reports the declared package absent.
+        assertEquals(
+            AppInstallMeasurements.Presence.ABSENT,
+            AppInstallMeasurements.presenceOf(
+                setOf("openssh-client-default", "openssh-client-common"),
+                listOf("openssh-client")
+            )
+        )
+    }
+
+    @Test
     fun `missing or empty package list is unknown`() {
         assertEquals(
             AppInstallMeasurements.Presence.UNKNOWN,

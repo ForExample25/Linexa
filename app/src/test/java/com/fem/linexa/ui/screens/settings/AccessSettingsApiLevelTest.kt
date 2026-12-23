@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * §1.105 / UI/UX Phase 4 (§1.132): pure unit tests for the API-gating predicates behind
+ *  / UI/UX: pure unit tests for the API-gating predicates behind
  * the Access rows, which moved from the Workspace Settings tab to Global Settings along
  * with the rows themselves.
  *

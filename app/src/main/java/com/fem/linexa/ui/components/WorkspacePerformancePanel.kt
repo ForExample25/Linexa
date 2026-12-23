@@ -1,5 +1,10 @@
 package com.fem.linexa.ui.components
 
+import com.fem.linexa.ui.components.haven.havenStrokeOver
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenStyle
+import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -41,7 +46,7 @@ import com.fem.linexa.ui.theme.Spacing
 import com.fem.linexa.ui.theme.asMono
 
 /**
- * The workspace performance panel (UI/UX Phase 5B) — a compact, htop-flavoured
+ * The workspace performance panel (UI/UX) — a compact, htop-flavoured
  * rectangle at the top of the workspace surface showing CPU, memory and storage
  * for **this workspace only**.
  *
@@ -71,9 +76,9 @@ fun WorkspacePerformancePanel(
     viewModel: WorkspacePerformanceViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsState()
-    val pid = (runtimeState as? RuntimeState.Running)?.pid
+    val pid = (runtimeState as? RuntimeState.Running)?.processId
 
-    // P0-5 (2026-11-23): composition alone is not visibility — a workspace
+    //  (2026-11-23): composition alone is not visibility — a workspace
     // destination stays composed behind another screen or while the app is
     // backgrounded, and this poller reads /proc every 2 s. Key start/pause on
     // the lifecycle foreground flag; DisposableEffect remains the final
@@ -94,10 +99,18 @@ fun WorkspacePerformancePanel(
         )
     }
 
+    val skin = HavenStyle.tokens
+    val shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp))
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
+        modifier = modifier
+            .fillMaxWidth()
+            .havenStrokeOver(skin.strokes.card, shape, HavenTheme.colors.border),
+        shape = shape,
+        color = if (skin.strokes.transparentSurfaces) {
+            Color.Transparent
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
     ) {
         Column(modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.md)) {
             PanelHeader(processCount = content.processCount, processLabel = content.processLabel)

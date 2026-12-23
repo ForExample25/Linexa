@@ -205,4 +205,92 @@ class PackageOperationCoordinatorTest {
             assertEquals("acquired", result.await())
         }
     }
+
+    @Test
+    fun `one canonical rootfs serializes operations even when workspace ids differ`() = runBlocking {
+        val coordinator = PackageOperationCoordinator()
+        val scope = "/rootfs/one-canonical"
+        val firstStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseFirst = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val order = java.util.Collections.synchronizedList(mutableListOf<String>())
+        withTimeout(15_000) {
+            val first = launch(Dispatchers.Default) {
+                coordinator.runExclusiveControlled(
+                    workspaceId = "ws-a",
+                    scopeKey = scope,
+                    operationId = "op-a",
+                    command = "apt-get update",
+                    lockFile = null
+                ) {
+                    order += "a-start"
+                    firstStarted.complete(Unit)
+                    releaseFirst.await()
+                    order += "a-end"
+                }
+            }
+            firstStarted.await()
+            val second = launch(Dispatchers.Default) {
+                coordinator.runExclusiveControlled(
+                    workspaceId = "ws-b",
+                    scopeKey = scope,
+                    operationId = "op-b",
+                    command = "apt-get install -y git",
+                    lockFile = null
+                ) {
+                    order += "b-start"
+                }
+            }
+            var waited = 0L
+            while (coordinator.currentOf(scope).waiting == 0 && waited < 10_000) {
+                Thread.sleep(10)
+                waited += 10
+            }
+            assertEquals(
+                "a second workspace id aliasing the same rootfs must wait",
+                0,
+                order.count { it == "b-start" }
+            )
+            releaseFirst.complete(Unit)
+            first.join()
+            second.join()
+        }
+        assertTrue("second must start after the first ends", order.indexOf("b-start") > order.indexOf("a-end"))
+    }
+
+    @Test
+    fun `the same workspace id on two rootfs scopes runs concurrently`() = runBlocking {
+        val coordinator = PackageOperationCoordinator()
+        val releaseA = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val bRan = kotlinx.coroutines.CompletableDeferred<Unit>()
+        withTimeout(15_000) {
+            val a = launch(Dispatchers.Default) {
+                coordinator.runExclusiveControlled(
+                    workspaceId = "ws-shared",
+                    scopeKey = "/rootfs/a",
+                    operationId = "op-a",
+                    command = "apt-get update",
+                    lockFile = null
+                ) { releaseA.await() }
+            }
+            var waited = 0L
+            while (coordinator.currentOf("/rootfs/a").activeCommand == null && waited < 10_000) {
+                Thread.sleep(10)
+                waited += 10
+            }
+            val b = launch(Dispatchers.Default) {
+                coordinator.runExclusiveControlled(
+                    workspaceId = "ws-shared",
+                    scopeKey = "/rootfs/b",
+                    operationId = "op-b",
+                    command = "apt-get install -y git",
+                    lockFile = null
+                ) { bRan.complete(Unit) }
+            }
+            // b must complete while a still owns the other rootfs gate.
+            bRan.await()
+            releaseA.complete(Unit)
+            a.join()
+            b.join()
+        }
+    }
 }

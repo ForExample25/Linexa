@@ -1,6 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 import com.fem.linexa.domain.runtime.CommandExecutor
+import com.fem.linexa.domain.runtime.CommandOutcome
 import com.fem.linexa.domain.runtime.CommandResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -11,11 +12,11 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.92 — Debian/Ubuntu package provider, backed by apt/dpkg.
+ * Debian/Ubuntu package provider, backed by apt/dpkg.
  *
  * - Installed: `dpkg-query -W` with a tab-separated `-f` format carrying
  *   name/version/size(installed)/status/section/essential/priority, so one
- *   command yields every field the Installed tab needs. §1.147: `Section` is
+ *  command yields every field the Installed tab needs.: `Section` is
  *   surfaced as the package's *category* (`admin`, `shells`) — dpkg tracks the
  *   archive section, not the mirror — and `Essential`/`Priority` are what mark
  *   a package unremovable. A second `apt list --upgradable` call marks which
@@ -37,7 +38,7 @@ import javax.inject.Singleton
  * "Waiting for cache lock …" progress into the operation panel — which is
  * exactly the queueing UX the multi-session apt report asked for.
  *
- * §1.146: verified against Debian bookworm arm64 (apt 2.6.1). The
+ * verified against Debian bookworm arm64 (apt 2.6.1). The
  * `dpkg-query`, `apt-cache search` and `apt-cache policy` shapes were
  * already correct; the added `apt-cache show` pass replaces the previous
  * "download size is not exposed by apt" assumption, which was wrong — apt
@@ -63,7 +64,7 @@ class AptProvider @Inject constructor() : PackageProvider {
         )
         val installed = AptOutputParser.parseInstalled(result.output)
         if (installed.isEmpty()) return installed
-        // §1.147: `apt list --upgradable` is apt's own answer to "what has an
+        // `apt list --upgradable` is apt's own answer to "what has an
         // update", so the UP action appears for exactly the packages apt would
         // upgrade. Best-effort: an unreachable mirror leaves the map empty and
         // no package claims an update, rather than every package claiming one.
@@ -121,7 +122,7 @@ class AptProvider @Inject constructor() : PackageProvider {
         if (result.exitCode != 0) {
             return PackageSearchPage(total = 0, packages = emptyList())
         }
-        // F-038 / R-27: parse the requested page directly instead of
+        // parse the requested page directly instead of
         // materializing (and then discarding) every matching pair.
         val parsed = AptOutputParser.parseSearchPage(result.output, offset, limit)
         val pageNames = parsed.packages.map { it.first }
@@ -171,10 +172,14 @@ class AptProvider @Inject constructor() : PackageProvider {
         val result = runtimeBinder.execCommandStreaming(workspaceId, command) { line ->
             trySend(OperationEvent.Progress(line))
         }
-        if (result.exitCode == 0) {
-            send(OperationEvent.Success(result.output))
-        } else {
-            send(OperationEvent.Failure(messageFor(result, operation), result.output))
+        when (result.outcome) {
+            CommandOutcome.CANCELLED -> send(OperationEvent.Cancelled(result.output))
+            CommandOutcome.TIMED_OUT -> send(OperationEvent.TimedOut(result.output))
+            CommandOutcome.COMPLETED -> if (result.exitCode == 0) {
+                send(OperationEvent.Success(result.output))
+            } else {
+                send(OperationEvent.Failure(messageFor(result, operation), result.output))
+            }
         }
         close()
     }.flowOn(Dispatchers.IO)

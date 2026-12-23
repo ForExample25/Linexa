@@ -182,7 +182,7 @@ class AppUpdateCoordinator @Inject constructor(
         // process death) — verify before skipping the download step.
         val existing = downloadedApkFor(record)
         if (existing != null) {
-            when (val validation = validator.validate(existing, asset, installedVersionCode)) {
+            when (val validation = validator.validate(existing, release, asset, installedVersionCode)) {
                 is ApkValidator.ApkValidationResult.Valid -> {
                     _state.value = AppUpdateUiState.Downloaded(
                         installedVersionName, checkedAt, release, asset, existing
@@ -264,7 +264,7 @@ class AppUpdateCoordinator @Inject constructor(
 
     /** The download's byte stream is complete; validate before offering install. */
     private fun finishDownload(file: File, release: GithubRelease, asset: GithubReleaseAsset, checkedAt: Long?) {
-        when (val validation = validator.validate(file, asset, installedVersionCode)) {
+        when (val validation = validator.validate(file, release, asset, installedVersionCode)) {
             is ApkValidator.ApkValidationResult.Valid -> _state.value = AppUpdateUiState.Downloaded(
                 installedVersionName, checkedAt, release, asset, file
             )
@@ -306,7 +306,7 @@ class AppUpdateCoordinator @Inject constructor(
             )
             return
         }
-        when (val validation = validator.validate(file, asset, installedVersionCode)) {
+        when (val validation = validator.validate(file, release, asset, installedVersionCode)) {
             is ApkValidator.ApkValidationResult.Invalid -> {
                 file.delete()
                 _state.value = AppUpdateUiState.DownloadFailed(
@@ -428,7 +428,7 @@ class AppUpdateCoordinator @Inject constructor(
                 val apk = downloadedApkFor(record)
                 if (apk != null) {
                     when (val validation = validator.validate(
-                        apk, record.selectedAsset, installedVersionCode
+                        apk, record.release, record.selectedAsset, installedVersionCode
                     )) {
                         is ApkValidator.ApkValidationResult.Valid -> _state.value = AppUpdateUiState.Downloaded(
                             installedVersionName, checkedAt, record.release, record.selectedAsset, apk

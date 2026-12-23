@@ -3,7 +3,7 @@ package com.fem.linexa.service.runtime.features
 import java.io.Closeable
 
 /**
- * §1.113 — the narrow seam [WorkspaceAudioSupervisor] uses to play a workspace's
+ * the narrow seam [WorkspaceAudioSupervisor] uses to play a workspace's
  * PCM through Android.
  *
  * Exists for the same reason [GuestFeatureHost], [GuestNotificationBridge] and
@@ -18,7 +18,7 @@ import java.io.Closeable
  * precisely the work Android's mixer already does when given separate tracks.
  *
  * Deliberately one operation. There is no API here for volume, focus, routing,
- * device enumeration, or *recording* — the `mic` feature is out of scope (§3.3),
+ * device enumeration, or *recording* — the `mic` feature is out of scope,
  * and this seam must not become the place it silently arrives.
  */
 interface AudioSink {
@@ -37,7 +37,7 @@ interface AudioSink {
 }
 
 /**
- * §1.113 — one live playback stream. Closing it releases the underlying
+ * one live playback stream. Closing it releases the underlying
  * `AudioTrack`; a stream is never reused after [close].
  */
 interface AudioStream : Closeable {

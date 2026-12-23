@@ -3,7 +3,7 @@ package com.fem.linexa.service.runtime.features
 import com.fem.linexa.domain.packagemanager.PackageManagerDetector
 
 /**
- * §1.109 — Pure (JVM-testable) provisioning logic for the Workspace SSH
+ * Pure (JVM-testable) provisioning logic for the Workspace SSH
  * feature: the guest-side consumer of the `ssh` feature toggle
  * ([com.fem.linexa.data.WorkspaceContent] id `"ssh"`).
  *
@@ -13,20 +13,22 @@ import com.fem.linexa.domain.packagemanager.PackageManagerDetector
  * can be asserted in a plain JUnit test. The suspend orchestration lives in
  * [WorkspaceFeatureSupervisor].
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.109):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Package-manager detection reuses [PackageManagerDetector]'s pure
- *   resolver**, not XvncProvisioner's `which … | head -1` shortcut. The
- *   detector deduplicates the probe and breaks ties with `/etc/os-release`
- *   (`ID`/`ID_LIKE`), which is the correct behavior on a rootfs that carries
- *   more than one package manager. Only [PackageManagerDetector.resolve] (a
- *   pure function) is used here — the caller supplies the two probe outputs,
- *   so this object stays free of the runtime seam.
+ *   resolver** — the single canonical implementation shared by the Package
+ *  Manager screen, the SSH feature and the Desktop feature (removed
+ *   XvncProvisioner's former private probe/mapper). The detector deduplicates
+ *   the probe and breaks ties with `/etc/os-release` (`ID`/`ID_LIKE`), which
+ *   is the correct behavior on a rootfs that carries more than one package
+ *   manager. Only [PackageManagerDetector.resolve] (a pure function) is used
+ *   here — the caller supplies the two probe outputs, so this object stays
+ *   free of the runtime seam.
  *
  * - **Every command is a compile-time constant or built only from values
  *   this object owns** (a distro key, an int port, a guest path returned by
  *   [sshdPath]). No user-supplied string is ever interpolated into a command
- *   (§1.14 shell-hardening).
+ *  (shell-hardening).
  *
  * - **sshd runs non-forking (`-D`)**, because the guest-daemon host
  *   ([com.fem.linexa.service.runtime.container.ContainerRuntime.startDaemon])

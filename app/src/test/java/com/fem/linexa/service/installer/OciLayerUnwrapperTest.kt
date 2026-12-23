@@ -17,7 +17,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.146 — [OciLayerUnwrapper.unwrap] over genuine OCI-shaped archive bytes.
+ * [OciLayerUnwrapper.unwrap] over genuine OCI-shaped archive bytes.
  *
  * ## Why this class exists
  *
@@ -32,7 +32,7 @@ import org.junit.rules.TemporaryFolder
  *
  * This class closes it at the JVM level. What it cannot close, and what no JVM
  * test can, is whether the unwrapped layer then extracts correctly under the real
- * PRoot runtime (audit §20.3 items 1-3).
+ * PRoot runtime (audit items 1-3).
  *
  * ## The property that matters most
  *
@@ -59,7 +59,7 @@ class OciLayerUnwrapperTest {
     val tmp = TemporaryFolder()
 
     /**
-     * The real validator, not a stub: the §1.148 validate pass is only
+     * The real validator, not a stub: the validate pass is only
      * meaningful if the rules it applies are the production ones. This is the
      * same instance type Hilt binds for [OciLayerUnwrapper]'s constructor
      * parameter and the same one [StagedRootFsInstaller] receives.
@@ -309,7 +309,7 @@ class OciLayerUnwrapperTest {
     @Test
     fun anUncompressedOuterArchiveIsUnwrappedLikeACompressedOne() {
         setUp()
-        // §1.147: CompressedArchiveStream now recognizes a bare tar from its
+        // CompressedArchiveStream now recognizes a bare tar from its
         // ustar marker/header checksum. An OCI image exported without outer
         // compression is therefore a valid container, not an "unsupported
         // format" — the same bytes tar accepts must also unwrap here.
@@ -429,12 +429,12 @@ class OciLayerUnwrapperTest {
         assertEquals(first.file.absolutePath, second.file.absolutePath)
     }
 
-    // ── §1.148: the layer's OWN entries go through ArchiveValidator ───────
+    // the layer's OWN entries go through ArchiveValidator ───────
 
     @Test
     fun aLayerWhoseEntryEscapesTheRootfsIsRejected() {
         setUp()
-        // The gap §1.148 closes. Before it, `unwrap` looked only at the OUTER
+        // The gap closes. Before it, `unwrap` looked only at the OUTER
         // image's entry names (oci-layout, index.json, blobs/sha256/<hex>) and
         // copied the blob out unread, so a traversal path packed INSIDE the
         // layer reached disk with no JVM-side check at all — GNU tar's own
@@ -524,7 +524,7 @@ class OciLayerUnwrapperTest {
         // The validate pass must not be stricter than the plain-tarball path.
         // Absolute symlink targets anchor at the rootfs root and are normal
         // (Alpine's busybox links, /bin -> usr/bin) — rejecting them is exactly
-        // the pre-§1.35 regression that broke Alpine and Debian imports.
+        // the pre- regression that broke Alpine and Debian imports.
         val realistic = tar(
             compress = ::gzip,
             members = arrayOf(
@@ -533,7 +533,7 @@ class OciLayerUnwrapperTest {
                 file("./usr/bin/busybox", "ELF"),
                 symlink("./bin", "usr/bin"),
                 symlink("./usr/bin/sh", "/usr/bin/busybox"),
-                // §1.147: a systemd unit name with \xNN escapes — a single
+                // a systemd unit name with \xNN escapes — a single
                 // segment holding two literal backslashes. This is the entry
                 // that aborted real Fedora/Arch installs, and it must pass.
                 file("./usr/lib/systemd/system/system-systemd\\x2dmute\\x2dconsole.slice", "[Slice]\n")
@@ -609,11 +609,11 @@ class OciLayerUnwrapperTest {
 
     private fun file(name: String, text: String) = Member(name, text.toByteArray())
 
-    /** §1.148: a symlink entry, so [RealArchiveValidator]'s escape rule applies. */
+    /** a symlink entry, so [RealArchiveValidator]'s escape rule applies. */
     private fun symlink(name: String, target: String) = Member(name, linkTarget = target)
 
     /**
-     * §1.148: a layer blob carrying one entry the validator must reject.
+     * a layer blob carrying one entry the validator must reject.
      * `..`-traversal and absolute names are the same shapes
      * `RealArchiveValidatorTest` uses for an unsafe entry.
      */

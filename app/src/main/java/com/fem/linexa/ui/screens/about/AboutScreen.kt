@@ -22,9 +22,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -35,7 +32,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
@@ -54,7 +50,7 @@ import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
 
 /**
- * §1.130 — About: what Linexa ships that it did not write, under which license, and where
+ * About: what Linexa ships that it did not write, under which license, and where
  * that project's source is.
  *
  * This exists because Linexa distributes 17 prebuilt native projects (20 artifacts, since
@@ -67,7 +63,7 @@ import com.fem.linexa.ui.theme.haven.HavenType
  *
  * **One destination, two views.** The list of components is the screen; opening a license
  * replaces the list *in place* rather than navigating, and system back returns to the
- * list. Same rationale as §1.126: a linear drill-down with a single exit is not a second
+ * list. Same rationale as: a linear drill-down with a single exit is not a second
  * destination, and making it one would mean handing the loaded document across a
  * navigation boundary.
  *
@@ -181,6 +177,7 @@ private fun ComponentList(
     onOpenLicense: (LicenseRef) -> Unit,
     onOpenSource: (String) -> Unit
 ) {
+    val h = HavenTheme.colors
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
@@ -189,8 +186,8 @@ private fun ComponentList(
         item(key = "intro") {
             Text(
                 text = stringResource(R.string.about_intro),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = HavenType.desc,
+                color = h.text2
             )
         }
 
@@ -223,7 +220,7 @@ private fun ComponentList(
             Text(
                 text = stringResource(R.string.about_source_offer),
                 style = HavenType.desc,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = h.text2,
                 modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
             )
         }
@@ -252,7 +249,7 @@ private fun SectionHeader(title: String, description: String) {
  * One upstream project.
  *
  * Absent fields render as *nothing* — no "unknown version", no empty source line — for
- * the same reason as the Home card (§1.127(c)): a placeholder claims a fact was expected
+ * the same reason as the Home card ((c)): a placeholder claims a fact was expected
  * and missing, when for AndroidX (versions pinned per artifact) having no single version
  * is simply correct.
  */
@@ -340,7 +337,7 @@ private fun LicenseRowItem(
                 modifier = Modifier.padding(top = 2.dp)
             )
             if (row.hasText) {
-                // fromSpdxId is total (§1.130), and the row was built from a LicenseRef,
+                // fromSpdxId is total, and the row was built from a LicenseRef,
                 // so this resolves — the null branch simply renders no action rather
                 // than asserting, because a crash on an informational screen is worse
                 // than a missing button.
@@ -377,6 +374,7 @@ private fun LicenseRowItem(
  */
 @Composable
 private fun LicenseDocument(text: String) {
+    val h = HavenTheme.colors
     SelectionContainer {
         Column(
             modifier = Modifier
@@ -386,9 +384,8 @@ private fun LicenseDocument(text: String) {
         ) {
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.onSurface
+                style = HavenType.descMono,
+                color = h.text
             )
             Spacer(modifier = Modifier.height(32.dp))
         }

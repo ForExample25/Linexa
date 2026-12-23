@@ -16,7 +16,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * F-8 (2026-08-25 audit) regression tests for the host/guest environment
+ *  (2026-08-25 audit) regression tests for the host/guest environment
  * separation.
  *
  * The audit confirmed host `LD_LIBRARY_PATH` (plus `PROOT_TMP_DIR`,

@@ -5,11 +5,11 @@ import com.fem.linexa.domain.packagemanager.PackageManagerDetector
 import kotlinx.coroutines.CancellationException
 
 /**
- * §1.109 — the guest-side consumer of the `ssh` workspace feature toggle.
+ * the guest-side consumer of the `ssh` workspace feature toggle.
  *
- * §1.81 made feature toggles real *state* (built-in default < config.yaml
+ *  made feature toggles real *state* (built-in default < config.yaml
  * `linexa.features` < persisted user toggle) but left the guest-side
- * mechanisms open; §1.82 wired the first one (Shared Storage → the
+ * mechanisms open; wired the first one (Shared Storage → the
  * `/mnt/shared` bind). This is the second: turning `ssh` on actually runs an
  * sshd inside the workspace, turning it off actually stops it.
  *
@@ -23,21 +23,21 @@ import kotlinx.coroutines.CancellationException
  * sync with either.
  *
  * **It cannot touch the Workspace lifecycle.** [GuestFeatureHost] exposes
- * exec + the §1.83 daemon host and nothing else, so a feature can never
- * start or stop a Workspace session (§1.2: the graph owns that). A feature
+ * exec + the daemon host and nothing else, so a feature can never
+ * start or stop a Workspace session (the graph owns that). A feature
  * asked to enable itself while the session is down reports
  * [SshFeatureState.Unavailable] instead of starting anything.
  *
  * All command strings come from [SshdProvisioner] (constants, or built only
  * from values it owns), so no user-supplied value is ever interpolated into
- * a guest command (§1.14).
+ * a guest command.
  */
 class WorkspaceFeatureSupervisor(
     private val host: GuestFeatureHost
 ) {
 
     /**
-     * UI/UX Phase 6 — the port each workspace's *running* sshd was started with.
+     * UI/UX — the port each workspace's *running* sshd was started with.
      *
      * This is not state that could drift out of sync with the guest, which the
      * class KDoc rules out: it is only ever read when
@@ -58,7 +58,7 @@ class WorkspaceFeatureSupervisor(
      * @param onProgress called with each intermediate state (probing,
      *   installing, starting) so the UI can show live progress; the returned
      *   value is the final state and is NOT re-emitted through this callback.
-     * @param port the port the guest's sshd should listen on (UI/UX Phase 6 —
+     * @param port the port the guest's sshd should listen on (UI/UX
      *   the workspace's persisted [FeatureSettings.sshPort]). Defaults to
      *   [SshdProvisioner.SSH_PORT], which is the pre-Phase-6 behaviour, so a
      *   caller that has no settings to apply is unchanged.
@@ -219,8 +219,8 @@ class WorkspaceFeatureSupervisor(
 }
 
 /**
- * §1.109 — observable state of a workspace's SSH feature. Separate from the
- * persisted toggle (§1.16's rule applied at feature scope: the toggle is the
+ * observable state of a workspace's SSH feature. Separate from the
+ * persisted toggle ('s rule applied at feature scope: the toggle is the
  * user's *intent*, this is the guest's *actual* condition) so a failed enable
  * doesn't silently rewrite the user's setting.
  */

@@ -6,13 +6,13 @@ import com.fem.linexa.core.i18n.linexaQuantityString
 import com.fem.linexa.core.i18n.linexaString
 
 /**
- * §1.97/W4 — pure, JVM-testable content for the runtime foreground
+ * pure, JVM-testable content for the runtime foreground
  * notification. The service assembles the actual `NotificationCompat` (Android
  * types) from these strings; all user-visible content, the action labels and
  * the deep-link target live here so the "Open / Stop" contract is unit-testable
- * without a device (audit §19 Tier 1).
+ * without a device (audit Tier 1).
  *
- * Audit §10: one foreground notification per running workspace; content =
+ * Audit: one foreground notification per running workspace; content =
  * workspace display name + active-terminal count + guest status; the Open
  * action targets the `workspace/{id}` deep-link route, the Stop action
  * self-sends [RuntimeService.ACTION_STOP] so it works from the notification
@@ -73,7 +73,7 @@ object RuntimeNotificationContent {
     /**
      * The deep-link URI the Open action navigates to — matches the
      * `navDeepLink` on the `workspace/{workspaceId}` destination
-     * (`NavGraph.kt`). §1.103: the URI also carries the terminal to restore
+     * (`NavGraph.kt`).: the URI also carries the terminal to restore
      * (`?terminalId=…`, the last-active session), so the tap lands on the
      * Terminal screen — never on the Workspace main screen first.
      */
@@ -93,7 +93,7 @@ object RuntimeNotificationContent {
         context.linexaString(R.string.runtime_notification_status_running)
 
     /**
-     * §1.142 — the wake-lock action's label, which doubles as the only display of
+     * the wake-lock action's label, which doubles as the only display of
      * how much of the bounded hold is left.
      *
      * The label carries the remaining time because the hold expires on its own

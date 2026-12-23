@@ -1,14 +1,14 @@
 package com.fem.linexa.service.runtime.container
 
 import android.app.Application
-import com.fem.linexa.domain.workspace.BindMount
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
+import com.fem.linexa.service.runtime.policy.WorkspaceLaunchPolicy
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Builds the PRoot invocation for a Workspace (§1.20).
+ * Builds the PRoot invocation for a Workspace.
  *
  * Single responsibility: turn "run this command inside this rootfs" into a
  * concrete argv/env pair. This class spawns nothing and performs no I/O —
@@ -18,8 +18,8 @@ import javax.inject.Singleton
  * behind a real PTY via [com.fem.linexa.service.runtime.pty.PtySessionFactory]).
  *
  * This does not reintroduce the multi-engine `RuntimeEngine` abstraction
- * that §1.1 rejected (Docker/VM/chroot pluggability) — it is still PRoot
- * only. It formalizes the "small internal contract" §1.1 already asked
+ * that rejected (Docker/VM/chroot pluggability) — it is still PRoot
+ * only. It formalizes the "small internal contract" already asked
  * for, as its own named class instead of inline argv-building duplicated
  * in two places (the old `PRootProcess.startProcess` / `execCommand`).
  */
@@ -30,7 +30,7 @@ class PRootLauncher @Inject constructor(
 ) {
 
     /**
-     * §1.43: Path to the PRoot binary — executed directly from
+     * Path to the PRoot binary — executed directly from
      * nativeLibraryDir (apk_data_file SELinux label, allows execve on
      * Android 10+). Files in filesDir have app_data_file label which
      * blocks execve under W^X enforcement.
@@ -39,7 +39,7 @@ class PRootLauncher @Inject constructor(
         get() = File(application.applicationInfo.nativeLibraryDir, "libproot.so").absolutePath
 
     /**
-     * §1.75: the HOST working directory for a PTY child. Distinct from
+     * the HOST working directory for a PTY child. Distinct from
      * [LaunchSpec.workingDirectory] on purpose: that value is the GUEST
      * working directory — it becomes `proot -w /root` and `HOME=/root` in
      * argv/env and only exists once the rootfs is active. The PTY
@@ -66,7 +66,7 @@ class PRootLauncher @Inject constructor(
     /**
      * Build the argv/env to run [command] inside [rootfsPath].
      *
-     * §1.48: [prootTmpDir] is the caller-scoped `PROOT_TMP_DIR` for this
+     * [prootTmpDir] is the caller-scoped `PROOT_TMP_DIR` for this
      * invocation (workspace id for sessions, UUID for one-shots — see
      * `BootstrapManager.scopedProotTmpDir`). It is *not* derived here: this
      * class is pure construction and must not perform I/O (create/delete
@@ -75,17 +75,14 @@ class PRootLauncher @Inject constructor(
      * @param command defaults to an interactive login shell; pass
      *   `listOf("/bin/sh", "-c", theCommand)` for one-shot, non-interactive
      *   execution.
-     * @param extraBindMounts §1.73: per-workspace extra PRoot bind mounts
-     *   (`linexa.launch.bindMounts`) appended after the built-in defaults
-     *   and before the command. Additive only — the default binds can never
-     *   be removed. Each typed host/guest pair becomes a single `-b
-     *   host:guest` argv token; nothing here is shell-interpreted.
-     * @param includeSharedStorage §1.82: whether the workspace's Shared Storage
-     *   feature toggle is enabled for this launch. When false, the `/mnt/shared`
-     *   bind is omitted entirely (even if the host folder exists); when true it
-     *   is bound only if the folder exists, as before. Defaults to true so
-     *   callers that don't resolve the toggle (diagnostic probes) keep the
-     *   pre-§1.82 behavior.
+     * @param launchPolicy /ADR-43: the single resolved launch policy.
+     *   It supplies the optional Shared Storage bind and the already-validated
+     *   custom binds. A null policy means **required binds only** — no
+     *   `/mnt/shared` and no custom `config.yaml` bind. This is deliberate:
+     *   a caller that has not resolved the policy must not accidentally mount
+     *   optional host paths. Required Runtime binds (`/dev`, `/proc`, `/sys`,
+     *   fd binds, rootfs `/dev/shm` and `/run`) are always emitted because
+     *   they are infrastructure, not a workspace permission.
      */
     fun buildLaunchSpec(
         rootfsPath: String,
@@ -108,8 +105,7 @@ class PRootLauncher @Inject constructor(
          */
         userName: String = DEFAULT_GUEST_USER,
         prootTmpDir: String,
-        extraBindMounts: List<BindMount> = emptyList(),
-        includeSharedStorage: Boolean = true,
+        launchPolicy: WorkspaceLaunchPolicy? = null,
         /**
          * Issue #1 (2026-09-03): the emulated identity this launch runs as.
          * Root (default — privileged operations, one-shot execs, daemons
@@ -132,7 +128,7 @@ class PRootLauncher @Inject constructor(
         val args = buildList {
             add("-r"); add(rootfsPath)
             add("-w"); add(workingDirectory)
-            // P0-1 fix (historical): -0 granted emulated root so package
+            //  fix (historical): -0 granted emulated root so package
             // managers could write /etc, /var, /usr. Issue #1 replaces the
             // UNCONDITIONAL -0 with the identity flag: root launches keep
             // -0; the normal-user session fakes the account's uid/gid via
@@ -141,12 +137,12 @@ class PRootLauncher @Inject constructor(
             // fake identity is about how the guest REPORTS itself).
             addAll(identity.prootIdentityArgs)
             add("--link2symlink")
-            // §1.51 (Issue 6 audit): --kill-on-exit so guest processes don't
+            //  (Issue 6 audit): --kill-on-exit so guest processes don't
             // outlive the PTY that spawned them — a login shell that
             // backgrounds a server and then dies should not orphan it
             // keeping the session "alive".
             add("--kill-on-exit")
-            // ── R-1 (Runtime Parity audit, 2026-08-26): kernel-release spoof.
+            // ── (Runtime Parity audit, 2026-08-26): kernel-release spoof.
             //
             // Without --kernel-release, `uname -a` inside the guest exposes
             // the Android kernel string (`6.6.89-android15-8-...`). The
@@ -161,7 +157,7 @@ class PRootLauncher @Inject constructor(
             // The major version 6.0 is conservative — every modern kernel
             // feature required by Debian trixie userspace is present.
             add("--kernel-release=${SPOOFED_KERNEL_RELEASE}")
-            // ── R-2 (Runtime Parity audit, 2026-08-26): --sysvipc.
+            // ── (Runtime Parity audit, 2026-08-26): --sysvipc.
             //
             // Lets System V IPC (shmget/semget/msgget) calls in the guest
             // reach the Android host's IPC namespace unchanged. PRoot does
@@ -172,7 +168,7 @@ class PRootLauncher @Inject constructor(
             // can fail with ENOSYS under proot's default seccomp profile.
             add("--sysvipc")
             add("-b"); add("/dev")
-            // F-5 (2026-08-25 audit): bind the guest's file-backed POSIX shm
+            //  (2026-08-25 audit): bind the guest's file-backed POSIX shm
             // directory over the host's /dev subtree. Android hosts have no
             // /dev/shm, so the whole-/-dev bind above would leave the guest
             // without POSIX shm; this rootfs-owned directory (created and
@@ -186,7 +182,7 @@ class PRootLauncher @Inject constructor(
             // /dev/shm could not be prepared keeps the historical view
             // instead of a bind to a missing source.
             devShmBindMount(rootfsPath)?.let { add("-b"); add(it) }
-            // ── R-3 (Runtime Parity audit, 2026-08-26): /dev/fd + /dev/stdin
+            // ── (Runtime Parity audit, 2026-08-26): /dev/fd + /dev/stdin
             // /dev/stdout /dev/stderr binds.
             //
             // Without these, `readlink /proc/self/fd/0` inside the guest
@@ -207,7 +203,7 @@ class PRootLauncher @Inject constructor(
             add("-b"); add("/proc/self/fd/0:/dev/stdin")
             add("-b"); add("/proc/self/fd/1:/dev/stdout")
             add("-b"); add("/proc/self/fd/2:/dev/stderr")
-            // ── R-4 (Runtime Parity audit, 2026-08-26): /dev/urandom →
+            // ── (Runtime Parity audit, 2026-08-26): /dev/urandom →
             // /dev/random. Android's /dev/random is the same chardev as
             // /dev/urandom (both pull from the same CSPRNG), but some
             // software refuses to use /dev/random when it would block on a
@@ -215,7 +211,21 @@ class PRootLauncher @Inject constructor(
             add("-b"); add("/dev/urandom:/dev/random")
             add("-b"); add("/proc")
             add("-b"); add("/sys")
-            // ── R-5 (Runtime Parity audit, 2026-08-26): /run bind.
+            // ── EX-2026-12-14-2: mask `/sys/class/power_supply`.
+            //
+            // jammy ships btop 1.2.3, which probes every entry of
+            // /sys/class/power_supply and aborts when `opendir` is denied.
+            // The /sys bind exposes the path, but Android denies the app UID
+            // read access, so btop cannot start. An empty rootfs-owned
+            // directory placed AFTER `-b /sys` wins the lookup (the vendored
+            // PRoot resolves the longer guest path) and the guest reports
+            // "no battery" — the only honest answer, since the host's power
+            // supply was never readable here.
+            //
+            // Fail-open: a rootfs whose /run cannot host the mask keeps the
+            // historical view instead of a bind to a missing source.
+            sysPowerSupplyMaskBind(rootfsPath)?.let { add("-b"); add(it) }
+            // ── (Runtime Parity audit, 2026-08-26): /run bind.
             //
             // Debian/Ubuntu/Fedora userspace writes per-session runtime
             // state to /run (PID files, socket dirs, systemd runtime dirs,
@@ -226,7 +236,7 @@ class PRootLauncher @Inject constructor(
             // same shape as /dev/shm. GuestRootfsInitializer.ensureGuestRun
             // creates it.
             runBindMount(rootfsPath)?.let { add("-b"); add(it) }
-            // ── R-6 (Runtime Parity audit, 2026-08-26): /proc bind-overs
+            // ── (Runtime Parity audit, 2026-08-26): /proc bind-overs
             // for hidepid=invisible Android hosts. See ProcSnapshotInitializer
             // for what each file contains and why these are static.
             // Fail-open: a rootfs whose /proc snapshots could not be
@@ -234,24 +244,26 @@ class PRootLauncher @Inject constructor(
             procBindOvers(rootfsPath).forEach { (guest, source) ->
                 add("-b"); add("$source:$guest")
             }
-            if (includeSharedStorage) {
+            if (launchPolicy?.sharedStorage == true) {
                 sharedStorageBindMount()?.let { add("-b"); add(it) }
             }
-            // §1.73: per-workspace extra binds appended after the defaults,
+            // per-workspace extra binds appended after the defaults,
             // before the command — matching how PRoot processes flags
             // sequentially (later binds win on a guest-path collision).
-            extraBindMounts.forEach { bind ->
+            // these are already canonicalized/validated by
+            // BindPathPolicy; a rejected bind never reaches this loop.
+            launchPolicy?.extraBindMounts.orEmpty().forEach { bind ->
                 add("-b"); add("${bind.host}:${bind.guest}")
             }
             addAll(command)
         }
-        // §1.49 (Issue 4 fix): the env is built from the single host-side
+        //  (Issue 4 fix): the env is built from the single host-side
         // source BootstrapManager.prootEnv() — every launch path (PTY,
         // exec, extraction) derives from the same function. Guest-side
         // defaults (HOME/USER/TERM/LANG/PATH) are layered on top, so the
         // config's `env:` block and workspace shells keep working.
         //
-        // §1.190: `prootEnv` is layered on `guestLaunchEnv()`, the
+        // `prootEnv` is layered on `guestLaunchEnv`, the
         // guest-facing of the two env outputs BootstrapManager projects from
         // one computation. The distinction matters because PRoot passes this
         // map through to the traced guest process verbatim — see
@@ -260,7 +272,7 @@ class PRootLauncher @Inject constructor(
         // guest (installer applets, tmux teardown, management terminal) use
         // `processEnv()` instead; do not swap one for the other here.
         //
-        // F-8 (2026-08-25 audit): host-only variables no longer leak into
+        //  (2026-08-25 audit): host-only variables no longer leak into
         // the guest. The vendored PRoot now carries the guest-env-filter
         // patch (third_party/proot/0004): every variable named in
         // PROOT_GUEST_ENV_FILTER whose value still matches the host
@@ -275,7 +287,7 @@ class PRootLauncher @Inject constructor(
         // caller left it at its default the account's own name wins, so
         // USER/LOGNAME can never disagree with the faked uid.
         val effectiveUserName = if (userName == DEFAULT_GUEST_USER) identity.name else userName
-        // §1.193 (2026-11-13 cross-distro audit): fake-root (`-0`) launches
+        //  (2026-11-13 cross-distro audit): fake-root (`-0`) launches
         // never use PRoot's seccomp syscall acceleration.
         //
         // PRoot's seccomp fast path intercepts `open`/`openat` and re-injects
@@ -321,7 +333,7 @@ class PRootLauncher @Inject constructor(
                 // "the user's shell" behave like a normal Linux session.
                 "SHELL" to (shellPathForEnv ?: identity.shell),
                 "TERM" to "xterm-256color",
-                // §26.2 (terminal audit): the terminal module's emulator is a full
+                //  (terminal audit): the terminal module's emulator is a full
                 // truecolour implementation — TextStyle carries
                 // CHARACTER_ATTRIBUTE_TRUECOLOR_FOREGROUND/_BACKGROUND and
                 // TextStyle.encode has a 24-bit path — but `TERM` alone cannot
@@ -339,7 +351,7 @@ class PRootLauncher @Inject constructor(
                 // truecolour). Host-owned keys exist to protect Linexa's own
                 // proot/tmux plumbing, and this touches none of it.
                 "COLORTERM" to "truecolor",
-                // F-10 (2026-08-25 audit): C.UTF-8, not en_US.UTF-8. The stock
+                //  (2026-08-25 audit): C.UTF-8, not en_US.UTF-8. The stock
                 // Debian/Ubuntu rootfs archives ship NO generated locales
                 // (`locales` is not installed), so asserting en_US.UTF-8 made
                 // every locale-aware guest binary fall back to C/POSIX while
@@ -359,7 +371,7 @@ class PRootLauncher @Inject constructor(
     }
 
     /**
-     * §1.51 (Issue 6 audit, 2026-08-03): the deliberate bind-mount list.
+     *  (Issue 6 audit, 2026-08-03): the deliberate bind-mount list.
      *
      * Every mount below is a host bind — PRoot exposes the *host's* live
      * filesystem so the guest sees real device nodes, kernel interfaces,
@@ -383,7 +395,7 @@ class PRootLauncher @Inject constructor(
      *   app-specific mount. Bound only when the directory exists so the
      *   flags stay identical across fresh installs (PRoot accepts binds to
      *   nonexistent sources, but a missing mount source makes the guest
-     *   path appear empty; skipping keeps behavior predictable). §1.82:
+     *  path appear empty; skipping keeps behavior predictable).:
      *   additionally gated on the workspace's Shared Storage feature toggle
      *   by the caller — when the user disables it the bind is dropped even
      *   if the directory exists, so the feature toggle is real, not just a
@@ -392,13 +404,13 @@ class PRootLauncher @Inject constructor(
      * Deliberately NOT bound: `/sdcard`/emulated storage directly (the
      * app's shared folder is the sandboxed, permission-scoped surface),
      * and no per-distro extras — Alpine/Debian/Ubuntu/Arch/Fedora all boot
-     * a login shell with this set, per the supported-distro list (§0).
+     * a login shell with this set, per the supported-distro list.
      * Add a new bind only when a concrete on-device failure demonstrates
      * the need, and update this comment when you do.
      *
-     * ── §1.190: bionic-linked guest binaries are NOT supported ───────────
+     * bionic-linked guest binaries are NOT supported ───────────
      *
-     * Every guest in §0 is glibc (or musl, on Alpine). A rootfs containing
+     * Every guest in is glibc (or musl, on Alpine). A rootfs containing
      * *bionic*-linked binaries — an Android system image, a Termux prefix
      * copied into a rootfs — will not boot under this bind set, and that is
      * a deliberate non-goal, not a bug to be filed.
@@ -421,7 +433,7 @@ class PRootLauncher @Inject constructor(
      *    exec then emits `linker: Warning: failed to find generated linker
      *    configuration from "/linkerconfig/ld.config.txt"` on stderr,
      *    which corrupts a terminal session's output stream.
-     * 4. The §1.190 guest-launch env carries a host `LD_LIBRARY_PATH`
+     * 4. The guest-launch env carries a host `LD_LIBRARY_PATH`
      *    (see `BootstrapManager.guestLaunchEnv` for why it cannot be
      *    dropped). A bionic guest *does* consult it and then fails to
      *    resolve its own libraries.
@@ -438,7 +450,7 @@ class PRootLauncher @Inject constructor(
     }
 
     /**
-     * F-5: the `-b {rootfs}/dev/shm:/dev/shm` bind source, or null when the
+     * the `-b {rootfs}/dev/shm:/dev/shm` bind source, or null when the
      * rootfs has no /dev/shm directory (yet) — see the call site in
      * [buildLaunchSpec] for why this must be a real directory and why the
      * bind is placed directly after `-b /dev`.
@@ -450,7 +462,7 @@ class PRootLauncher @Inject constructor(
     }
 
     /**
-     * R-5: the `-b {rootfs}/run:/run` bind source, or null when the rootfs
+     * the `-b {rootfs}/run:/run` bind source, or null when the rootfs
      * has no /run directory (yet) — [GuestRootfsInitializer.ensureGuestRun]
      * creates it. Fail-open like [devShmBindMount].
      */
@@ -461,7 +473,31 @@ class PRootLauncher @Inject constructor(
     }
 
     /**
-     * R-6: the list of `(guestPath, hostSource)` pairs for /proc bind-overs.
+     * EX-2026-12-14-2: the `-b {rootfs}/run/.linexa/sys-empty/power_supply
+     * :/sys/class/power_supply` mask source, or null when the rootfs cannot
+     * host an empty directory (no /run, a file in the way, read-only tree).
+     *
+     * The directory is created on demand inside the rootfs's own /run — the
+     * same writable 1777 area the /run bind already needs. It contains
+     * nothing, so the guest sees "no battery" instead of the EACCES that made
+     * btop 1.2.3 abort. Fail-open like [devShmBindMount] and [runBindMount]:
+     * when it cannot be prepared, the bind is omitted and the previous view
+     * is kept.
+     */
+    private fun sysPowerSupplyMaskBind(rootfsPath: String): String? {
+        // Only prepare the mask inside an existing guest /run. Creating /run
+        // here would bypass ensureGuestRun's 1777 mode verification and could
+        // leave a normal-user session unable to write it.
+        val run = File(File(rootfsPath), "run")
+        if (!run.isDirectory) return null
+        val mask = File(run, ".linexa/sys-empty/power_supply")
+        if (!mask.isDirectory && !runCatching { mask.mkdirs() }.getOrDefault(false)) return null
+        if (!mask.isDirectory) return null
+        return "${mask.absolutePath}:/sys/class/power_supply"
+    }
+
+    /**
+     * the list of `(guestPath, hostSource)` pairs for /proc bind-overs.
      *
      * Each pair is a single `-b hostSource:guestPath` argv token that overlays
      * a static snapshot file from the rootfs's `/proc/` over the guest's
@@ -495,7 +531,7 @@ class PRootLauncher @Inject constructor(
         return flat + nested
     }
 
-    // ── tmux-backed persistent sessions (§1.20 SessionManager v2) ─────────
+    // ── tmux-backed persistent sessions (SessionManager v2) ─────────
     //
     // Design note on *where* tmux runs: tmux wraps PRoot from the outside —
     // `tmux new-session ... <libproot.so> -r <rootfs> ... /bin/bash` — not
@@ -504,7 +540,7 @@ class PRootLauncher @Inject constructor(
     // inside the guest rootfs needs tmux installed; a stock Debian/Ubuntu/
     // Fedora minimal rootfs image very likely doesn't ship it.
     //
-    // §1.76: tmux is NOT on the startup path anymore. The pty child used to
+    // tmux is NOT on the startup path anymore. The pty child used to
     // be the tmux *client*, which exits 0 right after the server accepts the
     // session, closing the pty with it (the terminal showed "[exited]").
     // Launch now execs proot directly (PTY → proot → bash --login), matching
@@ -515,20 +551,20 @@ class PRootLauncher @Inject constructor(
     // reattach") still apply if that feature is ever wired back in: a live
     // server on the socket is attached, otherwise a fresh one is created.
 
-    /** §1.43: Path to the tmux binary — executed from nativeLibraryDir (same SELinux reason as proot). */
+    /** Path to the tmux binary — executed from nativeLibraryDir (same SELinux reason as proot). */
     val tmuxBinaryPath: String
         get() = File(application.applicationInfo.nativeLibraryDir, "lib__bin__tmux__.so").absolutePath
 
     /**
      * Whether persistent sessions are available. False until a real tmux
-     * binary is bundled (it is, as of §1.26) — deliberately a runtime file
+     * binary is bundled (it is, as of) — deliberately a runtime file
      * check, not a build flag, so the app degrades to plain-shell behavior
      * rather than failing to start if the binary is ever missing/removed.
      */
     val isTmuxAvailable: Boolean
         get() = File(tmuxBinaryPath).exists()
 
-    /** Per-workspace tmux control socket (§1.58: shared with [tmuxKillServerArgs]). */
+    /** Per-workspace tmux control socket (shared with [tmuxKillServerArgs]). */
     fun tmuxSocketPath(workspaceId: String): String {
         val dir = File(application.filesDir, "workspaces/$workspaceId")
         dir.mkdirs()
@@ -537,7 +573,7 @@ class PRootLauncher @Inject constructor(
 
     /**
      * Args (without executable) to tear down the workspace's persistent tmux
-     * server. §1.58: stopping a pty only kills the tmux client; this is how a
+     * server.: stopping a pty only kills the tmux client; this is how a
      * stop actually stops the detached server and the guest shell inside it.
      * Harmless when no server is running.
      */
@@ -550,7 +586,7 @@ class PRootLauncher @Inject constructor(
      * instead of running the shell directly. Only called when
      * [isTmuxAvailable] — callers should check that first.
      *
-     * Transformation spec §9 (per-terminal persistence): [terminalId] keys
+     * Transformation spec (per-terminal persistence): [terminalId] keys
      * the session name ([TmuxPersist.sessionNameFor]) — every terminal of a
      * persistence-enabled workspace gets its OWN tmux session on the
      * workspace's socket, and a re-opened terminal id reattaches to its
@@ -580,7 +616,7 @@ class PRootLauncher @Inject constructor(
         const val TMUX_SESSION_NAME = TmuxPersist.DEFAULT_SESSION_NAME
 
         /**
-         * R-1 (2026-08-26 runtime parity audit): the kernel release string
+         *  (2026-08-26 runtime parity audit): the kernel release string
          * PRoot reports for the guest when `--kernel-release` is set. Parsed
          * by glibc `uname()` into the `release` field of `struct utsname`,
          * which is what `uname -r` and `uname -a` print. The full `uname -a`
@@ -604,7 +640,7 @@ class PRootLauncher @Inject constructor(
         const val SPOOFED_KERNEL_RELEASE: String = "6.1.0-linexa"
 
         /**
-         * R-6 baseline set PLUS the 2026-08-27 conditional fallbacks that
+         *  baseline set PLUS the 2026-08-27 conditional fallbacks that
          * live as flat files in `{rootfs}/proc/` (`cpuinfo` / `meminfo` /
          * `swaps`, emitted ONLY where the native path probes unreadable —
          * on devices where passthrough is readable, nothing changes and the
@@ -643,7 +679,7 @@ class PRootLauncher @Inject constructor(
         }
 
         /**
-         * F-8 (2026-08-25 audit): the comma-separated list of host-owned
+         *  (2026-08-25 audit): the comma-separated list of host-owned
          * environment variables the vendored PRoot (patch
          * `third_party/proot/0004-guest-env-filter.patch`) scrubs from the tracee's
          * environment at execve time — but ONLY when the value is still
@@ -659,7 +695,7 @@ class PRootLauncher @Inject constructor(
          * `PRootLauncherGuestEnvFilterTest.coversEveryHostEnvKey` enforces
          * that mechanically.
          *
-         * Pre-release audit fix (2026-09-02): `PROOT_NO_SECCOMP` (the §1.50
+         * Pre-release audit fix (2026-09-02): `PROOT_NO_SECCOMP` (the
          * fallback flag, host-owned) used to leak into the guest `env`, and
          * `LD_PRELOAD`/`LD_AUDIT` were added to HOST_ENV_KEYS as a loader
          * -injection guard — all three are listed here now, keeping the

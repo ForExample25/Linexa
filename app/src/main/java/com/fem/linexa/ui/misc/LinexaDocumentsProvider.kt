@@ -6,6 +6,7 @@ import android.database.MatrixCursor
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
@@ -13,10 +14,13 @@ import android.provider.DocumentsProvider
 import android.webkit.MimeTypeMap
 import androidx.annotation.StringRes
 import com.fem.linexa.R
+import com.fem.linexa.core.filesystem.AtomicTreeWriter
 import com.fem.linexa.core.filesystem.deleteRecursivelyAllowingReadOnly
 import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.domain.runtime.RuntimeState
+import com.fem.linexa.domain.filemanager.WorkspaceRootfsLocator
+import com.fem.linexa.domain.filemanager.followLinks
 import com.fem.linexa.domain.workspace.WorkspaceLaunchValidator
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.service.runtime.SessionManager
@@ -36,7 +40,7 @@ private const val MODE_READ_ONLY = "r"
 private val MODES_WRITE = setOf("w", "wt", "wa", "rw", "rwt")
 
 /**
- * P0-4 (2026-11-23): one child's sort inputs, captured **once**.
+ *  (2026-11-23): one child's sort inputs, captured **once**.
  *
  * The old comparator called `File.isDirectory` for every sort comparison —
  * O(n log n) `stat`s for a listing that needs n. This holder is filled by
@@ -51,7 +55,7 @@ internal data class ChildRow(
 )
 
 /**
- * P0-4: precompute each child's `(isDirectory, name)` then sort directories
+ * precompute each child's `(isDirectory, name)` then sort directories
  * first, by name — the same order the provider always produced, without
  * statting inside the comparator.
  */
@@ -61,8 +65,25 @@ internal fun orderChildRows(children: Array<File>): List<ChildRow> =
         .sortedWith(compareBy({ !it.isDirectory }, { it.name }))
 
 /**
+ * The children a SAF client is allowed to see.
+ *
+ * In-flight and abandoned `AtomicTreeWriter` staging files are implementation
+ * detail, not documents: hiding them keeps a Files-app copy from advertising
+ * a half-written `.linexa-import-<uuid>.tmp` beside its destination. The
+ * sweep reclaims debris left by a provider or app process that died before
+ * `onRelease`; it runs here because this is the one place that already pays
+ * for a directory listing, and it only touches exact staging names older than
+ * the writer's safety window.
+ */
+internal fun providerVisibleChildren(directory: File): List<File> {
+    val children = directory.listFiles().orEmpty()
+    AtomicTreeWriter.sweepStaleTemps(directory, children)
+    return children.filterNot { AtomicTreeWriter.isStagingName(it.name) }
+}
+
+/**
  * SAF [DocumentsProvider] exposing Linexa's on-disk state to the system
- * file manager (§1.74, reworked for issue #8, 2026-09-03).
+ * file manager (reworked for issue #8, 2026-09-03).
  *
  * ## What changed for issue #8, and why
  *
@@ -106,15 +127,23 @@ internal fun orderChildRows(children: Array<File>): List<ChildRow> =
  * filesystem call, so a SAF client cannot escape a root with a crafted
  * name, and a create can never follow a symlink out of the workspace.
  *
- * **Live-workspace rule (2026-11-13, OPT-SEC-001):** every mutation goes
- * through [requireMutable]/[WorkspaceMutationPolicy]. A workspace whose
- * runtime is `Starting`, `Running` or `Stopping` refuses create, delete,
- * rename and writable open calls under its rootfs; reads stay available.
- * The rootfs root itself is never mutable through SAF, active or not —
- * deleting it here would orphan the database row and turn a healthy
- * workspace into `Broken`; the app's Delete action is the coordinated path.
+ * **Live-workspace rule (2026-12 rework):** every mutation goes through
+ * [requireMutable]/[WorkspaceMutationPolicy]. While a workspace is
+ * `Starting`, `Running` or `Stopping`, user data (`/home`, `/root`, `/tmp`,
+ * `/var/tmp`, `/mnt/shared`) stays writable; `SYSTEM` paths and every PRoot
+ * bind mount are refused because the integrity classifier does not verify
+ * them live. The rootfs root itself is never deletable or renameable through
+ * SAF, active or not — doing so would orphan the database row and turn a
+ * healthy workspace into `Broken`; the app's Delete action is the coordinated
+ * path. Creates directly in the rootfs root are allowed only while stopped.
  * The `Public` root remains fully writable because it is the shared mount,
- * not the rootfs. Liveness failures fail closed.
+ * not the rootfs. Liveness and bind-mount failures fail closed.
+ *
+ * Writable documents are served through
+ * [AtomicDocumentWriteSession]/[AtomicTreeWriter] staging files. Those
+ * `.linexa-import-<uuid>.tmp` names are hidden from every listing, refused
+ * as create/rename names, and stale ones are swept opportunistically while
+ * their directory is listed.
  *
  * Two roots:
  *  - "Linexa": one entry per installed workspace whose DB status is Ready
@@ -156,9 +185,33 @@ class LinexaDocumentsProvider : DocumentsProvider() {
     @Volatile
     private var entryPoint: LinexaDocsEntryPoint? = null
 
+    /**
+     * Per-query memo for the two policy callbacks that otherwise hit the same
+     * workspace once per mutation flag per child row (a listing used to stat
+     * the rootfs and read SessionManager 3–4× per document). Binder calls are
+     * synchronous on one thread; a ThreadLocal keeps concurrent queries
+     * isolated and the scope dies with the query.
+     */
+    private class QueryContext {
+        val activeByWorkspace = HashMap<String, Boolean>()
+        val bindPrefixesByWorkspace = HashMap<String, List<String>>()
+    }
+
+    private val queryContext = ThreadLocal<QueryContext?>()
+
+    private fun <T> withQueryContext(block: () -> T): T {
+        val previous = queryContext.get()
+        queryContext.set(QueryContext())
+        try {
+            return block()
+        } finally {
+            queryContext.set(previous)
+        }
+    }
+
     override fun onCreate(): Boolean {
         appContext = context?.applicationContext
-        // LINEXA-PERF-008: warm the SAF workspace index before the first Binder
+        // warm the SAF workspace index before the first Binder
         // query so `queryChildDocuments` never has to wait on Room. `warm()` is
         // non-blocking by contract — it starts the cache's own IO collector —
         // and stays fail-open: Hilt may not be ready here, and the first query
@@ -170,8 +223,8 @@ class LinexaDocumentsProvider : DocumentsProvider() {
 
     // ── Roots ──────────────────────────────────────────────────────────
 
-    override fun queryRoots(projection: Array<out String>?): Cursor {
-        return cursor(projection, rootColumns) { c ->
+    override fun queryRoots(projection: Array<out String>?): Cursor = withQueryContext {
+        cursor(projection, rootColumns) { c ->
             addRootRow(
                 c,
                 LinexaDocumentsMapping.ROOT_CONTAINERS,
@@ -196,9 +249,9 @@ class LinexaDocumentsProvider : DocumentsProvider() {
         parentDocumentId: String,
         projection: Array<out String>?,
         sortOrder: String?
-    ): Cursor {
+    ): Cursor = withQueryContext {
         val decoded = decodeOrThrow(parentDocumentId)
-        return cursor(projection, documentColumns) { c ->
+        cursor(projection, documentColumns) { c ->
             when (decoded) {
                 is Decoded.ContainersRoot -> {
                     browsableWorkspacesOrEmpty().forEach { row ->
@@ -222,27 +275,28 @@ class LinexaDocumentsProvider : DocumentsProvider() {
         }
     }
 
-    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
-        val decoded = decodeOrThrow(documentId)
-        return cursor(projection, documentColumns) { c ->
-            when (decoded) {
-                is Decoded.ContainersRoot -> addDirRow(c, documentId, ROOT_TITLE_LINEXA, workspacesBaseDir())
-                is Decoded.PublicRoot -> addDirRow(
-                    c,
-                    documentId,
-                    localized(R.string.documents_provider_public_title, "Public"),
-                    publicSharedDir()
-                )
-                is Decoded.Workspace -> {
-                    val displayName = findBrowsableOrNull(decoded.workspaceId)?.displayName
-                        ?: decoded.workspaceId
-                    addDirRow(c, documentId, displayName, resolveRootfs(decoded.workspaceId))
+    override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
+        withQueryContext {
+            val decoded = decodeOrThrow(documentId)
+            cursor(projection, documentColumns) { c ->
+                when (decoded) {
+                    is Decoded.ContainersRoot -> addDirRow(c, documentId, ROOT_TITLE_LINEXA, workspacesBaseDir())
+                    is Decoded.PublicRoot -> addDirRow(
+                        c,
+                        documentId,
+                        localized(R.string.documents_provider_public_title, "Public"),
+                        publicSharedDir()
+                    )
+                    is Decoded.Workspace -> {
+                        val displayName = findBrowsableOrNull(decoded.workspaceId)?.displayName
+                            ?: decoded.workspaceId
+                        addDirRow(c, documentId, displayName, resolveRootfs(decoded.workspaceId))
+                    }
+                    is Decoded.ContainersFile -> addFileRow(c, documentId, resolveFile(documentId))
+                    is Decoded.PublicFile -> addFileRow(c, documentId, resolveFile(documentId))
                 }
-                is Decoded.ContainersFile -> addFileRow(c, documentId, resolveFile(documentId))
-                is Decoded.PublicFile -> addFileRow(c, documentId, resolveFile(documentId))
             }
         }
-    }
 
     override fun getDocumentType(documentId: String): String {
         val decoded = decodeOrThrow(documentId)
@@ -274,22 +328,48 @@ class LinexaDocumentsProvider : DocumentsProvider() {
         // Pre-release audit fix (2026-09-02, security S9): [resolveFile]
         // validates containment on the CANONICAL path; opening the canonical
         // file keeps that TOCTOU window closed for reads and writes alike.
-        val pfdMode = when {
-            !isWrite -> ParcelFileDescriptor.MODE_READ_ONLY
-            mode == "wa" ->
-                ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_APPEND
-            mode == "rw" ->
-                ParcelFileDescriptor.MODE_READ_WRITE or ParcelFileDescriptor.MODE_CREATE
-            else -> // "w", "wt", "rwt"
-                ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or
-                    ParcelFileDescriptor.MODE_TRUNCATE
+        if (!isWrite) {
+            return try {
+                ParcelFileDescriptor.open(file.canonicalFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            } catch (e: IOException) {
+                throw notFound(R.string.saf_error_cannot_open, documentId, e.detail())
+            }
         }
+        // Append is additive by definition and a proxy descriptor cannot
+        // reproduce MODE_APPEND's "write lands at EOF" semantics; keep it a
+        // direct descriptor (the only mode where a partial write is not a
+        // truncated document).
+        if (mode == "wa") {
+            return try {
+                ParcelFileDescriptor.open(
+                    file.canonicalFile,
+                    ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_APPEND
+                )
+            } catch (e: IOException) {
+                throw notFound(R.string.saf_error_cannot_open, documentId, e.detail())
+            }
+        }
+        // Every truncating/partial write goes through staging: the destination
+        // name never exposes a half-copied file (see AtomicDocumentWriteSession).
         return try {
-            val opened = ParcelFileDescriptor.open(file.canonicalFile, pfdMode)
-            if (isWrite) notifyChanged(documentId)
-            opened
+            val root = rootOf(documentId)
+            val guestPath = guestPathOf(documentId)
+            AtomicDocumentWriteSession.newDescriptor(
+                storageManager = requireAppContext()
+                    .getSystemService(StorageManager::class.java),
+                root = root,
+                guestPath = guestPath,
+                copyExisting = mode == "rw",
+                onReleased = { notifyChanged(documentId) }
+            )
         } catch (e: IOException) {
             throw notFound(R.string.saf_error_cannot_open, documentId, e.detail())
+        } catch (e: SecurityException) {
+            throw notFound(
+                R.string.saf_error_cannot_open,
+                documentId,
+                e.message ?: e.javaClass.simpleName
+            )
         }
     }
 
@@ -407,6 +487,12 @@ class LinexaDocumentsProvider : DocumentsProvider() {
             else -> throw notFound(R.string.saf_error_not_under_root, documentId)
         }
         val candidate = segments.fold(root) { acc, segment -> File(acc, segment) }
+        // Staging files are the provider's private write buffers. Even a
+        // client that guessed the UUID-shaped id gets "not found" instead of
+        // a handle it could read or truncate mid-install.
+        if (AtomicTreeWriter.isStagingName(candidate.name)) {
+            throw notFound(R.string.saf_error_does_not_exist, documentId)
+        }
         checkContained(candidate, root, documentId)
         if (!candidate.exists()) {
             throw notFound(R.string.saf_error_does_not_exist, documentId)
@@ -452,13 +538,104 @@ class LinexaDocumentsProvider : DocumentsProvider() {
      * filesystem call. One helper so the policy cannot drift between methods.
      */
     private fun requireMutable(documentId: String, mutation: WorkspaceMutationPolicy.Mutation) {
-        val decision = WorkspaceMutationPolicy.check(documentId, mutation, ::isWorkspaceActive)
+        val decision = WorkspaceMutationPolicy.check(
+            documentId = documentId,
+            mutation = mutation,
+            liveness = ::isWorkspaceActive,
+            // Enforcement also follows symlinks; the listing flags below stay
+            // lexical so that browsing a folder does not stat every child.
+            bindMounts = { workspaceId, segments ->
+                isBindMounted(workspaceId, segments) || linksIntoBindMount(workspaceId, segments)
+            }
+        )
         if (decision is WorkspaceMutationPolicy.Decision.Refused) {
             throw FileNotFoundException(
                 appContext?.let(decision::localizedReason) ?: decision.reason
             )
         }
     }
+
+    /** Whether [mutation] is currently permitted (used to advertise flags). */
+    private fun mutationAllowed(
+        documentId: String,
+        mutation: WorkspaceMutationPolicy.Mutation
+    ): Boolean = WorkspaceMutationPolicy.check(
+        documentId = documentId,
+        mutation = mutation,
+        liveness = ::isWorkspaceActive,
+        bindMounts = ::isBindMounted
+    ) is WorkspaceMutationPolicy.Decision.Allowed
+
+    /**
+     * True when the path is served by a PRoot bind mount this layer cannot
+     * write (`/proc`, `/sys`, `/dev`, `/run`, or a `launch.bindMounts`
+     * destination). `/mnt/shared` is excluded because the provider maps it to
+     * the real external folder. Fails closed: an unresolvable workspace is
+     * treated as bind-mounted so a race cannot open a host-side shadow write.
+     */
+    private fun isBindMounted(workspaceId: String, relativeSegments: List<String>): Boolean {
+        if (relativeSegments.isEmpty()) return false
+        val guest = "/" + relativeSegments.joinToString("/")
+        return try {
+            val ctx = queryContext.get()
+            val cached = ctx?.bindPrefixesByWorkspace?.get(workspaceId)
+            val prefixes = if (cached != null) {
+                cached
+            } else {
+                dependencies().workspaceRootfsLocator()
+                    .viewFor(workspaceId)
+                    ?.excludedGuestPrefixes
+                    .orEmpty()
+                    .also { ctx?.bindPrefixesByWorkspace?.put(workspaceId, it) }
+            }
+            prefixes.any { prefix ->
+                val normalized = prefix.trimEnd('/')
+                normalized.isNotEmpty() &&
+                    normalized != LinexaDocumentsMapping.SHARED_GUEST_PATH &&
+                    (guest == normalized || guest.startsWith("$normalized/"))
+            }
+        } catch (e: Exception) {
+            Logger.w(tag, "bind-mount check failed for $guest — refusing mutation: ${e.message}")
+            true
+        }
+    }
+
+    /**
+     * True when a symlink inside the rootfs leads this path into a bind mount.
+     * The provider works on canonical files, so the write would land in the
+     * hidden rootfs directory under the mount (`/mnt/shared` included: only a
+     * path that *names* it is mapped to the real folder). Fails closed.
+     */
+    private fun linksIntoBindMount(workspaceId: String, relativeSegments: List<String>): Boolean {
+        if (relativeSegments.isEmpty()) return false
+        val guest = "/" + relativeSegments.joinToString("/")
+        val shared = LinexaDocumentsMapping.SHARED_GUEST_PATH
+        if (guest == shared || guest.startsWith("$shared/")) return false
+        return try {
+            val view = dependencies().workspaceRootfsLocator().viewFor(workspaceId) ?: return false
+            val resolved = view.followLinks(guest, followFinal = true)
+            resolved != guest && view.excludedGuestPrefixes.any { prefix ->
+                val normalized = prefix.trimEnd('/')
+                normalized.isNotEmpty() &&
+                    (resolved == normalized || resolved.startsWith("$normalized/"))
+            }
+        } catch (e: Exception) {
+            Logger.w(tag, "link check failed for $guest — refusing mutation: ${e.message}")
+            true
+        }
+    }
+
+    /**
+     * The guest path of a document id, expressed the way
+     * [com.fem.linexa.core.filesystem.AtomicTreeWriter] expects (absolute
+     * inside the document's own containment root).
+     */
+    private fun guestPathOf(documentId: String): String =
+        when (val decoded = decodeOrThrow(documentId)) {
+            is Decoded.ContainersFile -> "/" + decoded.relativeSegments.joinToString("/")
+            is Decoded.PublicFile -> "/" + decoded.relativeSegments.joinToString("/")
+            else -> throw notFound(R.string.saf_error_not_under_root, documentId)
+        }
 
     /**
      * The authoritative liveness query. [SessionManager] is a singleton and
@@ -468,14 +645,20 @@ class LinexaDocumentsProvider : DocumentsProvider() {
      * mutation is refused. A stale `Running` merely makes the user stop the
      * workspace; a stale `Stopped` would delete a live rootfs.
      */
-    private fun isWorkspaceActive(workspaceId: String): Boolean = try {
-        when (dependencies().sessionManager().getState(workspaceId)) {
-            is RuntimeState.Running, is RuntimeState.Starting, is RuntimeState.Stopping -> true
-            else -> false
+    private fun isWorkspaceActive(workspaceId: String): Boolean {
+        val ctx = queryContext.get()
+        ctx?.activeByWorkspace?.get(workspaceId)?.let { return it }
+        val active = try {
+            when (dependencies().sessionManager().getState(workspaceId)) {
+                is RuntimeState.Running, is RuntimeState.Starting, is RuntimeState.Stopping -> true
+                else -> false
+            }
+        } catch (e: Exception) {
+            Logger.w(tag, "liveness check failed for $workspaceId — refusing mutation: ${e.message}")
+            true
         }
-    } catch (e: Exception) {
-        Logger.w(tag, "liveness check failed for $workspaceId — refusing mutation: ${e.message}")
-        true
+        ctx?.activeByWorkspace?.put(workspaceId, active)
+        return active
     }
 
     /** Parent document id for observer notification; null for a virtual root. */
@@ -518,7 +701,8 @@ class LinexaDocumentsProvider : DocumentsProvider() {
     private fun validateDisplayName(raw: String): String {
         val name = raw.trim()
         if (name.isEmpty() || name == "." || name == ".." ||
-            name.contains('/') || name.contains('\\') || name.any { it.isISOControl() }
+            name.contains('/') || name.contains('\\') || name.any { it.isISOControl() } ||
+            AtomicTreeWriter.isStagingName(name)
         ) {
             throw notFound(R.string.saf_error_invalid_name, raw)
         }
@@ -555,7 +739,7 @@ class LinexaDocumentsProvider : DocumentsProvider() {
         FileNotFoundException(requireAppContext().linexaString(messageRes, *args))
 
     /** IOException detail without smuggling a literal "null" into a UI message. */
-    private fun IOException.detail(): String = message ?: javaClass.simpleName
+    private fun Throwable.detail(): String = message ?: javaClass.simpleName
 
     /** {externalFilesDir}/shared — same location PRootLauncher binds as /mnt/shared. */
     private fun publicSharedDir(): File =
@@ -571,7 +755,7 @@ class LinexaDocumentsProvider : DocumentsProvider() {
     // ── Workspace listing (DB + disk truth, like RuntimeService) ────────
 
     /**
-     * P0-4: the provider-owned workspace index. Constructed lazily because
+     * the provider-owned workspace index. Constructed lazily because
      * ContentProvider queries may precede Hilt readiness; every failure
      * inside the cache stays fail-open (empty-but-valid listing, issue #8).
      */
@@ -586,7 +770,7 @@ class LinexaDocumentsProvider : DocumentsProvider() {
             return BrowsableWorkspaceCache(
                 repository = deps.workspaceRepository(),
                 validator = deps.workspaceLaunchValidator(),
-                // LINEXA-PERF-008: a client that queried before the collector's
+                // a client that queried before the collector's
                 // first emission gets an empty listing for that one call; this
                 // tells the resolver to re-query the Containers directory
                 // instead of leaving the view empty until the user navigates.
@@ -596,7 +780,7 @@ class LinexaDocumentsProvider : DocumentsProvider() {
     }
 
     /**
-     * P0-4: the cache itself is fail-open for repository/disk failures, but
+     * the cache itself is fail-open for repository/disk failures, but
      * resolving the Hilt entry point can still throw (a query before Hilt is
      * ready, or a construction failure). The pre-cache listing helper caught
      * every such failure and returned an empty-but-valid listing (issue #8);
@@ -664,20 +848,50 @@ class LinexaDocumentsProvider : DocumentsProvider() {
             .add(Root.COLUMN_AVAILABLE_BYTES, availableBytes)
     }
 
-    private fun dirFlags(): Int =
-        Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE or
-            Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_WRITE
+    /**
+     * Capability flags are computed from the SAME policy the mutations
+     * enforce. Before this, every directory advertised create/write even when
+     * `createDocument` would refuse it, so DocumentsUI offered destinations
+     * that failed at the last step. A running workspace's system folders now
+     * advertise no write capability at all, while `/home` and `/tmp` still do.
+     */
+    private fun dirFlags(documentId: String): Int {
+        var flags = 0
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.CREATE)) {
+            flags = flags or Document.FLAG_DIR_SUPPORTS_CREATE
+        }
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.DELETE)) {
+            flags = flags or Document.FLAG_SUPPORTS_DELETE
+        }
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.RENAME)) {
+            flags = flags or Document.FLAG_SUPPORTS_RENAME
+        }
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.WRITE)) {
+            flags = flags or Document.FLAG_SUPPORTS_WRITE
+        }
+        return flags
+    }
 
-    private fun fileFlags(): Int =
-        Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE or
-            Document.FLAG_SUPPORTS_RENAME
+    private fun fileFlags(documentId: String): Int {
+        var flags = 0
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.WRITE)) {
+            flags = flags or Document.FLAG_SUPPORTS_WRITE
+        }
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.DELETE)) {
+            flags = flags or Document.FLAG_SUPPORTS_DELETE
+        }
+        if (mutationAllowed(documentId, WorkspaceMutationPolicy.Mutation.RENAME)) {
+            flags = flags or Document.FLAG_SUPPORTS_RENAME
+        }
+        return flags
+    }
 
     private fun addDirRow(c: MatrixCursor, documentId: String, displayName: String, dir: File) {
         c.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, documentId)
             .add(Document.COLUMN_DISPLAY_NAME, displayName)
             .add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
-            .add(Document.COLUMN_FLAGS, dirFlags())
+            .add(Document.COLUMN_FLAGS, dirFlags(documentId))
             .add(Document.COLUMN_SIZE, 0L)
             .add(Document.COLUMN_LAST_MODIFIED, dir.lastModified())
     }
@@ -687,13 +901,13 @@ class LinexaDocumentsProvider : DocumentsProvider() {
             .add(Document.COLUMN_DOCUMENT_ID, documentId)
             .add(Document.COLUMN_DISPLAY_NAME, file.name)
             .add(Document.COLUMN_MIME_TYPE, mimeTypeOf(file))
-            .add(Document.COLUMN_FLAGS, fileFlags())
+            .add(Document.COLUMN_FLAGS, fileFlags(documentId))
             .add(Document.COLUMN_SIZE, if (file.isDirectory) 0L else file.length())
             .add(Document.COLUMN_LAST_MODIFIED, file.lastModified())
     }
 
     private fun addChildRows(c: MatrixCursor, dir: File, parentDocumentId: String) {
-        val children = dir.listFiles() ?: return
+        val children = providerVisibleChildren(dir).toTypedArray()
         orderChildRows(children).forEach { row ->
             val childId = LinexaDocumentsMapping.childDocumentId(parentDocumentId, row.name)
             if (row.isDirectory) {
@@ -704,11 +918,22 @@ class LinexaDocumentsProvider : DocumentsProvider() {
         }
     }
 
+    /**
+     * MIME type for a file. `MimeTypeMap` is the platform's own extension map
+     * (it covers images, audio, video, archives and documents), but it misses
+     * a number of formats common in a Linux workspace. Those get an explicit
+     * entry so the Files app and document pickers do not treat a `.mkv`, `.7z`
+     * or `.apk` as an opaque `application/octet-stream` — a wrong MIME makes
+     * Android refuse to hand the file to the right app.
+     */
     private fun mimeTypeOf(file: File): String {
         if (file.isDirectory) return Document.MIME_TYPE_DIR
+        val lower = file.name.lowercase()
+        FALLBACK_MIME[lower]?.let { return it }
         val extension = file.extension.lowercase()
         if (extension.isEmpty()) return "application/octet-stream"
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: FALLBACK_MIME[extension]
             ?: "application/octet-stream"
     }
 
@@ -720,6 +945,42 @@ class LinexaDocumentsProvider : DocumentsProvider() {
     }
 
     companion object {
+        /**
+         * Types `MimeTypeMap` does not know but a Linux workspace frequently
+         * contains. Keys are either full lower-cased names (for multi-dot
+         * names such as `archive.tar.gz`) or bare extensions.
+         */
+        private val FALLBACK_MIME: Map<String, String> = mapOf(
+            "tar.gz" to "application/gzip",
+            "tgz" to "application/gzip",
+            "xz" to "application/x-xz",
+            "zst" to "application/zstd",
+            "7z" to "application/x-7z-compressed",
+            "rar" to "application/vnd.rar",
+            "deb" to "application/vnd.debian.binary-package",
+            "rpm" to "application/x-rpm",
+            "apk" to "application/vnd.android.package-archive",
+            "iso" to "application/x-iso9660-image",
+            "img" to "application/octet-stream",
+            "mkv" to "video/x-matroska",
+            "flac" to "audio/flac",
+            "opus" to "audio/opus",
+            "m4a" to "audio/mp4",
+            "webm" to "video/webm",
+            "toml" to "application/toml",
+            "yaml" to "application/yaml",
+            "yml" to "application/yaml",
+            "service" to "text/plain",
+            "conf" to "text/plain",
+            "log" to "text/plain",
+            "sh" to "application/x-sh",
+            "py" to "text/x-python",
+            "kt" to "text/x-kotlin",
+            "rs" to "text/x-rust",
+            "sqlite" to "application/vnd.sqlite3",
+            "db" to "application/vnd.sqlite3"
+        )
+
         /**
          * Issue #8: the project entry's name in the Android Files app — the
          * app's own name, per the requirement ("Linexa or Linexa Project —
@@ -752,5 +1013,6 @@ interface LinexaDocsEntryPoint {
     fun workspaceRepository(): WorkspaceRepository
     fun workspaceLaunchValidator(): WorkspaceLaunchValidator
     fun workspaceFileManager(): WorkspaceFileManager
+    fun workspaceRootfsLocator(): WorkspaceRootfsLocator
     fun sessionManager(): SessionManager
 }

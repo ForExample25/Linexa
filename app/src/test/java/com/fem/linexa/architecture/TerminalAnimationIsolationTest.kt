@@ -10,7 +10,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 
 /**
- * Phase 1 regression guard — terminal rendering stays animation-free.
+ *  regression guard — terminal rendering stays animation-free.
  *
  * The terminal is an `AndroidView` hosted by Compose. Wrapping it in
  * `AnimatedVisibility`/`AnimatedContent`, or animating its container's alpha,

@@ -4,7 +4,7 @@ import com.fem.linexa.domain.runtime.RuntimeState
 import java.time.Instant
 
 /**
- * Tracks the state of a running Workspace's PRoot process (§1.5).
+ * Tracks the state of a running Workspace's PRoot process.
  * One RuntimeSession per active Workspace, owned by SessionManager.
  *
  * The pre-transformation `process: Process?` field is gone: it was never

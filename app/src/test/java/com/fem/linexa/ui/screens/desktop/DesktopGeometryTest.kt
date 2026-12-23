@@ -7,9 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.125 — JVM tests for [DesktopGeometry].
+ * JVM tests for [DesktopGeometry].
  *
- * The pre-§1.125 geometry was a string constant, so there was nothing to test and
+ * The pre- geometry was a string constant, so there was nothing to test and
  * nothing to notice: every device was served 1280×720 and the viewer dutifully
  * letterboxed it. These assertions pin the parts that would silently regress —
  * the landscape flip, the memory ceiling, and the fallback that keeps a device
@@ -42,9 +42,9 @@ class DesktopGeometryTest {
         assertEquals("1000x1000", geometry)
     }
 
-    // ---- §16.5: what the measurement's TIMING can and cannot change ----
+    // what the measurement's TIMING can and cannot change ----
     //
-    // The audit's §4.2 hypothesis is that `xServerCommand()` reads the display
+    // The audit's hypothesis is that `xServerCommand` reads the display
     // metrics before DesktopScreen has put the window into fullscreen-landscape, and
     // that the resulting framebuffer is therefore shaped for the wrong window. The
     // ordering is real (DesktopViewModel sets Running only after Xvnc is up, and
@@ -60,7 +60,7 @@ class DesktopGeometryTest {
 
     @Test
     fun measuringBeforeTheWindowRotatesCannotChangeTheGeometry() {
-        // The orientation half of §4.2, refuted by construction: portrait metrics and
+        // The orientation half of, refuted by construction: portrait metrics and
         // the landscape metrics of the same display produce the identical framebuffer,
         // so reading them before the landscape request is not observable.
         assertEquals(
@@ -85,7 +85,7 @@ class DesktopGeometryTest {
 
     @Test
     fun measuringAnInsetReducedWindowDoesChangeTheAspectRatio() {
-        // The half of §4.2 that survives: if the metrics report a window whose long
+        // The half of that survives: if the metrics report a window whose long
         // edge has been shortened by the system bars, the framebuffer is shaped for
         // that shorter window and the viewer's contain-scale letterboxes the
         // difference for the whole session. 2277 = 2400 less ~123px of bars.
@@ -97,7 +97,7 @@ class DesktopGeometryTest {
             insetReduced
         )
         // And the difference is an aspect-ratio difference, i.e. exactly the thing
-        // §1.138's uniform scale exists to prevent — it preserves the ratio it is
+        // 's uniform scale exists to prevent — it preserves the ratio it is
         // GIVEN, so a wrong input cannot be detected downstream.
         assertTrue(
             "the shapes must differ by more than the tolerance: $full vs $insetReduced",
@@ -128,7 +128,7 @@ class DesktopGeometryTest {
 
     @Test
     fun clampingPreservesTheDisplaysAspectRatio() {
-        // §1.138: the two ceilings used to be applied per-axis, which silently
+        // the two ceilings used to be applied per-axis, which silently
         // converted a 2800x1752 (1.598) display into 1920x1080 (1.778). The viewer
         // contain-scales, so the difference came back as a permanent bar.
         // 2026-09-05: the clamp itself now only engages beyond 4K, so the
@@ -146,7 +146,7 @@ class DesktopGeometryTest {
 
     @Test
     fun aTallPhoneGetsAFramebufferItsOwnShape() {
-        // The §1.138 headline case: 1080x2400 (20:9) used to yield 1920x1080 (16:9),
+        // The headline case: 1080x2400 (20:9) used to yield 1920x1080 (16:9),
         // leaving ~11% of a fullscreen desktop as black bars.
         val geometry = DesktopGeometry.geometryFor(1080, 2400)
         val displayAspect = 2400.0 / 1080.0
@@ -229,7 +229,7 @@ class DesktopGeometryTest {
 
     @Test
     fun theFallbackIsTheExactPreDecisionConstant() {
-        // The fallback's whole purpose is to be the pre-§1.125 behaviour.
+        // The fallback's whole purpose is to be the pre- behaviour.
         assertEquals("1280x720", DesktopGeometry.DEFAULT_GEOMETRY)
     }
 
@@ -260,7 +260,7 @@ class DesktopGeometryTest {
 
     @Test
     fun theXvncCommandKeepsSecurityTypesNone() {
-        // Safe *because of where it listens*: §1.83 starts it inside the
+        // Safe *because of where it listens*: starts it inside the
         // workspace's PRoot on host loopback, and the client is this app on the
         // same device. The DEFAULT keeps this pre-Desktop-Modes shape exactly;
         // the authenticated variant is opt-in via the securityArgs parameter —
@@ -327,7 +327,7 @@ class DesktopGeometryTest {
 
     @Test
     fun theXvncCommandContainsNoShellMetacharacters() {
-        // §1.14: the command reaches the guest through the daemon host's
+        // the command reaches the guest through the daemon host's
         // `/bin/sh -c 'exec …'`, so anything injectable here would be executed.
         val command = DesktopGeometry.xvncCommand(DesktopGeometry.geometryFor(1080, 2400))
         listOf(";", "&&", "||", "|", "`", "$(", ">", "<").forEach {
@@ -400,5 +400,98 @@ class DesktopGeometryTest {
         val command = DesktopGeometry.xvncCommand("1280x720", rfbPort = 5942, localhostSupported = false)
         assertTrue(command.contains("-rfbport 5942"))
         assertFalse(command.contains("-localhost"))
+    }
+
+    // ---- Smooth mode: percentage geometry scale (2026-12) ----
+
+    private val auto = com.fem.linexa.service.runtime.features.DesktopResolution.AUTO
+    private val p720 = com.fem.linexa.service.runtime.features.DesktopResolution.P720
+    private val p900 = com.fem.linexa.service.runtime.features.DesktopResolution.P900
+    private val p1080 = com.fem.linexa.service.runtime.features.DesktopResolution.P1080
+    private val s100 = com.fem.linexa.service.runtime.features.DesktopScale.P100
+    private val s75 = com.fem.linexa.service.runtime.features.DesktopScale.P75
+    private val s67 = com.fem.linexa.service.runtime.features.DesktopScale.P67
+
+    @Test
+    fun scale100IsTheIdentityForDisplayDerivedAndPresetGeometry() {
+        assertEquals(
+            DesktopGeometry.geometryFor(1600, 900),
+            DesktopGeometry.geometryFor(1600, 900, auto, s100)
+        )
+        assertEquals("1280x720", DesktopGeometry.geometryFor(1080, 2400, p720, s100))
+        assertEquals("1600x900", DesktopGeometry.geometryFor(1080, 2400, p900, s100))
+        assertEquals("1920x1080", DesktopGeometry.geometryFor(1080, 2400, p1080, s100))
+    }
+
+    @Test
+    fun scale75And67ScaleBothPresetAxesUniformly() {
+        // 720p × 0.75 = 960x540; 900p × 0.75 = 1200x675 -> 1200x674 even-down.
+        assertEquals("960x540", DesktopGeometry.geometryFor(1080, 2400, p720, s75))
+        assertEquals("1200x674", DesktopGeometry.geometryFor(1080, 2400, p900, s75))
+        assertEquals("1440x810", DesktopGeometry.geometryFor(1080, 2400, p1080, s75))
+        // 720p × 0.67 = 857.6x482.4 -> 856x482; 1080p × 0.67 = 1286.4x723.6 -> 1286x722.
+        assertEquals("856x482", DesktopGeometry.geometryFor(1080, 2400, p720, s67))
+        assertEquals("1286x722", DesktopGeometry.geometryFor(1080, 2400, p1080, s67))
+    }
+
+    @Test
+    fun scalePreservesTheAutoAspectRatioAndEvenAxes() {
+        // AUTO on a 20:9 phone is 2400x1080; both smooth percentages must keep
+        // that ratio (within tolerance) and both axes even.
+        listOf(s75, s67).forEach { scale ->
+            val geometry = DesktopGeometry.geometryFor(1080, 2400, auto, scale)
+            assertEquals("width even for $scale: $geometry", 0, widthOf(geometry) % 2)
+            assertEquals("height even for $scale: $geometry", 0, heightOf(geometry) % 2)
+            assertTrue(
+                "aspect ${aspectOf(geometry)} must stay near ${2400.0 / 1080.0} for $scale",
+                kotlin.math.abs(aspectOf(geometry) - (2400.0 / 1080.0)) / (2400.0 / 1080.0) <=
+                    DesktopGeometry.ASPECT_TOLERANCE + 0.01
+            )
+        }
+        assertEquals("1800x810", DesktopGeometry.geometryFor(1080, 2400, auto, s75))
+    }
+
+    @Test
+    fun scalingNeverDropsBelowTheUsableFloor() {
+        // A tiny display raised to 640x480 before scaling must not fall below
+        // the floor afterwards; the floor is applied uniformly so aspect holds.
+        listOf(s75, s67).forEach { scale ->
+            val geometry = DesktopGeometry.geometryFor(320, 240, auto, scale)
+            assertTrue(
+                "width $geometry must stay at least ${DesktopGeometry.MIN_WIDTH} for $scale",
+                widthOf(geometry) >= DesktopGeometry.MIN_WIDTH
+            )
+            assertTrue(
+                "height $geometry must stay at least ${DesktopGeometry.MIN_HEIGHT} for $scale",
+                heightOf(geometry) >= DesktopGeometry.MIN_HEIGHT
+            )
+            assertTrue(
+                "aspect ${aspectOf(geometry)} must remain ~4:3 for $scale",
+                kotlin.math.abs(aspectOf(geometry) - 4.0 / 3.0) / (4.0 / 3.0) <=
+                    DesktopGeometry.ASPECT_TOLERANCE + 0.01
+            )
+        }
+    }
+
+    @Test
+    fun scaleAlsoAppliesToTheUnusableDisplayFallback() {
+        // Fallback is the historical 1280x720; smooth mode still scales it so
+        // a device with no metrics gets the same smaller framebuffer trade.
+        assertEquals("960x540", DesktopGeometry.geometryFor(0, 1080, auto, s75))
+        assertEquals("856x482", DesktopGeometry.geometryFor(0, 1080, auto, s67))
+    }
+
+    @Test
+    fun scaleOrderIsScaleAfterPresetAndDisplayClamping() {
+        // The scale multiplies the chosen base geometry rather than running
+        // before clamping, so a preset cannot be overridden by display metrics.
+        assertEquals(
+            "1440x810",
+            DesktopGeometry.geometryFor(320, 240, p1080, s75)
+        )
+        assertEquals(
+            "2880x1620",
+            DesktopGeometry.geometryFor(5120, 2880, auto, s75)
+        )
     }
 }

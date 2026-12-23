@@ -5,9 +5,9 @@ import com.fem.linexa.core.logging.LogSink
 import com.fem.linexa.core.logging.Logger
 
 /**
- * §1.145: records the **thread** each log line was written on.
+ * records the **thread** each log line was written on.
  *
- * The §1.145 fix is a dispatch fix: no argv, no env, no ordering and no failure
+ * The fix is a dispatch fix: no argv, no env, no ordering and no failure
  * semantics change, only which thread each step of
  * [com.fem.linexa.service.runtime.container.PRootContainerRuntime.openTerminal]
  * runs on. That makes it exactly the kind of change every existing runtime test

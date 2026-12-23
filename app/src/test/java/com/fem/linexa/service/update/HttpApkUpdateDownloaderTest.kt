@@ -17,13 +17,15 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * The size/digest verification layer of [HttpApkUpdateDownloader], against
  * the REAL downloader ([HttpDistroDownloader]) and a scripted localhost
- * server — the two failure modes that matter for an installable file:
+ * server — the failure modes that matter for an installable file:
  *
- *   * a download whose bytes match the release's declared size AND
- *     GitHub-provided SHA-256 digest → success;
- *   * ANY mismatch (digest, size) → the file is DELETED and VERIFY is
- *     reported — a failed verification never leaves an installable-looking
- *     artifact behind.
+ *   * missing or malformed digest/size metadata fails closed BEFORE any
+ *     network request and deletes any stale destination;
+ *   * a complete download whose bytes match the release's declared size AND
+ *     SHA-256 digest succeeds;
+ *   * ANY mismatch (digest, size) after download → the file is DELETED and
+ *     VERIFY is reported — a failed verification never leaves an
+ *     installable-looking artifact behind.
  */
 class HttpApkUpdateDownloaderTest {
 
@@ -106,7 +108,7 @@ class HttpApkUpdateDownloaderTest {
                 name = "app-release.apk",
                 downloadUrl = server.url,
                 sizeBytes = 5000L, // release declared more than arrived
-                sha256Hex = null
+                sha256Hex = sha256(body) // valid digest so only size is wrong
             )
             val destination = File(dir, "update.apk")
 
@@ -116,6 +118,135 @@ class HttpApkUpdateDownloaderTest {
             val failure = outcome as ApkUpdateDownloader.Outcome.Failure
             assertEquals(ApkUpdateDownloader.FailureKind.VERIFY, failure.kind)
             assertFalse(destination.exists())
+            awaitServed(server, 1)
+        } finally {
+            server.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * `FakeHttpServer` counts a connection as served only after its bounded
+     * drain observes the client closing, so the counter can lag the
+     * downloader returning on a loaded host. Wait for it with the same
+     * bounded poll used by [com.fem.linexa.service.distro.HttpDistroDownloaderResumeTest].
+     */
+    private fun awaitServed(server: FakeHttpServer, expected: Int) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline && server.served < expected) {
+            Thread.sleep(20)
+        }
+        assertEquals("connections served by the scripted server", expected, server.served)
+    }
+
+    @Test
+    fun aMissingDigestIsRejectedBeforeAnyBytesAreFetchedAndDeletesStaleFile() = runTest(timeout = 60.seconds) {
+        val body = ByteArray(4096) { 'E'.code.toByte() }
+        val server = FakeHttpServer(listOf(FakeHttpServer.FakeResponse("200 OK", body = body)))
+        val dir = newDir()
+        try {
+            val asset = GithubReleaseAsset(
+                name = "app-release.apk",
+                downloadUrl = server.url,
+                sizeBytes = body.size.toLong(),
+                sha256Hex = null
+            )
+            val destination = File(dir, "update.apk").apply { writeText("stale partial") }
+
+            val outcome = downloader()
+                .download(asset, destination) { _, _ -> }
+
+            val failure = outcome as ApkUpdateDownloader.Outcome.Failure
+            assertEquals(ApkUpdateDownloader.FailureKind.VERIFY, failure.kind)
+            assertFalse("precheck failure must remove a stale destination", destination.exists())
+            assertTrue("missing digest must fail before the network", server.requests.isEmpty())
+            assertEquals(0, server.served)
+        } finally {
+            server.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aMalformedDigestIsRejectedBeforeAnyBytesAreFetched() = runTest(timeout = 60.seconds) {
+        val body = ByteArray(1024) { 'F'.code.toByte() }
+        val server = FakeHttpServer(listOf(FakeHttpServer.FakeResponse("200 OK", body = body)))
+        val dir = newDir()
+        try {
+            val asset = GithubReleaseAsset(
+                name = "app-release.apk",
+                downloadUrl = server.url,
+                sizeBytes = body.size.toLong(),
+                sha256Hex = "abc123"
+            )
+            val destination = File(dir, "update.apk")
+
+            val outcome = downloader()
+                .download(asset, destination) { _, _ -> }
+
+            val failure = outcome as ApkUpdateDownloader.Outcome.Failure
+            assertEquals(ApkUpdateDownloader.FailureKind.VERIFY, failure.kind)
+            assertFalse(destination.exists())
+            assertTrue(server.requests.isEmpty())
+            assertEquals(0, server.served)
+        } finally {
+            server.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aMissingDeclaredSizeIsRejectedBeforeAnyBytesAreFetched() = runTest(timeout = 60.seconds) {
+        val body = ByteArray(1024) { 'G'.code.toByte() }
+        val server = FakeHttpServer(listOf(FakeHttpServer.FakeResponse("200 OK", body = body)))
+        val dir = newDir()
+        try {
+            val asset = GithubReleaseAsset(
+                name = "app-release.apk",
+                downloadUrl = server.url,
+                sizeBytes = null,
+                sha256Hex = sha256(body)
+            )
+            val destination = File(dir, "update.apk")
+
+            val outcome = downloader()
+                .download(asset, destination) { _, _ -> }
+
+            assertEquals(
+                ApkUpdateDownloader.FailureKind.VERIFY,
+                (outcome as ApkUpdateDownloader.Outcome.Failure).kind
+            )
+            assertFalse(destination.exists())
+            assertTrue(server.requests.isEmpty())
+        } finally {
+            server.shutdown()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aNonPositiveDeclaredSizeIsRejectedBeforeAnyBytesAreFetched() = runTest(timeout = 60.seconds) {
+        val body = ByteArray(1024) { 'H'.code.toByte() }
+        val server = FakeHttpServer(listOf(FakeHttpServer.FakeResponse("200 OK", body = body)))
+        val dir = newDir()
+        try {
+            val asset = GithubReleaseAsset(
+                name = "app-release.apk",
+                downloadUrl = server.url,
+                sizeBytes = 0L,
+                sha256Hex = sha256(body)
+            )
+            val destination = File(dir, "update.apk")
+
+            val outcome = downloader()
+                .download(asset, destination) { _, _ -> }
+
+            assertEquals(
+                ApkUpdateDownloader.FailureKind.VERIFY,
+                (outcome as ApkUpdateDownloader.Outcome.Failure).kind
+            )
+            assertFalse(destination.exists())
+            assertTrue(server.requests.isEmpty())
         } finally {
             server.shutdown()
             dir.deleteRecursively()
@@ -130,7 +261,8 @@ class HttpApkUpdateDownloaderTest {
             val asset = GithubReleaseAsset(
                 name = "app-release.apk",
                 downloadUrl = server.url,
-                sizeBytes = 4096L
+                sizeBytes = 4096L,
+                sha256Hex = sha256(ByteArray(4096))
             )
             val destination = File(dir, "update.apk")
 
@@ -156,7 +288,8 @@ class HttpApkUpdateDownloaderTest {
             val asset = GithubReleaseAsset(
                 name = "app-release.apk",
                 downloadUrl = "https://example.invalid/ForExample25/Linexa/releases/download/v0.2.0/app-release.apk",
-                sizeBytes = 4096L
+                sizeBytes = 4096L,
+                sha256Hex = sha256(ByteArray(4096))
             )
             val destination = File(dir, "update.apk")
 

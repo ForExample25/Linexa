@@ -18,7 +18,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * R-5 / R-6 (2026-08-26 runtime parity audit) integration tests for
+ *  / (2026-08-26 runtime parity audit) integration tests for
  * [PRootContainerRuntime.openTerminal] / [PRootContainerRuntime.exec].
  *
  * Mirrors the shape of [PRootOpenSessionEnsuresGuestTmpTest] — the
@@ -87,7 +87,7 @@ class PRootOpenSessionEnsuresRunAndProcTest {
 
         openSession("ws-proc", rootfs)
 
-        // The INSTALL-time writer owns the R-6 baseline five. The 2026-08-27
+        // The INSTALL-time writer owns the baseline five. The 2026-08-27
         // conditionals (cpuinfo/meminfo/swaps + net subtree) belong to the
         // runtime bridge's probe-gated synthesis and are covered by
         // HostInfoRuntimeBridgeTest — they are bound only where the host

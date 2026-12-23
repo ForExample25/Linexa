@@ -3,7 +3,7 @@ package com.fem.linexa.domain.distro
 import java.net.URI
 
 /**
- * §25 — User-choosable rootfs download mirror, layered on top of the
+ * User-choosable rootfs download mirror, layered on top of the
  * catalog.
  *
  * The distro catalog's URLs are hard-coded upstreams, and some users
@@ -12,9 +12,12 @@ import java.net.URI
  * everything else about the [ResolvedDownload] untouched — most
  * importantly the checksum: the sidecar still comes from the
  * distribution's official catalog URL, so a mirror serving different
- * bytes fails validation and the install aborts. A mirror can therefore
- * be slow or even malicious, but never silently wrong: integrity is
- * never weakened by mirroring.
+ * bytes fails validation and the install aborts.
+ *
+ * That protection exists only where the catalog publishes a checksum. For a
+ * checksum-waived source (`DistroCatalog.CHECKSUM_WAIVED`, currently Arch
+ * Linux ARM) the mirror's bytes are trusted as served over TLS; the settings
+ * copy says so.
  *
  * Deliberately fail-open to the catalog default: an override that fails
  * validation (a typo in a mirror URL must not brick installs) returns the
@@ -23,6 +26,9 @@ import java.net.URI
  * safety net, not the first.
  */
 object RootfsMirrorResolver {
+
+    /** Must match the cleartext domains in `network_security_config.xml`. */
+    private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost")
 
     /**
      * Apply [overrideUrl] to [resolved]. null/blank → [resolved] returned
@@ -47,8 +53,10 @@ object RootfsMirrorResolver {
     }
 
     /**
-     * Whether [url] is an acceptable mirror override: absolute http/https
-     * URL with a non-empty host ([URI]-parsed, no network touched), and no
+     * Whether [url] is an acceptable mirror override: absolute https URL
+     * (or http to loopback, the only cleartext the network security config
+     * permits — any other http URL would be accepted here and then fail to
+     * download) with a non-empty host ([URI]-parsed, no network touched), and no
      * whitespace, quotes or control characters — the same characters that
      * would make the value unsafe to persist into settings or interpolate
      * into any future command/shell context.
@@ -60,7 +68,12 @@ object RootfsMirrorResolver {
         return try {
             val uri = URI(candidate)
             val scheme = uri.scheme?.lowercase()
-            (scheme == "http" || scheme == "https") && !uri.host.isNullOrEmpty()
+            val host = uri.host?.lowercase()
+            when (scheme) {
+                "https" -> !host.isNullOrEmpty()
+                "http" -> host in LOOPBACK_HOSTS
+                else -> false
+            }
         } catch (_: Exception) {
             false
         }

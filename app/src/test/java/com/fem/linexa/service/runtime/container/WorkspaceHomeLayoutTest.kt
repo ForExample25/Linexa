@@ -31,6 +31,17 @@ class WorkspaceHomeLayoutTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
+    /**
+     * The Android shape: one real tree reached through a second host path.
+     * `/data/user/0/<pkg>` and `/data/data/<pkg>` behave the same way.
+     */
+    private fun aliasedRootfs(): Pair<File, File> {
+        val real = tmp.newFolder("rootfs-real")
+        val alias = File(tmp.newFolder("rootfs-alias"), "rootfs")
+        Files.createSymbolicLink(alias.toPath(), real.toPath())
+        return real to alias
+    }
+
     // ── identity-aware resolution ─────────────────────────────────────────
 
     /**
@@ -263,6 +274,73 @@ class WorkspaceHomeLayoutTest {
         assertEquals(
             WorkspaceHomeLayout.USER_DIRS_MODE,
             Files.getPosixFilePermissions(File(home, ".config/user-dirs.dirs").toPath())
+        )
+    }
+
+    // ── I4-01: lexical/canonical root aliases ─────────────────────────────
+
+    @Test
+    fun `provisioning accepts a lexical root alias and writes through the canonical root`() {
+        val (real, alias) = aliasedRootfs()
+        val home = File(real, "home/linexa").apply { mkdirs() }
+
+        val report = WorkspaceHomeLayout.provision(home, alias)
+
+        assertEquals(emptyList<String>(), report.blockedEntries)
+        assertTrue(report.userDirsCreated)
+        val userDirs = File(real, "home/linexa/.config/user-dirs.dirs")
+        assertTrue(userDirs.isFile)
+        assertEquals(WorkspaceHomeLayout.renderUserDirs(), userDirs.readText())
+    }
+
+    @Test
+    fun `provisioning accepts an aliased home path with a canonical root`() {
+        val (real, alias) = aliasedRootfs()
+        val home = File(alias, "home/linexa").apply { mkdirs() }
+
+        val report = WorkspaceHomeLayout.provision(home, real)
+
+        assertEquals(emptyList<String>(), report.blockedEntries)
+        assertTrue(report.userDirsCreated)
+        val userDirs = File(real, "home/linexa/.config/user-dirs.dirs")
+        assertTrue(userDirs.isFile)
+        assertTrue(WorkspaceHomeLayout.readsAsCanonicalUserDirs(userDirs.readText()))
+    }
+
+    @Test
+    fun `a second pass through the other root spelling is byte-identical and keeps user data`() {
+        val (real, alias) = aliasedRootfs()
+        val home = File(real, "home/linexa").apply { mkdirs() }
+        WorkspaceHomeLayout.provision(home, alias)
+        File(home, "Documents/notes.txt").writeText("keep me\n")
+        File(home, "Photos/2026.jpg").writeText("image\n")
+        val before = File(home, ".config/user-dirs.dirs").readText()
+
+        val report = WorkspaceHomeLayout.provision(File(alias, "home/linexa"), real)
+
+        assertFalse("a healthy home must not be rewritten", report.changed)
+        assertTrue(report.userDirsUnchanged)
+        assertEquals(before, File(home, ".config/user-dirs.dirs").readText())
+        assertEquals("keep me\n", File(home, "Documents/notes.txt").readText())
+        assertEquals("image\n", File(home, "Photos/2026.jpg").readText())
+    }
+
+    @Test
+    fun `an aliased root still repairs an existing XDG file in place`() {
+        val (real, alias) = aliasedRootfs()
+        val config = File(real, "home/linexa/.config").apply { mkdirs() }
+        val target = File(config, "user-dirs.dirs")
+        target.writeText("# keep\nXDG_DOWNLOAD_DIR=\"\$HOME/\"\n")
+
+        val report = WorkspaceHomeLayout.provision(File(real, "home/linexa"), alias)
+
+        assertTrue(report.userDirsUpdated)
+        val text = target.readText()
+        assertTrue(text.contains("# keep"))
+        assertTrue(WorkspaceHomeLayout.readsAsCanonicalUserDirs(text))
+        assertEquals(
+            WorkspaceHomeLayout.USER_DIRS_MODE,
+            Files.getPosixFilePermissions(target.toPath())
         )
     }
 

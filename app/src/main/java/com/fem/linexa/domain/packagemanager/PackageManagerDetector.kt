@@ -4,7 +4,7 @@ import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.domain.runtime.CommandExecutor
 
 /**
- * §1.92 — Automatic package-manager detection.
+ * Automatic package-manager detection.
  *
  * The probe is a single shell loop over the supported managers using
  * `command -v` — a POSIX shell builtin that BusyBox/Alpine images are
@@ -16,7 +16,7 @@ import com.fem.linexa.domain.runtime.CommandExecutor
  * All decision logic lives in the pure functions below (JVM-testable);
  * [detect] is the thin suspend wrapper that runs the two probes through the
  * workspace's [CommandExecutor] (the domain port `RuntimeBinder` implements,
- * §9A).
+ * ).
  */
 object PackageManagerDetector {
 
@@ -51,7 +51,7 @@ object PackageManagerDetector {
 
     /**
      * The guest binary a provider key drives — the inverse of [PROBE_ORDER].
-     * §1.118: needed so a *declared* `linexa.package_manager.type` can be
+     * needed so a *declared* `linexa.package_manager.type` can be
      * confirmed with one targeted `command -v` instead of the full five-way
      * probe plus os-release tie-break.
      */
@@ -59,7 +59,7 @@ object PackageManagerDetector {
         PROBE_ORDER.firstOrNull { (_, k) -> k == key.lowercase() }?.first
 
     /**
-     * A single-manager presence probe. §1.118: a declaration states which
+     * A single-manager presence probe.: a declaration states which
      * manager the image ships, and this confirms it is really there before the
      * UI commits to that provider — a wrong declaration then degrades to the
      * ordinary [PROBE_COMMAND] path instead of leaving the Package Manager
@@ -73,7 +73,7 @@ object PackageManagerDetector {
      * provider key, or null when no supported package manager is present.
      * The two probes are sequential and cheap (`command -v` loop + one grep).
      *
-     * §1.118: [declaredType] short-circuits detection when the rootfs declared
+     * [declaredType] short-circuits detection when the rootfs declared
      * its package manager. The declaration is *confirmed* with a single
      * targeted `command -v` rather than trusted outright — the whole benefit is
      * skipping the five-way probe and the os-release tie-break, and a

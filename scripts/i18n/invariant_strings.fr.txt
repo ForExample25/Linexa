@@ -1,0 +1,37 @@
+# Per-language invariant keys for fr.
+# Only individually reviewed identifiers / words that are genuinely
+# identical in this language. Do NOT add whole sentences here.
+# Reviewed 2026-12-13. French uses these exact spellings for technical UI terms (Architecture, Notifications, Version, Total RAM, Distribution, Navigation, Interface, Audio, Configuration, Actions, Archives, Documents, Arguments, Sections, Pause, Direct, copies, zombie, Parent).
+
+about_architecture
+about_distribution
+app_detail_actions
+app_detail_metadata_arch
+app_detail_run_args
+app_update_version_title
+design_style_haven_version
+device_row_am_total
+device_row_android_version
+device_row_cpu_architecture
+device_row_mem_total
+device_row_net_interface
+diagnostic_meta_sections
+download_action_pause
+feature_audio_title
+feature_notifications_title
+feature_settings_clipboard_kind_copy
+feature_settings_desktop_touch_direct
+feature_settings_ssh_port_summary
+fm_dir_documents
+fm_filter_archives
+fm_place_etc
+global_settings_version
+install_architecture
+install_distribution
+launcher_agent_bridge_notifications
+perf_device_arch
+process_state_zombie
+settings_group_notifications
+settings_notifications
+terminal_toolbar_preset_navigation
+tm_process_parent

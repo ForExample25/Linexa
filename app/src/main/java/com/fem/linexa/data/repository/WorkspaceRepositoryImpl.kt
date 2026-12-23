@@ -1,10 +1,14 @@
 package com.fem.linexa.data.repository
 
 import com.fem.linexa.data.room.WorkspaceDao
+import com.fem.linexa.domain.workspace.ReservedAttributeUpdate
+import com.fem.linexa.domain.workspace.WorkspaceAttributeOwnership
+import com.fem.linexa.domain.workspace.WorkspaceAttributeWriteDenied
 import com.fem.linexa.domain.workspace.WorkspaceDeletionResult
 import com.fem.linexa.domain.workspace.WorkspaceMetadata
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.domain.workspace.WorkspaceStatus
+import com.fem.linexa.domain.workspace.grants.FolderGrantCodec
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -17,7 +21,7 @@ import javax.inject.Singleton
 
 /**
  * The DB-facing `WorkspaceRepository` implementation — the **DB store** of
- * the Phase 9C (OPT-ARCH-003) separation:
+ * the separation:
  *
  *  - **DB + concurrency (HERE):** all row persistence through [workspaceDao],
  *    and [rowMutationMutex] — the one lock every row mutation funnels
@@ -27,7 +31,7 @@ import javax.inject.Singleton
  *  - **Disk (`WorkspaceDiskStore`):** layout, deletion and size-cache
  *    invalidation are delegated. The deletion ORDER itself (stop the
  *    runtime → install guard → disk → row) is owned by
- *    `service.workspace.WorkspaceDeleter` (§1.117); this class keeps
+ *  `service.workspace.WorkspaceDeleter`; this class keeps
  *    `deleteWorkspace`'s disk-first/row-second contract on top of the store.
  *  - **Secrets (`WorkspaceSecretStore`):** reveal on every read, seal on
  *    every write, legacy migration in [migrateLegacySecrets].
@@ -53,7 +57,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
      * mutations are funnelled through this mutex; the merge logic reads its
      * base row INSIDE the critical section.
      *
-     * Phase 05: `update` and `updateStatus` joined the funnel too, and the
+     * `update` and `updateStatus` joined the funnel too, and the
      * new [mutate] is the atomic primitive the remaining ViewModel/service
      * call sites use. Locking order: this is the ONLY lock — a `mutate`
      * transform must never call back into the repository (one mutex, no
@@ -90,16 +94,22 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun insert(metadata: WorkspaceMetadata) {
+        WorkspaceAttributeOwnership.requireInsertAllowed(metadata.attributes)
         diskStore.ensureWorkspaceDirs(metadata.id)
         workspaceDao.insert(metadata.sealedForStorage())
     }
 
     @Deprecated("Prefer mutate for read-modify-write; update overwrites the whole row")
     override suspend fun update(metadata: WorkspaceMetadata) {
-        // Phase 05: under the row mutex like every other mutation. This still
+        // under the row mutex like every other mutation. This still
         // overwrites the whole row with the caller's snapshot — serialization
         // bounds WHEN it lands, it cannot fix a stale snapshot (see mutate).
         rowMutationMutex.withLock {
+            val current = workspaceDao.getById(metadata.id)?.revealed()
+            WorkspaceAttributeOwnership.requireGenericMutationAllowed(
+                current = current?.attributes.orEmpty(),
+                next = metadata.attributes
+            )
             workspaceDao.update(metadata.sealedForStorage())
         }
     }
@@ -139,7 +149,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     override suspend fun updateStatus(id: String, status: WorkspaceStatus) {
-        // Phase 05: under the row mutex — a targeted write can still land in
+        // under the row mutex — a targeted write can still land in
         // the middle of a caller's read-modify-write and be reverted by the
         // caller's whole-row write; serializing the two makes the interleaving
         // impossible (the caller's mutate reads the new status and carries it
@@ -150,7 +160,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
     }
 
     /**
-     * Phase 05: the atomic read-modify-write primitive. Read, transform and
+     * the atomic read-modify-write primitive. Read, transform and
      * write all happen under [rowMutationMutex]; the transform sees the
      * decrypted row and the persisted form is re-sealed, exactly like every
      * other entry point. See [WorkspaceRepository.mutate] for the contract.
@@ -160,13 +170,19 @@ class WorkspaceRepositoryImpl @Inject constructor(
         transform: (WorkspaceMetadata) -> WorkspaceMetadata
     ): WorkspaceMetadata? = rowMutationMutex.withLock {
         val current = workspaceDao.getById(id) ?: return@withLock null
-        val next = transform(current.revealed()).sealedForStorage()
-        workspaceDao.update(next)
-        next.revealed()
+        val revealed = current.revealed()
+        val next = transform(revealed)
+        WorkspaceAttributeOwnership.requireGenericMutationAllowed(
+            current = revealed.attributes,
+            next = next.attributes
+        )
+        val sealed = next.sealedForStorage()
+        workspaceDao.update(sealed)
+        sealed.revealed()
     }
 
     /**
-     * Phase 05: atomic single-toggle write — the read-modify-write that used
+     * atomic single-toggle write — the read-modify-write that used
      * to live in [com.fem.linexa.ui.screens.workspace.WorkspaceDetailViewModel]
      * (getById → copy(featureToggles + …) → updateFeatureToggles) now happens
      * under the row mutex, so two rapid toggles both persist.
@@ -188,6 +204,7 @@ class WorkspaceRepositoryImpl @Inject constructor(
 
     override suspend fun updateAttributes(id: String, attributes: Map<String, String>) {
         rowMutationMutex.withLock {
+            WorkspaceAttributeOwnership.requireMergeAllowed(attributes)
             val current = workspaceDao.getById(id) ?: return@withLock
             // Merge — see the interface KDoc: this map also carries the install
             // source, the catalog distro id and the desktop-capability flag.
@@ -196,6 +213,47 @@ class WorkspaceRepositoryImpl @Inject constructor(
             val toStore = secrets.protect(id, attributes, current.attributes)
             workspaceDao.update(current.copy(attributes = current.attributes + toStore))
         }
+    }
+
+    /**
+     * The single generic write path for a reserved attribute. The grant
+     * repository uses it for every add/update/remove, so the read, transform
+     * and write stay under the same row mutex as unrelated mutations.
+     *
+     * The grant payload is decoded and validated here as a second line of
+     * defence: even a caller that reaches this API cannot persist a malformed
+     * or structurally invalid v1 block.
+     */
+    override suspend fun mutateReservedAttribute(
+        id: String,
+        key: String,
+        transform: (String?) -> ReservedAttributeUpdate
+    ): WorkspaceMetadata? = rowMutationMutex.withLock {
+        if (!WorkspaceAttributeOwnership.isReserved(key)) {
+            throw WorkspaceAttributeWriteDenied("Attribute $key is not reserved")
+        }
+        val current = workspaceDao.getById(id) ?: return@withLock null
+        val revealed = current.revealed()
+
+        val nextAttributes = when (val update = transform(revealed.attributes[key])) {
+            ReservedAttributeUpdate.Keep -> return@withLock revealed
+            is ReservedAttributeUpdate.Set -> {
+                if (key == FolderGrantCodec.KEY_GRANTS) {
+                    val decoded = FolderGrantCodec.decode(update.value)
+                    if (!decoded.isValid) {
+                        throw WorkspaceAttributeWriteDenied(
+                            "Invalid ${FolderGrantCodec.KEY_GRANTS} payload"
+                        )
+                    }
+                }
+                revealed.attributes + (key to update.value)
+            }
+            ReservedAttributeUpdate.Remove -> revealed.attributes - key
+        }
+
+        val sealed = revealed.copy(attributes = nextAttributes).sealedForStorage()
+        workspaceDao.update(sealed)
+        sealed.revealed()
     }
 
     /**

@@ -72,7 +72,7 @@ class DesktopInstallationService @Inject constructor() {
     fun isInstalling(workspaceId: String): Boolean = locks[workspaceId]?.isLocked == true
 
     /**
-     * @param exec one-shot guest command (package-manager probe).
+     * @param exec one-shot guest command (package-manager and os-release probes).
      * @param execStreaming streaming guest command; each output line goes to its callback.
      * @param onLine receives every output line of the install, for progress UIs.
      */
@@ -92,7 +92,8 @@ class DesktopInstallationService @Inject constructor() {
         if (!lock.tryLock()) return Result.Busy
         try {
             val detection = exec(XvncProvisioner.DETECT_PACKAGE_MANAGER_COMMAND)
-            val pmKey = XvncProvisioner.packageManagerKey(detection.output)
+            val osRelease = exec(XvncProvisioner.DETECT_OS_RELEASE_COMMAND)
+            val pmKey = XvncProvisioner.packageManagerKey(detection.output, osRelease.output)
                 ?: return Result.Unsupported("No supported package manager in this rootfs")
             val command = DesktopPreset.installCommand(preset, pmKey)
                 ?: return Result.Unsupported("${preset.displayName} cannot be installed with $pmKey")

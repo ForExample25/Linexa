@@ -3,13 +3,15 @@ package com.fem.linexa.ui.screens.terminal
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fem.linexa.core.logging.Logger
+import com.fem.linexa.data.resource.AndroidProcFsReader
+import com.fem.linexa.data.resource.ProcFsReader
 import com.fem.linexa.data.resource.ProcessSignals
-import com.fem.linexa.domain.resource.ResourceMonitor
+import com.fem.linexa.data.resource.terminateIfSameProcess
 import com.fem.linexa.domain.resource.WorkspaceProcessSample
 import com.fem.linexa.ui.misc.ProcessPolling
+import com.fem.linexa.ui.misc.WorkspaceProcessSampler
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -28,15 +30,21 @@ import javax.inject.Inject
  * ([ResourceMonitor.snapshot]), and the per-row terminate action.
  *
  * Polling discipline is inherited from the performance VM's contract: the
- * sampler walks `/proc` and reads several files per process, so the loop runs
- * ONLY while the overview is on screen — [start] from the composable's
+ * sampler walks `/proc` and reads several files per process, so collection
+ * runs ONLY while the overview is on screen — [start] from the composable's
  * LaunchedEffect, [stop] from its DisposableEffect. A kill does not need the
  * loop; it patches the state directly (the next tick overwrites it anyway).
+ *
+ * the read itself comes from the shared [WorkspaceProcessSampler], keyed
+ * by this session's root pid. If the performance panel observes the same pid,
+ * both screens share one `/proc` walk per interval instead of running two
+ * independent loops.
  */
 @HiltViewModel
 class SessionTaskManagerViewModel @Inject constructor(
-    private val resourceMonitor: ResourceMonitor,
-    private val processSignals: ProcessSignals
+    private val sampler: WorkspaceProcessSampler,
+    private val processSignals: ProcessSignals,
+    private val procFs: ProcFsReader = AndroidProcFsReader()
 ) : ViewModel() {
 
     data class State(
@@ -71,8 +79,11 @@ class SessionTaskManagerViewModel @Inject constructor(
         currentPid = rootPid
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
-            while (true) {
-                val processes = resourceMonitor.snapshot(listOf(rootPid)).processes
+            sampler.snapshots(listOf(rootPid)).collect { snapshot ->
+                // null is the sampler's "no reading yet" initial value; the
+                // state stays loading instead of flashing an unavailable card.
+                if (snapshot == null) return@collect
+                val processes = snapshot.processes
                 _state.update {
                     State(
                         processes = processes,
@@ -80,7 +91,6 @@ class SessionTaskManagerViewModel @Inject constructor(
                         unavailable = processes.isEmpty()
                     )
                 }
-                delay(POLL_INTERVAL_MS)
             }
         }
     }
@@ -99,23 +109,12 @@ class SessionTaskManagerViewModel @Inject constructor(
      */
     fun terminate(sample: WorkspaceProcessSample) {
         if (sample.isRoot || currentPid == null) return
-        if (!sameProcess(sample.pid, sample.startTimeTicks)) return
-        if (!processSignals.terminate(sample.pid)) return
+        if (!processSignals.terminateIfSameProcess(procFs, sample.pid, sample.startTimeTicks)) return
         _state.update { current ->
             current.copy(
                 processes = current.processes.filterNot { it.pid == sample.pid }
             )
         }
-    }
-
-    /** Reject a recycled pid before delivering SIGTERM. */
-    private fun sameProcess(pid: Int, startTimeTicks: Long): Boolean {
-        if (startTimeTicks <= 0L) return true
-        return runCatching {
-            com.fem.linexa.domain.resource.ProcMetricParsers
-                .pidStatSample(java.io.File("/proc/$pid/stat").readText())
-                ?.startTimeTicks == startTimeTicks
-        }.getOrDefault(false)
     }
 
     override fun onCleared() {
@@ -128,10 +127,12 @@ class SessionTaskManagerViewModel @Inject constructor(
         private const val TAG = "SessionTaskManagerVm"
 
         /**
-         * 2 s — the performance VM's interval. The per-process read is one
-         * `stat` + one memory read per member; at task-manager scale (a
-         * workspace tree, not the whole device) that stays negligible.
-         * Phase 08 (OPT-PERF-004): the one shared [ProcessPolling] constant.
+         * 2 s — the sampler's interval. The per-process read is one `stat` +
+         * one memory read per member; at task-manager scale (a workspace tree,
+         * not the whole device) that stays negligible.
+         * the one shared [ProcessPolling] constant. Since
+         *  [WorkspaceProcessSampler] owns the actual cadence; this
+         * constant declares what that cadence is.
          */
         const val POLL_INTERVAL_MS = ProcessPolling.INTERVAL_MS
     }

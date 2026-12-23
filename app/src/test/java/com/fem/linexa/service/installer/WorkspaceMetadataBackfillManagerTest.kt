@@ -20,7 +20,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Phase 9B (OPT-ARCH-002) — the stale-`rootfsPath` startup repair.
+ * the stale-`rootfsPath` startup repair.
  *
  * The workspace ID is the single rootfs identity; the persisted field is
  * diagnostic (no production launch path reads it). This test pins the one
@@ -171,7 +171,7 @@ class WorkspaceMetadataBackfillManagerTest {
     fun `the pre-existing attribute backfill still runs beside the repair`() = runBlocking {
         // No attributes at all: the desktop capability probe runs against the
         // real (empty) rootfs directory and answers false — the backfill
-        // writes that derivation, exactly as before Phase 9B. (The distro
+        // writes that derivation, exactly as before. (The distro
         // probe finds no os-release in the empty rootfs and writes nothing.)
         repository.row = metadata(rootfsPath = derivedRootfs.absolutePath)
 

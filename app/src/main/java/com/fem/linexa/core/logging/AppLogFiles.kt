@@ -1,10 +1,10 @@
 package com.fem.linexa.core.logging
 
 /**
- * UI/UX Phase 4 — the identity of the app-wide log file set, in one place.
+ * UI/UX — the identity of the app-wide log file set, in one place.
  *
  * [FileLogSink] writes `linexa.log` and rotates it to `linexa.log.1`/`.2`, and
- * Phase 4 added a Global Settings row that shows how much those files weigh and
+ *  added a Global Settings row that shows how much those files weigh and
  * can clear them. That is two components that must agree on exactly which files
  * are "the app log" — and they must also agree on a *lock*, because clearing runs
  * on a settings tap while the sink may be appending from any thread. Both facts
@@ -20,7 +20,7 @@ package com.fem.linexa.core.logging
  *    sink would then recreate a file the user just asked to be removed.
  *
  * The log directory itself is `{filesDir}/logs` (see [Logger.init]) — deliberately
- * separate from a workspace's own `{workspace}/logs/` (§1.53), which is per-install
+ * separate from a workspace's own `{workspace}/logs/`, which is per-install
  * diagnostic evidence and is **not** touched by clearing this one.
  */
 object AppLogFiles {

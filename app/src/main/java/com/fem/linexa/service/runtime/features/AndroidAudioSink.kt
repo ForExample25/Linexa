@@ -8,12 +8,12 @@ import com.fem.linexa.core.logging.Logger
 import javax.inject.Inject
 
 /**
- * §1.113 — the Android half of the Workspace Audio feature.
+ * the Android half of the Workspace Audio feature.
  *
  * Kept behind [AudioSink] so [WorkspaceAudioSupervisor]'s FIFO/lifecycle logic
- * stays JVM-testable, exactly as [AndroidHostClipboard] does for §1.112.
+ * stays JVM-testable, exactly as [AndroidHostClipboard] does for
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.113):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **`AudioTrack` in `MODE_STREAM`, not a `MediaPlayer` or an `AudioTrack` per
  *   buffer.** The bridge receives an endless stream of raw PCM with no container
@@ -115,7 +115,7 @@ class AndroidAudioSink @Inject constructor() : AudioSink {
 }
 
 /**
- * §1.113 — one live `AudioTrack` stream.
+ * one live `AudioTrack` stream.
  *
  * [write] uses `WRITE_BLOCKING` deliberately: it is what pushes backpressure all
  * the way back through the FIFO to the guest's own `write()`, so a program

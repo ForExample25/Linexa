@@ -3,7 +3,7 @@ package com.fem.linexa.service.rootfs
 import com.fem.linexa.domain.packagemanager.PackageManagerDetector
 
 /**
- * §1.118 — Semantic validation of a structurally-sound
+ * Semantic validation of a structurally-sound
  * [RootFsMetadataDraft], producing a typed [RootFsMetadata] or a precise
  * rejection reason.
  *
@@ -16,7 +16,7 @@ import com.fem.linexa.domain.packagemanager.PackageManagerDetector
  *  - **`schema_version` must be present and supported.** An unknown version
  *    means the file may use keys with different meanings; guessing is worse
  *    than refusing (the same fail-hard stance as the rest of the
- *    `linexa.yaml` schema, §1.26).
+ *  `linexa.yaml` schema,).
  *  - **`distro.id`/`distro.name` are required.** They are what the workspace
  *    record persists and what the icon/branding resolves from.
  *  - **`architecture` must be a known value.** A rootfs built for the wrong
@@ -31,15 +31,15 @@ import com.fem.linexa.domain.packagemanager.PackageManagerDetector
  *  - **`environment.shell` must be an absolute, whitespace-free guest path**
  *    and **`desktop.session` a single safe token** — both end up as argv
  *    tokens in guest commands, so they get the same structural treatment
- *    §1.73 gave `linexa.launch.shell` (no shell interpretation anywhere, but
+ *  gave `linexa.launch.shell` (no shell interpretation anywhere, but
  *    also no value that *could* be split or globbed if a future consumer were
  *    less careful).
- *  - **§1.120: every `shortcuts[]` entry must be readable and uniquely
+ *  - **: every `shortcuts` entry must be readable and uniquely
  *    keyed.** A shortcut is run only when the user taps its card, so the rules
  *    protect that consent — a required single-line label, a single-line
  *    length-capped command the card can display in full, unique ids, and a
  *    count cap. See [validateShortcuts].
- *  - **§1.121: `metadata.preview` must be a safe rootfs-relative image path.**
+ *  - **: `metadata.preview` must be a safe rootfs-relative image path.**
  *    It is the only field that names a file the app will then *render*, so an
  *    accepted `../../../etc/passwd` would put host bytes on the Home screen.
  *    [RootFsPreviewImage] owns the rule; this stage rejects a violation rather
@@ -262,7 +262,7 @@ object RootFsMetadataValidator {
         }
 
         val presentation = draft.presentation?.let { presentationDraft ->
-            // §1.121: the preview is the one declaration that names a FILE, so
+            // the preview is the one declaration that names a FILE, so
             // it is validated, not merely trimmed. Fail-hard here (unlike the
             // legacy `.tiny.yaml` path) because this is Linexa's own schema and
             // its author can be told to fix it — and because silently dropping
@@ -285,7 +285,7 @@ object RootFsMetadataValidator {
             )
         }
 
-        // §1.120: null propagates as null — "no shortcuts key" must stay
+        // null propagates as null — "no shortcuts key" must stay
         // distinguishable from "an empty shortcuts list" all the way to the UI
         // (see RootFsMetadata.shortcuts).
         val shortcuts = when (val drafts = draft.shortcuts) {
@@ -352,7 +352,7 @@ object RootFsMetadataValidator {
     }
 
     /**
-     * §1.120 — validates `linexa.shortcuts`.
+     * validates `linexa.shortcuts`.
      *
      * The rules exist to protect the *consent* the tap represents, not to
      * second-guess the command itself (see [DeclaredShortcut]'s kdoc on why the
@@ -370,7 +370,7 @@ object RootFsMetadataValidator {
      *  - **The list is count-capped**, so declared entries cannot push the
      *    built-in catalog off the screen.
      *
-     * A violation fails the *import*, consistent with the rest of §1.118: the
+     * A violation fails the *import*, consistent with the rest of: the
      * author can fix it, and a half-usable Shortcuts list is worse than a clear
      * rejection at the one moment someone is watching.
      */
@@ -495,7 +495,7 @@ object RootFsMetadataValidator {
      * path or a bare command name, with no whitespace, NUL, quotes or shell
      * metacharacters. Even though every consumer passes these as typed
      * fragments today, the guard is enforced here so a future consumer cannot
-     * turn declared metadata into a command-injection surface (§1.14).
+     * turn declared metadata into a command-injection surface.
      */
     private fun isSafeSessionToken(value: String): Boolean {
         if (value.isBlank()) return false

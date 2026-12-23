@@ -4,7 +4,7 @@ import android.app.Application
 import java.io.File
 
 /**
- * Centralized Logger facade (§1.11). Structured tags, file-backed sink,
+ * Centralized Logger facade. Structured tags, file-backed sink,
  * per-workspace log scope.
  *
  * Usage:

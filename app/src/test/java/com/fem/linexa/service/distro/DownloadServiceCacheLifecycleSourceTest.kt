@@ -2,31 +2,30 @@ package com.fem.linexa.service.distro
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
 /**
- * Cache-lifecycle contract for the download service.
+ * Lifecycle contract for RootFS downloads after the foreground-service rework.
  *
- * A previous gap: no DownloadService test
- * harness exists in this codebase, so the
- * poisoned-cache deletion (checksum mismatch → cache deleted → Retry from
- * zero) was covered only by code review. DownloadService is an Android
- * `Service` with eight `@Inject lateinit var` fields, so it cannot be
- * constructed in a pure JVM test on this toolchain; the contract is therefore
- * pinned as a SOURCE property, mirroring
- * [com.fem.linexa.service.runtime.RuntimeServiceTeardownTest]:
+ * A previous gap: the install flow downloaded into the transient workspace
+ * (`{workspace}/.download-cache`) from [com.fem.linexa.service.installer.InstallCoordinator]'s
+ * own coroutine, so it had no foreground notification and the archive was
+ * deleted when the user left the flow. These source-level properties pin the
+ * replacement contract (DownloadService cannot be constructed in a pure JVM
+ * test — it is an Android `Service` with injected dependencies):
  *
- * 1. an ANALYZE failure (checksum mismatch / archive-shape failure) must
- *    delete the poisoned download cache, then mark the workspace `Broken`
- *    with that reason, then emit `DownloadEvent.Failed` — in that order;
- * 2. a DOWNLOAD failure must NOT touch the cache: the partial stays so the
- *    `Range`/`If-Range` resume can continue
- *    ([HttpDistroDownloaderResumeTest][com.fem.linexa.service.distro.HttpDistroDownloaderResumeTest]
- *    pins the protocol side of that contract);
- * 3. the cache is deleted ONLY on success — DownloadService's install-success
- *    branch and InstallCoordinator's verified-success branch, and nowhere else.
+ * 1. the install flow starts [DownloadService] and waits for
+ *    [RootFsDownloadHub], never downloading in the Activity/ViewModel scope;
+ * 2. the service keeps resumable partial bytes on an ordinary failure and only
+ *    discards them on an explicit cancel;
+ * 3. a validated archive is durable and is NOT deleted by installing,
+ *    cancelling an analysis, or leaving the flow; only an explicit
+ *    `deleteArchive` or a failed analysis invalidates it;
+ * 4. progress notifications expose downloading/paused/completed/failed states
+ *    with Pause/Resume/Cancel actions.
  */
 class DownloadServiceCacheLifecycleSourceTest {
 
@@ -55,17 +54,19 @@ class DownloadServiceCacheLifecycleSourceTest {
     private val coordinatorSource: String
         get() = sourceOf("com/fem/linexa/service/installer/InstallCoordinator.kt")
 
-    /** Lines of [text] with full-line `//` comments removed. */
+    private val storeSource: String
+        get() = sourceOf("com/fem/linexa/service/distro/RootFsDownloadStore.kt")
+
+    private val moduleSource: String
+        get() = sourceOf("com/fem/linexa/di/RootFsDownloadModule.kt")
+
+    /** Lines of [text] with comments removed. */
     private fun code(text: String): String = text
+        .replace(Regex("/\\*[\\s\\S]*?\\*/"), "")
         .lineSequence()
         .filterNot { it.trimStart().startsWith("//") }
         .joinToString("\n")
 
-    /**
-     * The `AnalyzeResult.Failure` branch body, comments removed. The branch
-     * carries the Phase 06 policy rationale as a comment block; the
-     * assertions must judge the code, not the prose.
-     */
     private val analyzeFailureBranch: String
         get() = code(
             serviceSource
@@ -74,104 +75,247 @@ class DownloadServiceCacheLifecycleSourceTest {
                 .substringBefore("is AnalyzeResult.Success -> {")
         )
 
-    /** The `DownloadResult.Failure` branch body, comments removed. */
-    private val downloadFailureBranch: String
+    private val archiveDownloadFailureBranch: String
         get() = code(
             serviceSource
-                .substringAfter("when (downloadResult) {")
-                .substringAfter("is DownloadResult.Failure -> {")
-                .substringBefore("is DownloadResult.Success -> {")
+                .substringAfter("when (archiveOutcome) {")
+                .substringAfter("is RootFsDownloadHub.Outcome.Failure -> {")
+                .substringBefore("RootFsDownloadHub.Outcome.Cancelled -> {")
         )
 
     private fun countOccurrences(haystack: String, needle: String): Int =
         haystack.split(needle).size - 1
 
     @Test
-    fun analyzeFailureDeletesThePoisonedCacheBeforeMarkingBrokenAndEmittingFailed() {
-        val delete = "fileManager.deleteDownloadCache(workspaceId)"
+    fun anUnusableArchiveIsInvalidatedBeforeTheWorkspaceIsMarkedBroken() {
+        val invalidate = "archiveStore.invalidate(archiveIdentity, analysis.reason)"
         val broken = "WorkspaceStatus.Broken(analysis.reason)"
         val failed = "DownloadEvent.Failed(workspaceId, analysis.reason)"
         assertTrue(
-            "the analyze-failure branch must delete the download cache (Phase 06 OPT-REL-004: a " +
-                "checksum-mismatched or invalid partial can never succeed against the SAME bytes " +
-                "on Retry, so Retry must start from zero)\n$analyzeFailureBranch",
-            analyzeFailureBranch.contains(delete)
+            "an analyzed-but-unusable archive must be invalidated so it is never offered for " +
+                "reuse again\n$analyzeFailureBranch",
+            analyzeFailureBranch.contains(invalidate)
         )
-        val deleteIndex = analyzeFailureBranch.indexOf(delete)
+        val invalidateIndex = analyzeFailureBranch.indexOf(invalidate)
         val brokenIndex = analyzeFailureBranch.indexOf(broken)
         val failedIndex = analyzeFailureBranch.indexOf(failed)
         assertTrue(
-            "the workspace must be marked Broken with the analyze reason\n$analyzeFailureBranch",
+            "the workspace must be marked Broken with the analysis reason\n$analyzeFailureBranch",
             brokenIndex >= 0
         )
         assertTrue(
-            "the Failed event must carry the analyze reason\n$analyzeFailureBranch",
-            failedIndex >= 0
-        )
-        assertTrue(
-            "the order must be delete -> Broken -> Failed: a Broken record with the cache still " +
-                "on disk would let Retry re-analyze the same poisoned partial\n$analyzeFailureBranch",
-            deleteIndex < brokenIndex && brokenIndex < failedIndex
+            "the order must be invalidate -> Broken -> Failed\n$analyzeFailureBranch",
+            invalidateIndex < brokenIndex && brokenIndex < failedIndex
         )
     }
 
     @Test
-    fun downloadFailureKeepsThePartialForTheRangeResume() {
+    fun aDownloadFailureKeepsTheResumablePartial() {
         assertTrue(
             "the download-failure branch must mark the workspace Broken with the download reason",
-            downloadFailureBranch.contains("WorkspaceStatus.Broken(downloadResult.reason)")
+            archiveDownloadFailureBranch.contains("WorkspaceStatus.Broken(archiveOutcome.reason)")
         )
-        assertTrue(
-            "the download-failure branch must NOT delete the download cache — the partial is the " +
-                "resume input (transient network failures keep it; HttpDistroDownloaderResumeTest " +
-                "pins the Range/If-Range protocol that consumes it)\n$downloadFailureBranch",
-            !downloadFailureBranch.contains("deleteDownloadCache")
-        )
-    }
-
-    @Test
-    fun theDownloadCacheIsDeletedOnlyOnTheInstallSuccessPath() {
-        assertEquals(
-            "DownloadService must contain exactly two cache-delete call sites: the " +
-                "analyze-failure cleanup and the install-success cleanup. Any THIRD site — in " +
-                "particular one on a failure path — must be classified before it lands.",
-            2,
-            countOccurrences(serviceSource, "fileManager.deleteDownloadCache")
-        )
-        val installSuccessBranch = serviceSource
-            .substringAfter("when (installResult) {")
-            .substringAfter("is InstallResult.Success -> {")
-        assertTrue(
-            "the install-success branch must delete the download cache (the verified artifact " +
-                "no longer needs it — the policy's other half)",
-            installSuccessBranch.contains("fileManager.deleteDownloadCache(workspaceId)")
+        assertFalse(
+            "a download failure must NOT delete the archive or the partial bytes: they are the " +
+                "Range/If-Range resume input (HttpDistroDownloaderResumeTest pins the protocol)\n" +
+                archiveDownloadFailureBranch,
+            archiveDownloadFailureBranch.contains("deleteDownloadCache") ||
+                archiveDownloadFailureBranch.contains("cancelActive") ||
+                archiveDownloadFailureBranch.contains("discardActive") ||
+                archiveDownloadFailureBranch.contains("deleteArchive")
         )
     }
 
     @Test
-    fun installCoordinatorDeletesTheCacheOnlyAfterVerifiedSuccess() {
+    fun completedArchivesAreNeverDeletedByTheServiceOrTheCoordinator() {
         assertEquals(
-            "InstallCoordinator must contain exactly one cache-delete call site",
-            1,
-            countOccurrences(coordinatorSource, "fileManager.deleteDownloadCache")
+            "the download service must never delete a completed archive — only the user's explicit " +
+                "delete action may do that",
+            0,
+            countOccurrences(serviceSource, "archiveStore.deleteArchive")
         )
-        val verifiedIndex = coordinatorSource.indexOf("updateWorkspaceAfterSuccess(p, result.sha256)")
-        val deleteIndex = coordinatorSource.indexOf("fileManager.deleteDownloadCache(p.workspaceId)")
-        val completedIndex = coordinatorSource.indexOf("InstallFlowState.Completed(p.workspaceId)")
+        assertEquals(
+            "the install flow must never delete a completed archive on cancel/failure/success",
+            0,
+            countOccurrences(coordinatorSource, "archiveStore.deleteArchive")
+        )
+        assertEquals(
+            "the install flow must never discard an active partial from the UI layer; that is " +
+                "the service's job and only on explicit cancel",
+            0,
+            countOccurrences(coordinatorSource, "archiveStore.cancelActive") +
+                countOccurrences(coordinatorSource, "archiveStore.discardActive")
+        )
+    }
+
+    @Test
+    fun theInstallFlowHandsTheTransferToTheForegroundService() {
         assertTrue(
-            "the delete must sit on the verified-success path: after the metadata persistence " +
-                "check succeeds and before the Completed state",
-            verifiedIndex >= 0 && verifiedIndex < deleteIndex && deleteIndex < completedIndex
-        )
-        val failureBranch = code(
-            coordinatorSource
-                .substringAfter("is InstallResult.Failure -> {")
-                .substringBefore("catch (e: CancellationException)")
+            "InstallCoordinator must start the foreground service rather than download in its " +
+                "own coroutine",
+            coordinatorSource.contains("DownloadService.archiveIntent(application, request, force)") &&
+                coordinatorSource.contains("ContextCompat.startForegroundService")
         )
         assertTrue(
-            "the install-failure branch must not delete the download cache — nothing is poisoned " +
-                "there (extraction never started, the artifact still passes its checksum)",
-            !failureBranch.contains("deleteDownloadCache")
+            "the install flow must await the service/hub outcome",
+            coordinatorSource.contains("archiveHub.expect(identity)") &&
+                coordinatorSource.contains("outcome.await()")
+        )
+        assertTrue(
+            "a non-forced transfer must be redelivered after a process kill so it resumes",
+            serviceSource.contains("START_REDELIVER_INTENT")
+        )
+        assertTrue(
+            "the service must have a dedicated archive-transport action",
+            serviceSource.contains("ACTION_ARCHIVE_DOWNLOAD")
+        )
+    }
+
+    @Test
+    fun theStoreIsPersistentInternalStorageNotCacheDir() {
+        assertTrue(
+            "the archive store must be created under Application.filesDir",
+            moduleSource.contains("context.filesDir") &&
+                moduleSource.contains("RootFsDownloadStore.ROOT_DIR_NAME")
+        )
+        assertTrue(
+            "the store directory name must be rootfs-downloads",
+            storeSource.contains("ROOT_DIR_NAME = \"rootfs-downloads\"")
+        )
+        assertFalse(
+            "the archive store must never be based on cacheDir",
+            code(storeSource).contains("cacheDir") || code(moduleSource).contains("cacheDir")
+        )
+    }
+
+    @Test
+    fun theNotificationCarriesEveryStateAndControl() {
+        assertTrue(
+            "downloading progress must include bytes, total, speed and percent",
+            serviceSource.contains("download_notification_progress") &&
+                serviceSource.contains("download_notification_progress_eta")
+        )
+        assertTrue(
+            "paused must have its own text and a Resume action",
+            serviceSource.contains("download_notification_paused") &&
+                serviceSource.contains("ACTION_ARCHIVE_RESUME")
+        )
+        assertTrue(
+            "the notification must offer Pause and Cancel while downloading",
+            serviceSource.contains("ACTION_ARCHIVE_PAUSE") &&
+                serviceSource.contains("ACTION_ARCHIVE_CANCEL")
+        )
+        assertTrue(
+            "completed and failed have dedicated notifications",
+            serviceSource.contains("postArchiveFinalNotification") &&
+                serviceSource.contains("download_notification_complete_title") &&
+                serviceSource.contains("download_notification_failed_title")
+        )
+        assertTrue(
+            "tapping the notification must reopen the install flow",
+            serviceSource.contains("linexa://install?distroId=")
+        )
+    }
+
+    @Test
+    fun cancellingADownloadDiscardsOnlyUnfinishedBytes() {
+        val cancelBody = code(
+            storeSource
+                .substringAfter("fun cancelActive(identity: String)")
+                .substringBefore("fun discardActive(identity: String)")
+        )
+        assertTrue(
+            "cancelActive must discard the active partial",
+            cancelBody.contains("discardActive(identity)")
+        )
+        assertFalse(
+            "cancelActive must not delete a completed archive",
+            cancelBody.contains("deleteArchive") || cancelBody.contains("completedFileFor")
+        )
+    }
+
+    @Test
+    fun aCancelThatOutlivesTheServiceStillDiscardsOnlyTheNamedPartial() {
+        val cancelBody = code(
+            serviceSource
+                .substringAfter("private fun cancelArchive(operationId: String?)")
+                .substringBefore("// ── controls")
+        )
+        assertTrue(
+            "a notification cancel can arrive after the process was rebuilt; it must still " +
+                "discard the unfinished transfer named by the action",
+            cancelBody.contains("archiveStore.cancelActive(operationId)")
+        )
+        assertFalse(
+            "a stale cancel must never delete a completed archive",
+            cancelBody.contains("deleteArchive")
+        )
+    }
+
+    @Test
+    fun tappingTheDownloadNotificationCanLaunchTheActivityFromTheService() {
+        val contentIntent = code(
+            serviceSource
+                .substringAfter("private fun archiveContentIntent")
+                .substringBefore("private fun archiveActionIntent")
+        )
+        assertTrue(
+            "a PendingIntent created by a Service needs FLAG_ACTIVITY_NEW_TASK",
+            contentIntent.contains("Intent.FLAG_ACTIVITY_NEW_TASK") &&
+                contentIntent.contains("linexa://install?distroId=")
+        )
+    }
+
+    @Test
+    fun aStaleNotificationActionNeverStopsAnotherLiveTransfer() {
+        val reject = code(
+            serviceSource
+                .substringAfter("private fun rejectStaleAction()")
+                .substringBefore("private fun beginDownload(")
+        )
+        assertTrue(
+            "a stale notification action must not replace or stop a live transfer",
+            reject.contains("if (session != null || archiveSession != null)") &&
+                reject.indexOf("if (session != null || archiveSession != null)") <
+                reject.indexOf("startForeground(")
+        )
+    }
+
+    @Test
+    fun pausingAndResumingQuicklyDoesNotInterruptTheResumedTransfer() {
+        val transfer = code(
+            serviceSource
+                .substringAfter("private suspend fun runArchiveTransfer(current: ArchiveSession)")
+                .substringBefore("private fun finishArchiveTransfer(")
+        )
+        assertTrue(
+            "each transfer run must capture the run it belongs to",
+            transfer.contains("val runId = current.runId")
+        )
+        val cancellation = transfer
+            .substringAfter("catch (e: CancellationException)")
+            .substringBefore("throw e")
+        assertTrue(
+            "a cancellation superseded by a resume must be recognised before the " +
+                "pause/interruption branches",
+            cancellation.contains("current.runId != runId") &&
+                cancellation.indexOf("current.runId != runId") <
+                cancellation.indexOf("RootFsArchiveState.INTERRUPTED")
+        )
+        val resume = code(
+            serviceSource
+                .substringAfter("private fun resumeArchive(operationId: String?)")
+                .substringBefore("private fun cancelArchive(operationId: String?)")
+        )
+        assertTrue(
+            "resume must invalidate the paused run's cancellation handler",
+            resume.contains("current.runId += 1L")
+        )
+        assertTrue(
+            "the paused handler must not overwrite state published by the resumed run",
+            cancellation.substringAfter("archivePaused -> {")
+                .substringBefore("else -> {")
+                .contains("if (current.runId == runId)")
         )
     }
 }

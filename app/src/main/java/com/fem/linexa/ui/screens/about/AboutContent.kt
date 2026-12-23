@@ -6,11 +6,11 @@ import com.fem.linexa.domain.attribution.AttributionKind
 import com.fem.linexa.domain.attribution.LicenseRef
 
 /**
- * §1.130 — what the About screen *says*, as a pure Compose-free type.
+ * what the About screen *says*, as a pure Compose-free type.
  *
- * Same rationale as [com.fem.linexa.ui.components.WorkspaceCardContent] (§1.127(c)),
- * [com.fem.linexa.ui.screens.home.HomeChromeState] (§1.128(c)) and
- * [com.fem.linexa.ui.screens.settings.GlobalSettingsContent] (§1.129(d)), but the
+ * Same rationale as [com.fem.linexa.ui.components.WorkspaceCardContent] ((c)),
+ * [com.fem.linexa.ui.screens.home.HomeChromeState] ((c)) and
+ * [com.fem.linexa.ui.screens.settings.GlobalSettingsContent] ((d)), but the
  * argument is stronger here: this screen's entire purpose is to state something
  * accurately, and every interesting case is a *data* case that a screenshot of one
  * scroll position cannot verify.

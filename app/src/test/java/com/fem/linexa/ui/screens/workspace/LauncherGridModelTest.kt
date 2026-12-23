@@ -82,4 +82,83 @@ class LauncherGridModelTest {
             LauncherGridModel.categoriesOf(rows)
         )
     }
+
+    @Test
+    fun categoryOptionsCarryTheStableIdAndTheCatalogName() {
+        val withIds = listOf(
+            AppLauncherViewModel.AppRow(
+                app("builtin:gimp", "GIMP", "Graphics").copy(categoryId = "development"),
+                InstalledState.UNKNOWN
+            ),
+            AppLauncherViewModel.AppRow(
+                app("builtin:inkscape", "Inkscape", "Graphics").copy(categoryId = "development"),
+                InstalledState.UNKNOWN
+            ),
+            AppLauncherViewModel.AppRow(
+                app("builtin:firefox", "Firefox", "Browsers").copy(categoryId = "browsers"),
+                InstalledState.UNKNOWN
+            )
+        )
+        assertEquals(
+            listOf(
+                LauncherGridModel.CategoryOption("development", "Graphics"),
+                LauncherGridModel.CategoryOption("browsers", "Browsers")
+            ),
+            LauncherGridModel.categoryOptionsOf(withIds)
+        )
+    }
+
+    @Test
+    fun anAppWithoutACategoryIdFallsBackToItsNameForTheChip() {
+        assertEquals(
+            listOf(
+                LauncherGridModel.CategoryOption("Graphics", "Graphics"),
+                LauncherGridModel.CategoryOption("Browsers", "Browsers")
+            ),
+            LauncherGridModel.categoryOptionsOf(rows)
+        )
+    }
+
+    @Test
+    fun hiddenAppsAreFilteredOutByDefault() {
+        val pins = ShortcutPins(hidden = listOf("builtin:firefox"))
+        assertEquals(
+            listOf(rows[0], rows[2]),
+            LauncherGridModel.arrange(
+                rows,
+                query = "",
+                category = null,
+                pins = pins,
+                showHidden = false
+            )
+        )
+    }
+
+    @Test
+    fun showHiddenBringsTheHiddenAppBack() {
+        val pins = ShortcutPins(hidden = listOf("builtin:firefox"))
+        assertEquals(
+            rows,
+            LauncherGridModel.arrange(
+                rows,
+                query = "",
+                category = null,
+                pins = pins,
+                showHidden = true
+            )
+        )
+    }
+
+    @Test
+    fun aHiddenOnlyCategoryDisappearsUnlessHiddenAreShown() {
+        val pins = ShortcutPins(hidden = listOf("builtin:firefox"))
+        assertEquals(
+            listOf("Graphics"),
+            LauncherGridModel.categoriesOf(rows, pins, showHidden = false)
+        )
+        assertEquals(
+            listOf("Graphics", "Browsers"),
+            LauncherGridModel.categoriesOf(rows, pins, showHidden = true)
+        )
+    }
 }

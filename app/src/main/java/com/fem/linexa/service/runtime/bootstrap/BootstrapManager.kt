@@ -3,20 +3,24 @@ package com.fem.linexa.service.runtime.bootstrap
 import android.app.Application
 import android.system.Os
 import com.fem.linexa.core.logging.Logger
+import com.fem.linexa.service.runtime.exec.DefaultProcessRunner
+import com.fem.linexa.service.runtime.exec.OutputCapture
+import com.fem.linexa.service.runtime.exec.ProcessRunner
+import com.fem.linexa.service.runtime.exec.ProcessSpec
+import com.fem.linexa.service.runtime.exec.runAndWait
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
+import java.time.Duration
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Owns the on-device "bootstrap" layout for the bundled native binaries
- * (§1.26, revised §1.39, hardened §1.40, root-caused §1.42, symlink-architected §1.45,
- * loader-provisioned §1.47, manifest-validated §1.71).
+ * (revised, hardened, root-caused, symlink-architected,
+ * loader-provisioned, manifest-validated).
  *
  * Binaries are packaged as `lib*.so` entries in `jniLibs/{abi}/` so AGP
  * extracts them into `nativeLibraryDir` at install time. On Android 10+
@@ -29,8 +33,8 @@ import javax.inject.Singleton
  *    the symlink chain and checks the target's SELinux label (`apk_data_file`),
  *    which allows `execve()`.
  * 2. **Repairs** any broken state on every `setup()` that has work to do:
- *    removes old real copies (pre-§1.45 layouts) and re-creates symlinks.
- *    §16.3.2 memoises the pass once it reports a fully clean layout — see
+ *  removes old real copies (pre- layouts) and re-creates symlinks.
+ *  memoises the pass once it reports a fully clean layout — see
  *    [BootstrapManager.setup] and [BootstrapManager.forceSetup].
  * 3. **Validates** every binary is accessible (symlink resolving to a
  *    regular file, or a real file) before declaring ready.
@@ -42,30 +46,36 @@ import javax.inject.Singleton
  *   {filesDir}/applib → nativeLibraryDir (symlink, the core indirection)
  *   {filesDir}/bootstrap/bin/{busybox,tar,...} → applib/lib__bin__*.so (symlinks)
  *   {filesDir}/bootstrap/bin/{sed,sh,...} → busybox (argv[0] applet links —
- *     §1.57 explicit BusyboxAppletLayer, plus the legacy busybox --install)
+ *  explicit BusyboxAppletLayer, plus the legacy busybox --install)
  *   {filesDir}/bootstrap/lib/{soname} → applib/lib__lib__*.so (symlinks, linker-only)
  */
 @Singleton
 class BootstrapManager @Inject constructor(
-    private val application: Application
+    private val application: Application,
+    /**
+     * the shared process runner for this class's three host-side exec
+     * sites. `setup()` stays blocking by design (see [setupLock]), so they use
+     * [runAndWait]; production already calls it from `Dispatchers.IO`.
+     */
+    private val processRunner: ProcessRunner = DefaultProcessRunner()
 ) {
     private val nativeLibraryDir: String
         get() = application.applicationInfo.nativeLibraryDir
 
-    /** `{filesDir}/bootstrap/bin` — symlinks to nativeLibraryDir via applib (§1.45). */
+    /** `{filesDir}/bootstrap/bin` — symlinks to nativeLibraryDir via applib. */
     val binDir: File get() = File(application.filesDir, "bootstrap/bin")
 
     /** `{filesDir}/bootstrap/lib` — soname symlinks through applib for LD_LIBRARY_PATH. */
     val libDir: File get() = File(application.filesDir, "bootstrap/lib")
 
-    /** Scratch dir for PRoot's socket/tmp needs — per-invocation scope now (§1.48). */
+    /** Scratch dir for PRoot's socket/tmp needs — per-invocation scope now. */
     val prootTmpDir: File get() = File(application.cacheDir, "proot_tmp")
 
     /**
-     * §1.75: `{filesDir}/terminfo` — the HOST-side ncurses database for the
+     * `{filesDir}/terminfo` — the HOST-side ncurses database for the
      * bundled tmux binary. tmux runs on the Android host (host-side static
-     * binary wrapping libproot.so, §1.20) where NO terminfo exists anywhere:
-     * §1.68 forensics fingerprint `/usr/share/terminfo`, `/etc/terminfo` and
+     * binary wrapping libproot.so,) where NO terminfo exists anywhere:
+     *  forensics fingerprint `/usr/share/terminfo`, `/etc/terminfo` and
      * `/lib/terminfo` and all three are missing on a stock Android host —
      * and the guest rootfs's own terminfo is invisible to it, so an
      * unmapped TERM ("xterm-256color" from the launch env) made tmux die
@@ -80,7 +90,7 @@ class BootstrapManager @Inject constructor(
     val terminfoDir: File get() = File(application.filesDir, TERMINFO_DIR_NAME)
 
     /**
-     * §1.48: Create a fresh, per-invocation `PROOT_TMP_DIR` under the
+     * Create a fresh, per-invocation `PROOT_TMP_DIR` under the
      * shared parent [prootTmpDir]. The parent is *never* wiped here —
      * Linexa supports concurrent per-workspace sessions plus a one-shot
      * `exec()` path (Issue 2 of the 2026-08 engineering audit): a single
@@ -100,7 +110,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.48: Delete a scoped `PROOT_TMP_DIR` created by [scopedProotTmpDir].
+     * Delete a scoped `PROOT_TMP_DIR` created by [scopedProotTmpDir].
      * Only call once the owning PtySession has been destroyed or the
      * ProcessBuilder-backed process has exited — never while it may still
      * be running. Idempotent; a missing dir is a no-op.
@@ -111,7 +121,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §16.3.2 — whether the full setup has run to completion **and reported
+     * whether the full setup has run to completion **and reported
      * zero issues** on this instance, in this process.
      *
      * "Converged" is deliberately stricter than [isReady]. [isReady] is the
@@ -131,7 +141,7 @@ class BootstrapManager @Inject constructor(
     private var setupConverged: Boolean = false
 
     /**
-     * §16.3.2 — serializes [runSetup].
+     * serializes [runSetup].
      *
      * Concurrent entry is not hypothetical. `PRootContainerRuntime` reaches
      * `setup()` from three places that hold *different* locks or none at all —
@@ -151,13 +161,13 @@ class BootstrapManager @Inject constructor(
     private val setupLock = Any()
 
     /**
-     * §16.3.2 — read-only view of the memo, for [diagnoseAll] and tests.
+     * read-only view of the memo, for [diagnoseAll] and tests.
      * Never a substitute for [isReady], which stays a live filesystem query.
      */
     internal val isSetupMemoized: Boolean get() = setupConverged
 
     /**
-     * §16.3.2 — how many times the full pass has actually executed in this
+     * how many times the full pass has actually executed in this
      * process, for [diagnoseAll].
      *
      * The number the memo exists to hold down, and the one thing a
@@ -173,14 +183,14 @@ class BootstrapManager @Inject constructor(
 
     /**
      * (Re)create the bootstrap layout, unless a previous call in this process
-     * already converged (§16.3.2).
+     * already converged.
      *
      * The work itself is unchanged — see [runSetup] for the steps. What changed
      * is how often it runs: every guest launch used to repeat the whole pass,
      * because `PRootContainerRuntime.ensureBootstrap` is called by
      * `openTerminal`, `execInternal` *and* `startDaemon`. A cold Desktop start
      * alone reaches it several times before Xvnc is asked to start (audit
-     * §10.1/§10.2), and each pass re-scans two directories, re-stats every
+     * ), and each pass re-scans two directories, re-stats every
      * managed binary, re-hashes every bundled artifact against the manifest,
      * re-writes four terminfo entries and spawns `busybox --install`.
      *
@@ -209,7 +219,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §16.3.2 — the fast-path decision: memoised **and** the managed binaries
+     * the fast-path decision: memoised **and** the managed binaries
      * still validate.
      *
      * The second half is a deliberate, bounded exception to "do not re-check the
@@ -219,7 +229,7 @@ class BootstrapManager @Inject constructor(
      * gets repaired. A memo with no integrity guard would mean a symlink lost to
      * an app update, a cleaner, or a partially-failed write is never rebuilt for
      * the life of the process, and the failure mode is `execve` returning ENOENT
-     * inside PRoot — the exact class of bug §1.45/§1.57 exist to prevent.
+     * inside PRoot — the exact class of bug exist to prevent.
      *
      * What makes it acceptable is the asymmetry of cost. The guard is
      * [BIN_ALIASES]`.size` = 6 `lstat`/`readlink` pairs, no subprocess, no reads,
@@ -253,7 +263,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §16.3.2 — run the full setup unconditionally, dropping any memo.
+     * run the full setup unconditionally, dropping any memo.
      *
      * For callers that have already established the layout is not usable, which
      * in this codebase means the three sites that stat the binaries themselves
@@ -283,15 +293,15 @@ class BootstrapManager @Inject constructor(
      * 1. Create `applib` symlink → nativeLibraryDir.
      * 2. Create binDir symlinks → applib/lib__bin__*.so (removes old real copies).
      * 3. Create argv[0] applet symlinks via busybox --install (non-fatal).
-     * 3b. Explicit applet compatibility layer (§1.57) — guarantees sed/
+     * 3b. Explicit applet compatibility layer — guarantees sed
      *     grep/awk/sh/cut/rm/mkdir/cp/mv/chmod/chown/uname/env/printf/echo/
      *     cat/head/tail/tr/id applet symlinks exist regardless of step 3.
      * 4. Create libDir symlinks → applib/lib__lib__*.so.
      * 5. Validate every managed binary is accessible.
-     * 6. Validate the bundled bootstrap manifest (§1.71, loud but non-gating).
-     * 7. Install the host-side terminfo DB for tmux (§1.75, loud but non-gating).
+     * 6. Validate the bundled bootstrap manifest (loud but non-gating).
+     * 7. Install the host-side terminfo DB for tmux (loud but non-gating).
      *
-     * §16.3.2: always called under [setupLock], and publishes [setupConverged]
+     * always called under [setupLock], and publishes [setupConverged]
      * as its last act — from one place, after every mutation, so no early
      * return can reach it.
      */
@@ -346,7 +356,7 @@ class BootstrapManager @Inject constructor(
         }
 
         // Step 2: bootstrap/bin/ symlinks → applib/lib__bin__*.so.
-        // Removes any old real copies from pre-§1.45 layouts.
+        // Removes any old real copies from pre- layouts.
         Logger.i(TAG, "=== SETUP: binDir symlinks ===")
         for (child in binDir.listFiles() ?: emptyArray<File>()) {
             if (child.isFile && !Files.isSymbolicLink(child.toPath())) {
@@ -386,7 +396,7 @@ class BootstrapManager @Inject constructor(
         Logger.i(TAG, "=== SETUP: installBusyboxApplets ===")
         installBusyboxApplets()
 
-        // Step 3b (§1.57): explicit BusyBox applet compatibility layer.
+        // Step 3b: explicit BusyBox applet compatibility layer.
         // `busybox --install -s` above is non-fatal by design and can
         // silently produce no applets (observed on-device: binDir/sed
         // missing → "Cannot run program .../bootstrap/bin/sed: error=2 No
@@ -438,7 +448,7 @@ class BootstrapManager @Inject constructor(
             }
         }
 
-        // Step 6 (§1.71, Roadmap Item 5): validate the live jniLibs layout
+        // Step 6 (Roadmap Item 5): validate the live jniLibs layout
         // against the bundled versioned manifest. This runs AFTER the symlink
         // self-heal (steps 1-4) and is an ADDITIONAL layered check, not a
         // replacement for it — the self-heal behavior is untouched. A manifest
@@ -452,16 +462,16 @@ class BootstrapManager @Inject constructor(
             manifestIssues.forEach { Logger.e(TAG, "  manifest: $it") }
         }
 
-        // Step 7 (§1.75): host terminfo for the bundled tmux. The app's tmux
+        // Step 7: host terminfo for the bundled tmux. The app's tmux
         // runs on the Android HOST where no terminfo exists (no
         // /usr/share/terminfo, /etc/terminfo or /lib/terminfo — fingerprint
-        // verified in §1.68 forensics) and the guest rootfs's terminfo is
+        // verified in forensics) and the guest rootfs's terminfo is
         // invisible to it, so TERM=xterm-256color made tmux exit with
         // "can't find terminfo database" before ever spawn proot. Vendored
         // entries (assets/terminfo) are extracted to filesDir/terminfo and
         // exposed via TERMINFO in processEnv()/prootEnv(). This is a real
         // HOST fix — the guest's -w /root argv, HOME and its own terminfo
-        // are byte-untouched. Also loud-but-non-gating, like §1.71.
+        // are byte-untouched. Also loud-but-non-gating, like
         Logger.i(TAG, "=== SETUP: host terminfo install (§1.75) ===")
         val terminfoIssues = installHostTerminfo()
         if (terminfoIssues.isNotEmpty()) {
@@ -474,13 +484,13 @@ class BootstrapManager @Inject constructor(
                 (validationErrors + manifestIssues + terminfoIssues).joinToString("\n")
             else -> null
         }
-        // §16.3.2: publish the memo only for a pass that found nothing to
+        // publish the memo only for a pass that found nothing to
         // report. `lastError == null` is the strongest statement this function
         // makes about its own outcome — it means step 5's access validation,
         // step 6's manifest hashes and step 7's terminfo install all came back
         // clean, so a further pass has provably nothing to repair. Any issue at
         // all leaves the memo unset and the next caller redoes the full
-        // self-heal, which is the pre-§16.3.2 behaviour.
+        // self-heal, which is the pre- behaviour.
         //
         // This is the single publish point, placed after every filesystem
         // mutation above, so neither early return nor an exception can reach it.
@@ -494,10 +504,10 @@ class BootstrapManager @Inject constructor(
 
 
     /**
-     * §1.40/§1.42: Full diagnostic string for a bootstrap binary. Shows the
+     * Full diagnostic string for a bootstrap binary. Shows the
      * source (nativeLibraryDir), destination (binDir), real file type via
      * `Files.isSymbolicLink`/`Files.isRegularFile` (NOT the invalid
-     * `canonicalPath != absolutePath` heuristic — §1.42), stat() mode,
+     * `canonicalPath!= absolutePath` heuristic —), stat mode,
      * canExecute()/canRead(), and ELF header.
      */
     fun diagnoseBinary(name: String): String {
@@ -559,50 +569,46 @@ class BootstrapManager @Inject constructor(
             return
         }
         try {
-            val pb = ProcessBuilder(busyboxBin.absolutePath, "--install", "-s", binDir.absolutePath)
             val env = processEnv()
-            pb.environment()["PATH"] = env["PATH"]
-            pb.environment()["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH"]
-            // §1.48: PROOT_TMP_DIR is deliberately NOT set here — busybox
+            // PROOT_TMP_DIR is deliberately NOT set here — busybox
             // doesn't need it, and processEnv() no longer carries it (it's
             // per-invocation scoped; see prootEnv()).
-            pb.redirectErrorStream(true)
-            val proc = pb.start()
-            // §1.68: drain stdout on a background thread while waitFor
-            // enforces the timeout (the same bounded pattern
-            // PRootContainerRuntime.runProcess uses). The previous code
-            // called readText() BEFORE waitFor, so a wedged busybox that
-            // never closed its stdout blocked the caller forever — the 30s
-            // timeout was dead code, and because setup() runs at the top of
-            // openTerminal (on the RuntimeService Main dispatcher), that
-            // hang pinned the workspace state at Starting and left the
-            // Terminal stuck on the Starting placeholder indefinitely.
-            val reader = Executors.newSingleThreadExecutor()
-            try {
-                val outputFuture = reader.submit<String> {
-                    try {
-                        proc.inputStream.bufferedReader().use { it.readText().trim() }
-                    } catch (_: Exception) {
-                        ""
-                    }
-                }
-                val completed = proc.waitFor(30, TimeUnit.SECONDS)
-                if (!completed) {
-                    proc.destroyForcibly()
-                    val output = try { outputFuture.get(5, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                    Logger.w(TAG, "busybox --install timed out: $output")
-                } else {
-                    val output = try { outputFuture.get(5, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                    val exitCode = proc.exitValue()
-                    if (exitCode != 0) {
-                        Logger.w(TAG, "busybox --install exited $exitCode: $output")
-                    } else {
-                        val count = binDir.listFiles()?.size ?: 0
-                        Logger.i(TAG, "busybox --install -s done: $count entries in bin/")
-                    }
-                }
-            } finally {
-                reader.shutdownNow()
+            //
+            // the old call inherited the host environment and overrode
+            // only PATH/LD_LIBRARY_PATH. A non-null ProcessSpec env is the
+            // complete child environment, so start from System.getenv() and
+            // overlay exactly those two keys to preserve the contract.
+            val childEnv = System.getenv().toMutableMap()
+            env["PATH"]?.let { childEnv["PATH"] = it }
+            env["LD_LIBRARY_PATH"]?.let { childEnv["LD_LIBRARY_PATH"] = it }
+            // the runner drains output on a background thread while it
+            // enforces the timeout. Reading before waitFor would let a wedged
+            // busybox block the caller forever — the 30s timeout was dead code
+            // and openTerminal stayed on "Connecting…".
+            val result = processRunner.runAndWait(
+                ProcessSpec(
+                    argv = listOf(busyboxBin.absolutePath, "--install", "-s", binDir.absolutePath),
+                    env = childEnv,
+                    timeout = Duration.ofSeconds(30),
+                    mergeErrorStream = true,
+                    capture = OutputCapture.TAIL,
+                    purpose = "busybox-install"
+                )
+            )
+            val output = result.stdout.trim()
+            if (result.startFailure != null) {
+                Logger.e(
+                    TAG,
+                    "busybox --install failed (non-fatal, managed copies still in place): " +
+                        "${result.startFailureKind}: ${result.startFailure}"
+                )
+            } else if (result.timedOut) {
+                Logger.w(TAG, "busybox --install timed out: $output")
+            } else if (result.exitCode != 0) {
+                Logger.w(TAG, "busybox --install exited ${result.exitCode}: $output")
+            } else {
+                val count = binDir.listFiles()?.size ?: 0
+                Logger.i(TAG, "busybox --install -s done: $count entries in bin/")
             }
         } catch (e: Exception) {
             Logger.e(TAG, "busybox --install failed (non-fatal, managed copies still in place)", e)
@@ -610,7 +616,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.42/§1.45: The executable path for a bootstrap binary. Returns the
+     * The executable path for a bootstrap binary. Returns the
      * entry in binDir — typically a symlink to nativeLibraryDir via applib.
      * The kernel follows the symlink chain for execve, checking the target's
      * SELinux label (apk_data_file) which allows execution on Android 10+.
@@ -618,7 +624,7 @@ class BootstrapManager @Inject constructor(
     fun resolveBinary(name: String): File = File(binDir, name)
 
     /**
-     * §1.42/§1.45: Validate that a managed binary in binDir is accessible.
+     * Validate that a managed binary in binDir is accessible.
      * Symlinks are valid — the target must resolve to a regular file.
      * Real files must be executable. Returns null if valid, or a descriptive
      * error string.
@@ -628,7 +634,7 @@ class BootstrapManager @Inject constructor(
         if (!existsNoFollow(file)) return "$name: does not exist at ${file.absolutePath}"
 
         if (isSymlink(file)) {
-            // §1.45: Symlinks are valid — validate the target exists and is a regular file.
+            // Symlinks are valid — validate the target exists and is a regular file.
             return try {
                 val target = file.toPath().toRealPath()
                 if (!Files.isRegularFile(target)) "$name: symlink target is not a regular file: $target"
@@ -646,7 +652,7 @@ class BootstrapManager @Inject constructor(
     /**
      * True when all managed binaries are validated real, executable files.
      *
-     * Always a **live** filesystem query — §16.3.2's memo deliberately does not
+     * Always a **live** filesystem query — 's memo deliberately does not
      * short-circuit it, and this getter deliberately has no side effects: it is
      * the launch/import gate, and the one thing every caller uses to ask about
      * the layout as it is *now*.
@@ -655,7 +661,7 @@ class BootstrapManager @Inject constructor(
         get() = binariesValidate()
 
     /**
-     * §16.3.2 — the memo's integrity precondition: the same binary-access
+     * the memo's integrity precondition: the same binary-access
      * predicate [isReady] exposes, factored out so [setup]'s fast path can
      * consult it without depending on a public getter.
      */
@@ -663,7 +669,7 @@ class BootstrapManager @Inject constructor(
         BIN_ALIASES.all { (alias, _) -> validateBinary(alias) == null }
 
     /**
-     * §1.75: JVM-test seam — supplies vendored terminfo entry bytes instead
+     * JVM-test seam — supplies vendored terminfo entry bytes instead
      * of reading the bundled assets, because `Application.getAssets()` is
      * final and cannot be stubbed with plain Mockito (same rationale as
      * [BootstrapManifestTestSeam]). Test-only; production never writes it.
@@ -673,7 +679,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.75: extract the vendored host terminfo entries from
+     * extract the vendored host terminfo entries from
      * `assets/terminfo/` into [terminfoDir], validating each entry's ncurses
      * magic before trusting it. Runs on every [setup] (idempotent, cheap —
      * a few KB), so a stale/corrupt installed entry self-heals the same way
@@ -709,7 +715,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.75: whether the host terminfo install produced a usable database.
+     * whether the host terminfo install produced a usable database.
      * The launch path sets `TERMINFO` (via [processEnv]) only when the
      * entry the launch env actually uses — `xterm-256color`, the TERM set
      * by [com.fem.linexa.service.runtime.container.PRootLauncher.buildLaunchSpec]
@@ -720,7 +726,7 @@ class BootstrapManager @Inject constructor(
         File(terminfoDir, TERMINFO_KEY_ENTRY).isFile
 
     /**
-     * §1.71: Load the bundled versioned bootstrap manifest as text. Prefers
+     * Load the bundled versioned bootstrap manifest as text. Prefers
      * the bundled asset; the JVM test seam ([BootstrapManifestTestSeam])
      * overrides it in unit tests (Application.getAssets() is final and cannot
      * be stubbed with plain Mockito). Null when unavailable — manifest
@@ -741,7 +747,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.71: Compare the live `nativeLibraryDir` layout against the bundled
+     * Compare the live `nativeLibraryDir` layout against the bundled
      * manifest. Returns a list of issues (empty = clean). Rules:
      *
      * - Every managed file present on disk must match the recorded sha256 of
@@ -815,7 +821,7 @@ class BootstrapManager @Inject constructor(
         private set
 
     /**
-     * §1.40/§1.42: Run full diagnostics for all managed binaries and dump
+     * Run full diagnostics for all managed binaries and dump
      * the complete bootstrap state. Used by the Copy Error UI report.
      */
     fun diagnoseAll(): String {
@@ -825,7 +831,7 @@ class BootstrapManager @Inject constructor(
             appendLine("binDir: ${binDir.absolutePath} exists=${binDir.exists()}")
             appendLine("libDir: ${libDir.absolutePath} exists=${libDir.exists()}")
             appendLine("isReady: $isReady")
-            // §16.3.2: whether setup() is being answered from the memo. Without
+            // whether setup is being answered from the memo. Without
             // this line a diagnostics dump cannot distinguish "the layout is
             // good" from "the layout is good and we stopped re-checking it",
             // which is exactly the question a stale-bootstrap report raises.
@@ -865,7 +871,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.71: Diagnostics for the bundled versioned manifest — availability,
+     * Diagnostics for the bundled versioned manifest — availability,
      * parseability, per-artifact hash status against the live layout, and the
      * paired-artifact (buildId) rules. Surfaced through the EXISTING
      * [diagnoseAll] diagnostics path (Item 5 explicitly did not add a new one).
@@ -904,7 +910,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.57: Diagnostics for the BusyBox applet compatibility layer —
+     * Diagnostics for the BusyBox applet compatibility layer
      * per-required-applet symlink state ([BusyboxAppletLayer.appletDiagnostics])
      * plus a best-effort membership check against the applets actually
      * compiled into the busybox build (`busybox --list`).
@@ -924,38 +930,34 @@ class BootstrapManager @Inject constructor(
         }
     }
 
-    /** §1.57: best-effort `busybox --list` membership set; null when it cannot run. */
+    /** best-effort `busybox --list` membership set; null when it cannot run. */
     private fun compiledAppletList(): Set<String>? {
         val busybox = File(binDir, "busybox")
         if (!existsNoFollow(busybox)) return null
         return try {
-            val process = ProcessBuilder(busybox.absolutePath, "--list")
-                .apply { environment().putAll(processEnv()) }
-                .start()
-            // §1.50 bounded-drain pattern: output is read on a background
-            // thread against a bounded waitFor, so a hung busybox can never
-            // hang the Copy-Error diagnostics path.
-            val drain = java.util.concurrent.Executors.newSingleThreadExecutor()
-            try {
-                val outputFuture = drain.submit<String> { process.inputStream.bufferedReader().use { it.readText() } }
-                val completed = process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)
-                if (!completed) {
-                    process.destroyForcibly()
-                    return null
-                }
-                if (process.exitValue() != 0) return null
-                val output = try { outputFuture.get(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                output.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            } finally {
-                drain.shutdownNow()
-            }
+            // same environment as before (host env + processEnv), the
+            // same 10 s bound, and the same any-failure → null contract. Only
+            // stdout is used, as before; the runner still drains stderr so a
+            // verbose failure cannot wedge the diagnostics path.
+            val result = processRunner.runAndWait(
+                ProcessSpec(
+                    argv = listOf(busybox.absolutePath, "--list"),
+                    env = System.getenv() + processEnv(),
+                    timeout = Duration.ofSeconds(10),
+                    mergeErrorStream = false,
+                    capture = OutputCapture.HEAD,
+                    purpose = "busybox-list"
+                )
+            )
+            if (result.startFailure != null || result.timedOut || result.exitCode != 0) return null
+            result.stdout.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         } catch (_: Exception) {
             null
         }
     }
 
     /**
-     * §1.47: Diagnose the vendored loader artifact — the tracee-side loader
+     * Diagnose the vendored loader artifact — the tracee-side loader
      * stub PRoot needs to run any guest binary. Checks existence, symlink
      * chain resolution, ELF class (must be a static ELF *executable* of the
      * same bitness as the app's ABI), and whether `PROOT_LOADER` will be set.
@@ -982,7 +984,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.46: Check dynamic linker accessibility. On Android 10+ with
+     * Check dynamic linker accessibility. On Android 10+ with
      * targetSdk 29+, the dynamic linker is at /system/bin/linker64
      * (64-bit) or /system/bin/linker (32-bit), typically symlinks to
      * the APEX linker at /apex/com.android.runtime/lib64/linker64.
@@ -1012,7 +1014,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.46: Verify that every NEEDED library in bootstrap/lib can be
+     * Verify that every NEEDED library in bootstrap/lib can be
      * resolved through the symlink chain to a real file in nativeLibraryDir.
      * Also checks if LD_LIBRARY_PATH at runtime would resolve correctly.
      */
@@ -1039,7 +1041,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.46/§1.49: Log the exact processEnv() that will be passed to every
+     * Log the exact processEnv that will be passed to every
      * ProcessBuilder and PTY session. This is critical because the
      * LD_LIBRARY_PATH must point to host-side paths that resolve through
      * the symlink chain to nativeLibraryDir.
@@ -1058,7 +1060,7 @@ class BootstrapManager @Inject constructor(
                         val f = File(value)
                         "exists=${f.exists()} isDir=${f.isDirectory} entries=${f.listFiles()?.size ?: 0}"
                     }
-                    // §1.47: PROOT_LOADER resolves through the same
+                    // PROOT_LOADER resolves through the same
                     // binDir symlink chain — check it's a real, executable
                     // file at launch time so a missing loader is
                     // obvious in device logs before PRoot even runs.
@@ -1070,7 +1072,7 @@ class BootstrapManager @Inject constructor(
                 }
                 appendLine("  $key=$value $resolved")
             }
-            // §1.48: PROOT_TMP_DIR is deliberately NOT in processEnv() —
+            // PROOT_TMP_DIR is deliberately NOT in processEnv
             // it's per-invocation scoped (prootEnv). Show the parent state so
             // a missing scratch root is visible in the same dump.
             appendLine("  (PROOT_TMP_DIR per-invocation (§1.48) parent=${prootTmpDir.absolutePath} exists=${prootTmpDir.exists()})")
@@ -1078,7 +1080,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.50: Detect the known seccomp/ptrace kernel-incompatibility failure
+     * Detect the known seccomp/ptrace kernel-incompatibility failure
      * signature in a libproot.so launch's output. The exact marker was
      * verified against the shipped binary via `strings` (2026-08-03):
      *
@@ -1097,7 +1099,7 @@ class BootstrapManager @Inject constructor(
         output.contains(SECCOMP_BUG_MARKER)
 
     /**
-     * §1.46: Test whether a binary can be execve'd from this process.
+     * Test whether a binary can be execve'd from this process.
      * Returns a diagnostic string with the result. Uses a 5-second
      * timeout to avoid hanging.
      */
@@ -1105,80 +1107,67 @@ class BootstrapManager @Inject constructor(
         val f = File(binaryPath)
         if (!f.exists()) return "NOT_FOUND"
         if (!f.canExecute()) return "NOT_EXECUTABLE"
-        return try {
-            // For the linker itself, just try to load it — it will fail
-            // with a usage message, which means execve succeeded.
-            val pb = ProcessBuilder(binaryPath)
-            pb.redirectErrorStream(true)
-            // Acceptance finding (2026-11-26, fresh-install run): this probe
-            // used to clear the environment entirely. A dynamic bundled
-            // binary (busybox, tar) then aborts in the linker with
-            // `CANNOT LINK EXECUTABLE ... library not found`, which is not
-            // only a false negative for the probe — it lands in the system
-            // crash buffer as a native crash of the app's own bootstrap
-            // binary. Probe with the SAME environment every real launch uses.
-            pb.environment().clear()
-            pb.environment().putAll(processEnv())
-            val proc = pb.start()
-            // Pre-release audit fix (2026-09-02, finding RT-12): the old
-            // readText() BEFORE waitFor blocked until EOF — a probed binary
-            // that never closed stdout hung this probe forever and the 5 s
-            // timeout below was dead code (the same §1.68 bug the applet
-            // installer already fixed, missed here). Bounded drain + bounded
-            // wait, matching the applet installer's pattern.
-            val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
-            try {
-                val outputFuture = executor.submit<String> {
-                    try {
-                        proc.inputStream.bufferedReader().use { it.readText() }
-                    } catch (_: Exception) {
-                        ""
-                    }
-                }
-                val completed = proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS)
-                if (!completed) {
-                    proc.destroyForcibly()
-                    "TIMEOUT_5S (binary started but didn't exit — likely working)"
-                } else {
-                    val exit = proc.exitValue()
-                    val output = try {
-                        outputFuture.get(2, java.util.concurrent.TimeUnit.SECONDS)
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    "execve_OK exit=$exit output=${output.take(200).replace("\n", "\\n")}"
-                }
-            } finally {
-                executor.shutdownNow()
-            }
+        // same 5 s bound, same merged-output report and the same two
+        // failure strings as the old try/catch ladder. The child still gets
+        // the COMPLETE processEnv() (never the host environment): a dynamic
+        // bundled binary must see LD_LIBRARY_PATH or it aborts in the linker
+        // and lands in the crash buffer (fresh-install finding, 2026-11-26).
+        val result = try {
+            processRunner.runAndWait(
+                ProcessSpec(
+                    argv = listOf(binaryPath),
+                    env = processEnv(),
+                    timeout = Duration.ofSeconds(5),
+                    mergeErrorStream = true,
+                    // The old readText() was unbounded and then reported its
+                    // first 200 chars; HEAD is the faithful, bounded
+                    // equivalent.
+                    capture = OutputCapture.HEAD,
+                    purpose = "execve-probe"
+                )
+            )
         } catch (e: java.io.IOException) {
-            // This is where Permission denied surfaces
-            "EXECVE_FAILED: ${e.javaClass.simpleName}: ${e.message}"
+            // The runner reports start failures as a result, but an
+            // IOException escaping the launch ladder keeps the old string.
+            return "EXECVE_FAILED: ${e.javaClass.simpleName}: ${e.message}"
         } catch (e: Exception) {
-            "ERROR: ${e.javaClass.simpleName}: ${e.message}"
+            return "ERROR: ${e.javaClass.simpleName}: ${e.message}"
         }
+        result.startFailure?.let { message ->
+            // IOException (and subclasses such as FileNotFoundException) was
+            // the dedicated EXECVE_FAILED branch; everything else was ERROR.
+            return if (result.startFailureIsIo) {
+                "EXECVE_FAILED: ${result.startFailureKind}: $message"
+            } else {
+                "ERROR: ${result.startFailureKind}: $message"
+            }
+        }
+        if (result.timedOut) {
+            return "TIMEOUT_5S (binary started but didn't exit — likely working)"
+        }
+        return "execve_OK exit=${result.exitCode} output=${result.stdout.take(200).replace("\n", "\\n")}"
     }
 
     /**
-     * §1.190: The ONE environment computation. Both public env outputs
+     * The ONE environment computation. Both public env outputs
      * ([processEnv] for host helper processes, [guestLaunchEnv] for the
      * PRoot-traced child) are projections of this single map — never
      * independently rebuilt. Add a key here and both outputs see it;
      * differentiate an output by *selecting* below, not by forking this.
      *
-     * §1.47: includes `PROOT_LOADER` (when the loader artifact is valid) so
+     * includes `PROOT_LOADER` (when the loader artifact is valid) so
      * libproot.so never falls back to its opaque internal `extract_loader()`
      * self-extraction (Issue 1 of the 2026-08 engineering audit). The
      * loader is executed through the same binDir → applib → nativeLibraryDir
      * symlink chain as every other bootstrap binary, so it inherits the
      * apk_data_file SELinux label that permits execve on Android 10+.
      *
-     * §1.49 (Issue 4 fix): the single source of truth for the *host-side*
+     *  (Issue 4 fix): the single source of truth for the *host-side*
      * environment of a libproot.so (or tmux-wrapping-proot) invocation. It
      * deliberately omits `PROOT_TMP_DIR` — that value is per-invocation
-     * scoped (§1.48) and supplied by callers via [prootEnv].
+     * scoped and supplied by callers via [prootEnv].
      *
-     * §1.75: `TERMINFO` (the host-side ncurses DB for the bundled tmux) is
+     * `TERMINFO` (the host-side ncurses DB for the bundled tmux) is
      * added only when the install produced a usable entry — fail-open
      * otherwise (see [terminfoKeyEntryUsable]).
      */
@@ -1190,7 +1179,7 @@ class BootstrapManager @Inject constructor(
     }
 
     /**
-     * §1.190 output 1 of 2 — the HOST-process env.
+     *  output 1 of 2 — the HOST-process env.
      *
      * For every host-side `ProcessBuilder` that runs a bootstrap binary
      * *outside* PRoot: the installer's `tar`/`zstd`/`chmod`/`sed` applets
@@ -1208,12 +1197,12 @@ class BootstrapManager @Inject constructor(
      * dies at `CANNOT LINK EXECUTABLE ... library "libtalloc.so.2" not
      * found`, before `main`.
      *
-     * Unchanged from the pre-§1.190 `processEnv()` — same keys, same values.
+     * Unchanged from the pre- `processEnv` — same keys, same values.
      */
     fun processEnv(): Map<String, String> = bootstrapEnv()
 
     /**
-     * §1.190 output 2 of 2 — the GUEST-LAUNCH env.
+     *  output 2 of 2 — the GUEST-LAUNCH env.
      *
      * The env handed to [com.fem.linexa.service.runtime.container.PRootLauncher]'s
      * traced child. Same computation as [processEnv], but named separately
@@ -1230,7 +1219,7 @@ class BootstrapManager @Inject constructor(
      * breaks every launch (verified: `env -u LD_LIBRARY_PATH proot …` →
      * `CANNOT LINK EXECUTABLE`).
      *
-     * F-8 (2026-08-25 audit): the host path no longer lands in the GUEST,
+     *  (2026-08-25 audit): the host path no longer lands in the GUEST,
      * though. The vendored PRoot now carries the guest-env-filter patch
      * (`third_party/proot/0004-guest-env-filter.patch`): PRootLauncher sets
      * `PROOT_GUEST_ENV_FILTER` naming the host-owned keys, and PRoot scrubs
@@ -1242,7 +1231,7 @@ class BootstrapManager @Inject constructor(
      * bionic `tar`, which needs this exact key to link.
      *
      * Why a leftover value would have been acceptable for every
-     * currently-supported guest (§0 — Debian/Ubuntu/Arch/Fedora/Alpine):
+     * currently-supported guest (— Debian/Ubuntu/Arch/Fedora/Alpine):
      * the value is a host path that does not exist inside the rootfs, so
      * the guest's own dynamic linker finds nothing there and falls through
      * to `/lib`, `/usr/lib` and the binary's RPATH/RUNPATH. Verified
@@ -1265,13 +1254,13 @@ class BootstrapManager @Inject constructor(
     fun guestLaunchEnv(): Map<String, String> = bootstrapEnv()
 
     /**
-     * §1.48/§1.49: The complete guest-launch environment for a single PRoot
+     * The complete guest-launch environment for a single PRoot
      * invocation, with a caller-scoped [prootTmpDir] filled in. This is the
      * function every libproot.so launch path (openTerminal PTY, one-shot
      * exec, native rootfs extraction) must use — the single source of
      * truth, with PROOT_TMP_DIR as the only per-invocation variable.
      *
-     * §1.190: layered on [guestLaunchEnv] rather than [processEnv] — every
+     * layered on [guestLaunchEnv] rather than [processEnv] — every
      * caller of this function is launching a traced child, so the
      * guest-facing output is the correct base.
      */
@@ -1279,7 +1268,7 @@ class BootstrapManager @Inject constructor(
         ("PROOT_TMP_DIR" to prootTmpDir)
 
     /**
-     * §1.47: `PROOT_LOADER` environment entry pointing at the vendored,
+     * `PROOT_LOADER` environment entry pointing at the vendored,
      * validated loader artifact. Empty when the loader failed validation
      * (falls back to libproot.so's self-extraction, logged loudly).
      */
@@ -1292,7 +1281,7 @@ class BootstrapManager @Inject constructor(
         return mapOf("PROOT_LOADER" to resolveBinary("loader").absolutePath)
     }
 
-    // ---- Path classification helpers (the §1.42 fix) ----
+    // ---- Path classification helpers (the fix) ----
 
     /** The only reliable symlink test — do NOT use canonicalPath string compares. */
     private fun isSymlink(file: File): Boolean = try {
@@ -1356,7 +1345,7 @@ class BootstrapManager @Inject constructor(
     companion object {
         private const val TAG = "BootstrapManager"
 
-        /** §1.46: Known dynamic linker paths on Android. */
+        /** Known dynamic linker paths on Android. */
         private val LINKER_PATHS = listOf(
             "/system/bin/linker64",
             "/system/bin/linker",
@@ -1365,14 +1354,14 @@ class BootstrapManager @Inject constructor(
         )
 
         /**
-         * §1.50: Exact substring PRoot prints when its seccomp filter can't
+         * Exact substring PRoot prints when its seccomp filter can't
          * be installed on this kernel (verified in libproot.so via strings,
          * 2026-08-03). Used by [isSeccompKernelBugFailure].
          */
         private const val SECCOMP_BUG_MARKER = "It seems your kernel contains this bug"
 
         /**
-         * §1.50: The documented workaround env entry (verified against the
+         * The documented workaround env entry (verified against the
          * shipped binary, 2026-08-03). Shared by the runtime
          * ([com.fem.linexa.service.runtime.container.PRootContainerRuntime])
          * and the installer ([com.fem.linexa.service.installer.RootfsExtractor])
@@ -1380,11 +1369,11 @@ class BootstrapManager @Inject constructor(
          */
         internal val NO_SECCOMP_ENV: Map<String, String> = mapOf("PROOT_NO_SECCOMP" to "1")
 
-        /** §1.50: Whether the runtime's one-time seccomp probe has run this process. */
+        /** Whether the runtime's one-time seccomp probe has run this process. */
         @Volatile internal var seccompProbeDone = false
 
         /**
-         * §1.50: Whether this kernel is known to be seccomp-incompatible.
+         * Whether this kernel is known to be seccomp-incompatible.
          * Written by the runtime's probe/exec retry AND by the installer's
          * extraction retry; read by both call sites so the first detection —
          * from either path — makes every later launch pre-apply the fallback
@@ -1394,7 +1383,7 @@ class BootstrapManager @Inject constructor(
         @Volatile internal var needsNoSeccomp = false
 
         /**
-         * §1.49 (Issue 3 fix): the closed set of host-infrastructure
+         *  (Issue 3 fix): the closed set of host-infrastructure
          * environment keys that a workspace's `config.yaml` (`linexa.env`)
          * can NEVER override. `linexa.env` is guest-authored content that can
          * arrive from a user-imported rootfs archive; these keys are owned by
@@ -1403,16 +1392,16 @@ class BootstrapManager @Inject constructor(
          * - `PATH`, `LD_LIBRARY_PATH` — host-side dynamic-linker resolution
          *   for the vendored static binaries (executed through the
          *   binDir/applib symlink chain).
-         * - `PROOT_TMP_DIR` — per-invocation scoped by the runtime (§1.48).
-         * - `PROOT_LOADER` — resolved from the vendored loader artifact (§1.47).
+         * - `PROOT_TMP_DIR` — per-invocation scoped by the runtime.
+         * - `PROOT_LOADER` — resolved from the vendored loader artifact.
          * - `HOME` — the guest user home computed by PRootLauncher.
-         * - `PROOT_NO_SECCOMP` — the §1.50 fallback, owned by BootstrapManager
+         * - `PROOT_NO_SECCOMP` — the fallback, owned by BootstrapManager
          *   (shared runtime + installer state, never user-overridable).
-         * - `TERMINFO` — the §1.75 host-side ncurses DB path for the bundled
+         * - `TERMINFO` — the host-side ncurses DB path for the bundled
          *   tmux; a HOST path, never guest-authored (a guest rootfs's own
          *   terminfo is untouched — the value becomes a dangling path inside
          *   PRoot and in-guest ncurses falls through to the rootfs DB).
-         * - `PROOT_GUEST_ENV_FILTER` — F-8 (2026-08-25 audit): the scrub list
+         * - `PROOT_GUEST_ENV_FILTER` — (2026-08-25 audit): the scrub list
          *   the vendored PRoot applies to the tracee environment; owned by
          *   PRootLauncher so a workspace config can never widen the guest's
          *   exposure back to host paths.
@@ -1443,7 +1432,7 @@ class BootstrapManager @Inject constructor(
         /**
          * (bootstrap name, jniLibs file name) for executables we expose.
          *
-         * §1.47: `loader` is PRoot's tracee-side loader stub, extracted
+         * `loader` is PRoot's tracee-side loader stub, extracted
          * verbatim from this libproot.so build's own embedded blob
          * (`_binary_loader_elf_start/_end`, verified byte-identical) and
          * vendored as a first-class artifact exactly like proot/tar/tmux.
@@ -1479,26 +1468,26 @@ class BootstrapManager @Inject constructor(
             "libandroid-support.so",
             "libncursesw.so.6",
             "libevent_core-2.1.so",
-            // §1.77: proot 5.1.107.89 (termux lineage) dynamic dependencies.
+            // proot 5.1.107.89 (termux lineage) dynamic dependencies.
             "libtalloc.so.2",
             "libandroid-shmem.so"
         )
 
         /**
-         * §1.75: Name of the directory under `filesDir` that holds the
+         * Name of the directory under `filesDir` that holds the
          * host-side ncurses database for the bundled tmux binary (see
          * [BootstrapManager.terminfoDir]).
          */
         const val TERMINFO_DIR_NAME = "terminfo"
 
-        /** §1.75: asset directory under `app/src/main/assets/` holding the entries. */
+        /** asset directory under `app/src/main/assets/` holding the entries. */
         private const val TERMINFO_ASSET_DIR = "terminfo"
 
-        /** §1.75: the entry the launch env's TERM (`xterm-256color`) actually needs. */
+        /** the entry the launch env's TERM (`xterm-256color`) actually needs. */
         private const val TERMINFO_KEY_ENTRY = "x/xterm-256color"
 
         /**
-         * §1.75: ncurses entries that must be vendored as host terminfo.
+         * ncurses entries that must be vendored as host terminfo.
          * Keys are the ncurses on-disk path: `{first-letter}/{terminal}`.
          * The outer TERM is `xterm-256color` (PRootLauncher buildLaunchSpec),
          * so the tmux client needs that entry; `xterm`/`screen`/
@@ -1515,7 +1504,7 @@ class BootstrapManager @Inject constructor(
         )
 
         /**
-         * §1.75: ncurses binary terminfo magic — first byte 0x1A/0x1E, second
+         * ncurses binary terminfo magic — first byte 0x1A/0x1E, second
          * byte 0x01/0x02 (standard vs extended section). Used by
          * [BootstrapManager.installHostTerminfo] to refuse garbage as a
          * vendored entry.

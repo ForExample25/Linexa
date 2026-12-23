@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * F-043 — seeded fuzz smoke test for the ZRLE decoder.
+ * seeded fuzz smoke test for the ZRLE decoder.
  *
  * The decoder consumes attacker-controlled tile bytes from a VNC peer. Its
  * contract is: malformed input may throw `IllegalStateException` (the

@@ -1,0 +1,55 @@
+# Per-language invariant keys for de.
+# Only individually reviewed identifiers / words that are genuinely
+# identical in this language. Do NOT add whole sentences here.
+# Reviewed 2026-12-13. German uses these exact spellings for technical UI terms (Terminal, Desktop, Workspace, System, Name, Status, Version, Hardware, Kernel, Navigation, Apps, ABIs, Touchpad, Audio, Code, Details, Downloads, Pause, offline, Codename).
+
+about_kernel
+app_detail_open
+app_detail_run_env_name
+app_detail_run_mode_terminal
+app_update_version_title
+custom_command_name_label
+design_style_haven_version
+desktop_title
+device_row_android_version
+device_row_codename
+device_row_core_offline
+device_row_cpu_abis
+device_row_hardware
+download_action_pause
+feature_audio_title
+feature_desktop_title
+feature_settings_desktop_touch_relative
+feature_settings_ssh_port_summary
+fm_dir_downloads
+fm_filter_code
+fm_sort_name
+global_settings_terminal_group
+global_settings_theme_system
+global_settings_version
+haven_open_desktop
+haven_open_terminal
+haven_terminal_sheet_title
+home_sort_name
+home_subsystem_desktop
+home_subsystem_terminal
+home_terminal_subtitle
+home_title
+intro_tile_desktop
+intro_tile_terminal
+launcher_category_system
+launcher_segment_apps
+nav_terminal
+pkg_manager_sort_name
+sessions_details_status
+sessions_kind_terminal
+sessions_sort_name
+sessions_workspace_title
+settings_group_desktop
+settings_group_terminal
+terminal_toolbar_preset_navigation
+workspace_section_desktop
+workspace_section_terminal
+workspace_tab_desktop
+workspace_tab_terminal
+workspace_title_label

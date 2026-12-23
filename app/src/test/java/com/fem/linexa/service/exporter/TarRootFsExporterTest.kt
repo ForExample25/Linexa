@@ -33,7 +33,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * § export — the backup writer's behavioural suite.
+ * the backup writer's behavioural suite.
  *
  * Everything here runs against the real [TarRootFsExporter] with the real
  * [RealArchiveValidator], packing a real directory tree into memory and

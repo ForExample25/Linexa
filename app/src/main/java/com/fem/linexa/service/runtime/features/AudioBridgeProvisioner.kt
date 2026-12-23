@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.113 — Pure (JVM-testable) logic for the Workspace **Audio** feature: the
+ * Pure (JVM-testable) logic for the Workspace **Audio** feature: the
  * guest-side consumer of the `audio` feature toggle
  * ([com.fem.linexa.data.WorkspaceContent] id `"audio"`).
  *
@@ -12,18 +12,18 @@ package com.fem.linexa.service.runtime.features
  * [WorkspaceAudioSupervisor]; `AudioTrack` lives behind [AudioSink] and the
  * blocking FIFO read behind [AudioSource].
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.113):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Raw PCM through a FIFO inside the rootfs — not PulseAudio over TCP.**
- *   `Linexa-Roadmap.md` §7 line 465 suggested "PulseAudio forwarding over a Unix
- *   socket", but that was a sketch, never a §1 decision, and it costs one of two
+ *  `Linexa-Roadmap.md` line 465 suggested "PulseAudio forwarding over a Unix
+ *  socket", but that was a sketch, never a decision, and it costs one of two
  *   things: implementing the PulseAudio native protocol on the Android side, or
  *   vendoring a host-side `pulseaudio` binary (a new ABI-paired artifact, so a
  *   `bootstrap-manifest.json` + `BINARY-MANIFEST.md` update in the same commit
- *   per §1.71, and a second daemon to supervise). A FIFO carrying s16le PCM
+ *  per, and a second daemon to supervise). A FIFO carrying s16le PCM
  *   needs neither: the guest's *existing* audio stack already knows how to write
  *   raw PCM to a file, and Android's `AudioTrack` already knows how to play it.
- *   It also keeps §1.111/§1.112's property that the guest talks to **files** —
+ *  It also keeps 's property that the guest talks to **files**
  *   no socket, no port, no bind mount, nothing another app on the device can
  *   connect to (`SecurityAudit`'s recorded "no network namespace isolation"
  *   limitation makes a loopback audio port reachable by every app on the phone,
@@ -54,12 +54,12 @@ package com.fem.linexa.service.runtime.features
  *   instead: `pactl` at runtime rather than surgery on the distro's
  *   `default.pa`, because a config file we edit is a config file we then have to
  *   un-edit correctly, and a module we loaded can simply be unloaded. Unlike
- *   §1.109's sshd, nothing here auto-installs a package: the ALSA path already
+ *  's sshd, nothing here auto-installs a package: the ALSA path already
  *   works, so pulling in PulseAudio's dependency tree to duplicate it would be
  *   a large, silent, unrequested change to the user's workspace.
  *
  * - **An existing `/etc/asound.conf` is never overwritten.** Same rule as
- *   §1.112's alias conditionality: a workspace whose owner configured ALSA
+ *  's alias conditionality: a workspace whose owner configured ALSA
  *   themselves has a working setup, and replacing it would *break* audio rather
  *   than bridge it. The feature then reports which mechanisms it actually
  *   provided instead of claiming success.
@@ -75,7 +75,7 @@ object AudioBridgeProvisioner {
     /**
      * The FIFO the guest writes PCM into and the host reads.
      *
-     * Under `/var/spool` for the same reason §1.111/§1.112 are: it is a
+     * Under `/var/spool` for the same reason are: it is a
      * directory that genuinely exists in every rootfs Linexa installs, and
      * keeping all three bridges in one place makes the "the guest talks to files
      * in one directory" rule visible rather than asserted.
@@ -85,7 +85,7 @@ object AudioBridgeProvisioner {
     /**
      * The same FIFO as the *host* resolves it, relative to the rootfs root. Kept
      * adjacent to the guest path so the two views cannot drift (pinned equal by
-     * a test, as in §1.112).
+     * a test, as in).
      */
     const val SINK_RELATIVE_PATH = "var/spool/linexa-audio/sink"
 
@@ -120,7 +120,7 @@ object AudioBridgeProvisioner {
 
     /**
      * The marker every generated guest file carries, so [uninstallCommand] can
-     * recognise its own work. Plain ASCII for the same reason as §1.112's: a
+     * recognise its own work. Plain ASCII for the same reason as 's: a
      * non-ASCII byte in a `grep` pattern inside a generated shell command is a
      * portability risk across guest shells.
      */
@@ -159,7 +159,7 @@ object AudioBridgeProvisioner {
         sampleRate: Int = SAMPLE_RATE_HZ,
         channels: Int = CHANNEL_COUNT
     ): String = """
-        # $MARKER bridge (§1.113) — routes this workspace's default ALSA device
+        # $MARKER bridge — routes this workspace's default ALSA device
         # into Linexa, which plays it through Android. Managed by Linexa: it is
         # removed when the Audio feature is switched off.
         pcm.!default {
@@ -257,7 +257,7 @@ object AudioBridgeProvisioner {
     /**
      * Removes everything the bridge installed: the pulse module, the ALSA config
      * (**only** when it carries our marker, so a config the user wrote is never
-     * deleted — §1.112's rule), and the FIFO itself.
+     * deleted — 's rule), and the FIFO itself.
      *
      * The FIFO goes because leaving it would leave a path that blocks any writer
      * forever once the host stops reading — the audio equivalent of a hang, and

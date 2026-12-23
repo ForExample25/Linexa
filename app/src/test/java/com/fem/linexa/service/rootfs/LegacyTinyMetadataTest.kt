@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.119 — legacy Tiny Container compatibility: [RootFsMetadataFile]'s priority
+ * legacy Tiny Container compatibility: [RootFsMetadataFile]'s priority
  * rules, [TinyMetadataAdapter]'s deliberately narrow read, and the
  * presentation-only [RootFsDescriptor] the two produce together through the real
  * [RootFsInspector].
@@ -20,7 +20,7 @@ import org.junit.Test
  *  - **A legacy file contributes presentation and nothing else.** If it ever
  *    started producing a [RootFsMetadata], `isDeclared` would flip true and
  *    `declaredIdentity()` would outrank the probe with values nobody declared —
- *    the exact guessing §1.118 exists to remove, except now persisted as fact.
+ *  the exact guessing exists to remove, except now persisted as fact.
  *  - **A legacy file is fail-open, the native ones fail-hard.** Tiny Container
  *    images install today; a foreign file Linexa never validated before must not
  *    start rejecting them.
@@ -116,7 +116,7 @@ class LegacyTinyMetadataTest {
     fun everyExecutableKeyIsIgnoredEvenWhenNameIsAdopted() {
         // Not a TODO — the design. Importing a foreign shell string would hand
         // an archive author execution on Linexa's own launch path, which is the
-        // property §1.118's "metadata is data, never code" rule protects.
+        // property 's "metadata is data, never code" rule protects.
         val result = tiny(
             """
             name: Hostile
@@ -241,7 +241,7 @@ class LegacyTinyMetadataTest {
 
         assertEquals("Debian Trixie", descriptor.presentation?.displayName)
         assertEquals("Republished for Linexa.", descriptor.presentation?.description)
-        // The whole §1.119 safety argument, in three assertions: no facts, so
+        // The whole safety argument, in three assertions: no facts, so
         // every fact-consuming stage keeps probing exactly as before.
         assertNull("a legacy file states no facts", descriptor.metadata)
         assertFalse(descriptor.isDeclared)
@@ -292,9 +292,9 @@ class LegacyTinyMetadataTest {
 
     @Test
     fun aLegacyImageStillDeclaresNoNativeMetadataAndItsQuickCommandsHaveNoReader() {
-        // Quick Commands re-architecture: §1.122's flattener is gone. A legacy
+        // Quick Commands re-architecture: 's flattener is gone. A legacy
         // file's `quick_commands` contribute NOTHING — built-in commands come
-        // from the project's own catalog — and the §1.119 invariant is
+        // from the project's own catalog — and the invariant is
         // unchanged: a legacy file still produces no RootFsMetadata.
         val descriptor = inspectLegacy(
             """
@@ -314,7 +314,7 @@ class LegacyTinyMetadataTest {
     @Test
     fun aFileWhoseOnlyContentIsAQuickCommandsTreeIsAbsent() {
         // A quick_commands-only file carries no presentation, and its commands
-        // have no reader anymore — so there is nothing to adopt (§1.119's
+        // have no reader anymore — so there is nothing to adopt ('s
         // fail-open "Absent", unchanged).
         val descriptor = inspectLegacy(
             """

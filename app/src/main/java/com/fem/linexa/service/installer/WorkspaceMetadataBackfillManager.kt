@@ -51,7 +51,7 @@ class WorkspaceMetadataBackfillManager @Inject constructor(
      * Call once, early in app startup (see `LinexaApplication.onCreate`,
      * alongside [InstallRecoveryManager.recoverInterruptedInstalls]). Cheap:
      * a few small file reads per workspace, only for Ready workspaces missing
-     * either attribute — plus, since Phase 9B, one string comparison per
+     * either attribute — plus, since, one string comparison per
      * Ready workspace that repairs a persisted `rootfsPath` which drifted
      * from the path the workspace ID derives to (the field is diagnostic;
      * this keeps it honest for exports/debug captures).
@@ -65,13 +65,13 @@ class WorkspaceMetadataBackfillManager @Inject constructor(
             val rootfs = fileManager.getRootfsPath(workspaceId)
             val updatedAttributes = mutableMapOf<String, String>()
 
-            // Phase 9B (OPT-ARCH-002): the ID is the single rootfs identity;
+            // the ID is the single rootfs identity;
             // the persisted field is diagnostic and must never disagree with
             // the derived path. A drifted row (legacy writer, manual edit, a
             // future layout change) is repaired here — the launch path would
             // ignore the stored value either way (the service derives its
             // own), so this is bookkeeping, not launch behavior. `mutate`
-            // reads-transforms-writes under the row mutex (Phase 05).
+            // reads-transforms-writes under the row mutex.
             val derivedRootfsPath = rootfs.absolutePath
             if (metadata.rootfsPath != derivedRootfsPath) {
                 Logger.w(
@@ -92,7 +92,7 @@ class WorkspaceMetadataBackfillManager @Inject constructor(
             } else {
                 // 2026-09-02: refresh a persisted flag that disagrees with
                 // the live rootfs. Caches are never the sole source of truth
-                // (desktop prerequisites, Phase 2 §4.6): a manual install or
+                // (desktop prerequisites,): a manual install or
                 // removal between app runs changes the filesystem, and only
                 // a re-derivation keeps the coarse flag honest. A matching
                 // value costs one probe and one string comparison.
@@ -107,7 +107,7 @@ class WorkspaceMetadataBackfillManager @Inject constructor(
                     "MetadataBackfill",
                     "Backfilled $workspaceId: $updatedAttributes"
                 )
-                // Phase 05: targeted merge under the row mutex. The old full-row
+                // targeted merge under the row mutex. The old full-row
                 // `update` re-persisted the snapshot read before the probes ran,
                 // reverting any concurrent writer's changes made in between.
                 repository.updateAttributes(workspaceId, updatedAttributes)

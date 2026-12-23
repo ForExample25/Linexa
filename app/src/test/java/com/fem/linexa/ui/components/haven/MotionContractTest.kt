@@ -22,7 +22,11 @@ class MotionContractTest {
     fun staggerDelayStopsGrowingAtTheDocumentedCap() {
         val motions = motionSet()
         assertEquals("first tile starts immediately", 0, motions.staggerDelayMs(0))
-        assertEquals("one 20 ms step per index", 20, motions.staggerDelayMs(1))
+        assertEquals(
+            "one step per index",
+            HavenMotion.STAGGER_MS,
+            motions.staggerDelayMs(1)
+        )
         assertEquals(
             "the final capped tile is the last distinct delay",
             HavenMotion.STAGGER_MS * (HavenMotion.STAGGER_MAX_ITEMS - 1),
@@ -49,7 +53,11 @@ class MotionContractTest {
 
         assertEquals("the first tile has no delay", 0, first.delay)
         assertEquals("the first tile gets the full list entrance", HavenMotion.LIST_ITEM_ENTER_MS, first.durationMillis)
-        assertEquals("the last tile waits for its step", 100, last.delay)
+        assertEquals(
+            "the last tile waits for its step",
+            HavenMotion.STAGGER_MS * (HavenMotion.STAGGER_MAX_ITEMS - 1),
+            last.delay
+        )
         assertEquals(
             "later tiles keep the same entrance speed, not a shorter one",
             HavenMotion.LIST_ITEM_ENTER_MS,
@@ -62,7 +70,8 @@ class MotionContractTest {
         )
         assertEquals(
             "the bounded window is the last capped delay plus one entrance",
-            HavenMotion.LIST_ITEM_ENTER_MS + 100,
+            HavenMotion.LIST_ITEM_ENTER_MS +
+                HavenMotion.STAGGER_MS * (HavenMotion.STAGGER_MAX_ITEMS - 1),
             motions.staggerWindowMs()
         )
         (0..(HavenMotion.STAGGER_MAX_ITEMS + 5)).forEach { index ->
@@ -137,18 +146,18 @@ class MotionContractTest {
     fun everyTokenStaysInsideItsMaterial3RoleBand() {
         // The bands are the product contract: a token outside its band means
         // the surface it owns will feel out of family with the rest of the app.
-        assertTrue("press", HavenMotion.PRESS_MS in 80..120)
-        assertTrue("small state / selection", HavenMotion.SELECTION_MS in 150..200)
-        assertTrue("tabs / segments", HavenMotion.SEGMENT_CHANGE_MS in 180..240)
-        assertTrue("navigation push", HavenMotion.NAV_PUSH_MS in 220..280)
-        assertTrue("page", HavenMotion.PAGE_MS in 250..300)
-        assertTrue("container transform", HavenMotion.CONTAINER_MS in 250..300)
-        assertTrue("overlay enter", HavenMotion.ENTER_MS in 200..280)
-        assertTrue("overlay exit", HavenMotion.EXIT_MS in 200..260)
-        assertTrue("expand/collapse", HavenMotion.ENTER_MS in 220..280)
-        assertTrue("list item enter", HavenMotion.LIST_ITEM_ENTER_MS in 180..220)
+        assertTrue("press", HavenMotion.PRESS_MS in 120..160)
+        assertTrue("small state / selection", HavenMotion.SELECTION_MS in 200..240)
+        assertTrue("tabs / segments", HavenMotion.SEGMENT_CHANGE_MS in 280..320)
+        assertTrue("navigation push", HavenMotion.NAV_PUSH_MS in 280..320)
+        assertTrue("page", HavenMotion.PAGE_MS in 280..320)
+        assertTrue("container transform", HavenMotion.CONTAINER_MS in 280..320)
+        assertTrue("overlay enter", HavenMotion.ENTER_MS in 200..240)
+        assertTrue("overlay exit", HavenMotion.EXIT_MS in 180..220)
+        assertTrue("expand/collapse", HavenMotion.ENTER_MS in 200..240)
+        assertTrue("list item enter", HavenMotion.LIST_ITEM_ENTER_MS in 280..320)
         assertTrue("list item exit", HavenMotion.LIST_ITEM_EXIT_MS in 120..220)
-        assertTrue("stagger step", HavenMotion.STAGGER_MS in 16..24)
+        assertTrue("stagger step", HavenMotion.STAGGER_MS in 28..36)
         assertTrue("stagger cap", HavenMotion.STAGGER_MAX_ITEMS in 4..8)
     }
 

@@ -4,7 +4,7 @@ import java.io.File
 
 /**
  * Pure (JVM-testable) argv construction for the tmux-backed persistent
- * session layer (§1.20, §1.58). `PRootLauncher` keeps the Android-side
+ * session layer. `PRootLauncher` keeps the Android-side
  * binary/socket plumbing; everything here is deterministic string/File
  * work so the full "tmux wraps proot wraps bash" chain can be asserted in
  * a plain JUnit test without an Application.
@@ -23,7 +23,7 @@ import java.io.File
  *   therefore run [killServerArgs] when a session is stopped, so "stop"
  *   actually stops (see `PRootContainerRuntime`).
  *
- * §1.76: these builders are NOT used by the current launch path — the pty
+ * these builders are NOT used by the current launch path — the pty
  * execs proot directly (PTY → proot → bash), because the tmux client exits
  * 0 once the server accepts the session and takes the pty down with it.
  * Everything here is preserved verbatim for the future explicit
@@ -41,7 +41,7 @@ object TmuxPersist {
 
     /**
      * The tmux session name for ONE terminal of a workspace (transformation
-     * spec §9/§F — per-terminal persistence).
+     * spec — per-terminal persistence).
      *
      * The previous single shared name (`"linexa"`) meant every terminal of a
      * persistence-enabled workspace wrapped `tmux -A -s linexa` on the same
@@ -50,7 +50,7 @@ object TmuxPersist {
      * session, each keystroke duplicated to both. With `-A` (reattach-or-
      * create) keyed by terminal id, each terminal gets its own session, and
      * a re-opened terminal id reattaches to ITS session — which is exactly
-     * the reconnect semantics §9 requires.
+     * the reconnect semantics requires.
      *
      * tmux session names may not contain `.` or `:`; terminal ids are
      * allocator-generated (`T0`, `T1`, …) so the sanitize is a formality —

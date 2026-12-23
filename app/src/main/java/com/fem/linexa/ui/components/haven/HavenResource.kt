@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenStyle
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
 
@@ -188,8 +189,13 @@ fun HEmptyRail(modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .height(HavenDim.progressH)
-            .clip(RoundedCornerShape(50))
-            .background(HavenTheme.colors.surface2)
+            .then(
+                if (HavenStyle.tokens.controls.blockBars) {
+                    Modifier.blockSegmentedBar(0f, HavenTheme.colors.surface3, HavenTheme.colors.primary)
+                } else {
+                    Modifier.clip(havenShape(HavenStyle.tokens.shapes.rail)).background(HavenTheme.colors.surface2)
+                }
+            )
     )
 }
 

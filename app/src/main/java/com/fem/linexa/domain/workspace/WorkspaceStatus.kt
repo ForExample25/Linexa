@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /**
  * Persisted status of a Workspace — answers "does this Workspace exist in a
- * usable state on disk?" Survives process death and app restarts (§1.16).
+ * usable state on disk?" Survives process death and app restarts.
  *
  * Stored as a Room column on [WorkspaceMetadata].
  */

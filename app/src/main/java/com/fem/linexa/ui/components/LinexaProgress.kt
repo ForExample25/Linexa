@@ -34,7 +34,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Shared progress primitives (§ UI-consistency pass). One visual language for
+ * Shared progress primitives (pass). One visual language for
  * the whole app: indeterminate work is a pulsing blob ([LinexaBlobProgress] —
  * the canonical indeterminate design, extracted verbatim from the Root
  * Filesystem Analysis card), determinate work is a round-capped rail
@@ -78,6 +78,16 @@ fun LinexaLinearProgress(
     trackColor: Color = LinexaColors.Surface3,
     strokeCap: StrokeCap = StrokeCap.Round
 ) {
+    // Block-bar styles draw the app's segmented rail (HProgress) at its own
+    // token height; the stock rounded Material rail stays for Haven.
+    if (com.fem.linexa.ui.theme.haven.HavenStyle.tokens.controls.blockBars) {
+        com.fem.linexa.ui.components.haven.HProgress(
+            fraction = progress,
+            modifier = modifier,
+            color = color
+        )
+        return
+    }
     val sized = modifier.height(strokeHeight)
     if (progress == null) {
         LinearProgressIndicator(

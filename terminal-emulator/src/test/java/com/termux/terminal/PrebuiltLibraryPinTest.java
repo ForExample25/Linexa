@@ -15,7 +15,7 @@ import java.util.Map;
 import org.junit.Test;
 
 /**
- * F-045 / R-11: the prebuilt {@code libtermux.so} files are pinned.
+ * The prebuilt {@code libtermux.so} files are pinned.
  *
  * Linexa ships these two binaries rather than building them from the vendored
  * {@code src/main/jni/termux.c}. That is acceptable only if a silent change is
@@ -40,7 +40,7 @@ public class PrebuiltLibraryPinTest {
             File binary = new File("src/main/jniLibs", entry.getKey());
             assertTrue("pinned binary must exist: " + binary, binary.isFile());
             assertEquals(
-                "F-045: " + entry.getKey() + " does not match its pinned SHA-256; "
+                entry.getKey() + " does not match its pinned SHA-256; "
                     + "rebuild with scripts/rebuild-libtermux.sh and update SHA256SUMS + PROVENANCE.md",
                 entry.getValue(),
                 sha256(binary)

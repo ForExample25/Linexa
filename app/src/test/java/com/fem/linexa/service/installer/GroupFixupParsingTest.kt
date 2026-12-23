@@ -6,15 +6,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Group-fixup parsing verification (P0-3 §1.62, harden §1.64).
+ * Group-fixup parsing verification (harden).
  *
  * The original bug: `id -Gn` outputs all group names space-separated on one
  * line; `.lines()` then `.zip()` produced one malformed entry whose "name"
  * was the whole space-separated string.
  *
- * The P0-3 fix: split on whitespace, filter empties, assert equal lengths.
+ * The fix: split on whitespace, filter empties, assert equal lengths.
  *
- * §1.64 hardens that: on Android/busybox there may be NO /etc/group name
+ *  hardens that: on Android/busybox there may be NO /etc/group name
  * database readable by the app, so `id -Gn` correctly returns zero names
  * while `id -G` still returns the numeric GIDs. The fixup must never
  * require equal lengths: pairing is positional and a missing/unusable name
@@ -125,7 +125,7 @@ class GroupFixupParsingTest {
     fun androidBusyboxEndToEndFixupEntriesAreWellFormed() {
         // Full flow shape for the reported device failure (0 names vs 7
         // ids): every produced /etc/group line must be a valid aid_* entry
-        // (exactly 3 colons, whitespace-free name) — the §1.64 fallback.
+        // (exactly 3 colons, whitespace-free name) — the fallback.
         val names = parseIdOutput("") // id -Gn: empty
         val ids = parseIdOutput("10239 3003 9997 9998 9996 1000 2000\n")
         val resolvedName = "u0_a239"
@@ -155,11 +155,11 @@ class GroupFixupParsingTest {
         assertEquals(0, names.size)
     }
 
-    // ── §1.65: SELinux context / diagnostic text must never reach a group line ──
+    // SELinux context / diagnostic text must never reach a group line ──
 
     @Test
     fun selinuxContextInIdGnOutputIsRejectedAndFallsBackToNumericGid() {
-        // On-device report (§1.65): `id -Gn` emitted SELinux context text.
+        // On-device report: `id -Gn` emitted SELinux context text.
         val (names, rejectedNames) = parseIdOutput("u:r:untrusted_app:s0:c46,c258,c512,c768\n", numericOnly = false)
         assertEquals("context token must not become a group name", 0, names.size)
         assertEquals(listOf("u:r:untrusted_app:s0:c46,c258,c512,c768"), rejectedNames)

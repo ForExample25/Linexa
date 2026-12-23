@@ -35,8 +35,10 @@ import com.fem.linexa.R
 import com.fem.linexa.data.Workspace
 import com.fem.linexa.ui.components.DistroIdentity
 import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenStyle
 import com.fem.linexa.ui.theme.haven.HavenType
 import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.StrokeSpec
 
 /**
  * The tablet two-pane sidebar (concept section 11): 238dp surface column with
@@ -160,12 +162,23 @@ private fun sidebarRow(
     trailingCount: String? = null
 ) {
     val h = HavenTheme.colors
+    val skin = HavenStyle.tokens
+    val rowShape = RoundedCornerShape(HavenDim.rSidebarRow)
+    // Haven keeps its tone-step selection. Prompt Native separates with the
+    // primary border/tint instead of a second grey surface (`transparentSurfaces`).
+    val selectedFill = if (skin.strokes.transparentSurfaces) h.tint else h.surface2
+    val selectedFg = if (skin.isPromptNative) h.primary else h.text
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(HavenDim.rSidebarRow))
-            .background(if (selected) h.surface2 else androidx.compose.ui.graphics.Color.Transparent)
+            .clip(rowShape)
+            .background(if (selected) selectedFill else androidx.compose.ui.graphics.Color.Transparent)
+            .havenStroke(
+                spec = if (selected) skin.strokes.tint else StrokeSpec.None,
+                shape = rowShape,
+                color = h.primary
+            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -178,7 +191,7 @@ private fun sidebarRow(
         Icon(
             painter = painterResource(iconRes),
             contentDescription = null,
-            tint = if (selected) h.text else h.text2,
+            tint = if (selected) selectedFg else h.text2,
             modifier = Modifier.size(18.dp)
         )
         Text(
@@ -187,16 +200,18 @@ private fun sidebarRow(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 fontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp)
             ),
-            color = if (selected) h.text else h.text2,
+            color = if (selected) selectedFg else h.text2,
             modifier = Modifier.weight(1f),
             maxLines = 2
         )
         if (trailingCount != null) {
+            val countShape = havenShape(skin.shapes.status)
             Box(
                 modifier = Modifier
                     .height(22.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(h.surface2)
+                    .clip(countShape)
+                    .background(if (skin.strokes.transparentSurfaces) androidx.compose.ui.graphics.Color.Transparent else h.surface2)
+                    .havenStroke(skin.strokes.status, countShape, h.border)
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {

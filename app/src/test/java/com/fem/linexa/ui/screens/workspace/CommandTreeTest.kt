@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 5C — [CommandTree]: turning the `>`-encoded hierarchy in command
+ * UI/UX — [CommandTree]: turning the `>`-encoded hierarchy in command
  * titles into a real navigation tree.
  *
  * These are the rules that are silent when broken. A missing grouping renders as
@@ -343,7 +343,7 @@ class CommandTreeTest {
 
     @Test
     fun aDeclaredDistributionSurvivesIntoEveryLeaf() {
-        // Phase 5C's distribution slot must not be lost on the way through the
+        // 's distribution slot must not be lost on the way through the
         // tree — the leaf is what the card renders now.
         val resolved = listOf(
             WorkspaceShortcuts.declaredShortcut(

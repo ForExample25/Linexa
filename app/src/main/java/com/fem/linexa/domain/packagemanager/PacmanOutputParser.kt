@@ -1,9 +1,9 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Pure parsers for pacman command output (JVM-testable).
+ * Pure parsers for pacman command output (JVM-testable).
  *
- * §1.146 — corrected against real pacman output (Arch Linux ARM,
+ * corrected against real pacman output (Arch Linux ARM,
  * pacman v7.1.0 / libalpm v16.0.1):
  *
  * - **`pacman -Qi` has no `Repository` field.** The old [parseInstalledInfo]
@@ -39,7 +39,7 @@ internal object PacmanOutputParser {
         parseSearchInternal(output, offset = 0, limit = Int.MAX_VALUE).packages
 
     /**
-     * F-038 / R-27: page while parsing. `pacman -Ss` output is a block per
+     * page while parsing. `pacman -Ss` output is a block per
      * package, so the walk still visits every block to count them, but only
      * the requested rows are retained.
      */
@@ -89,7 +89,7 @@ internal object PacmanOutputParser {
         return SearchPage(total, page)
     }
 
-    /** One page of search results plus the full count (F-038). */
+    /** One page of search results plus the full count. */
     data class SearchPage(val total: Int, val packages: List<AvailablePkg>)
 
     /**
@@ -125,7 +125,7 @@ internal object PacmanOutputParser {
                 when (key) {
                     "Installed Size" -> current!!.installedSizeBytes = parseSize(value)
                     "Description" -> current!!.description = value.takeIf { it.isNotEmpty() }
-                    // §1.147: pacman's `Groups` is the closest thing it has to
+                    // pacman's `Groups` is the closest thing it has to
                     // a category (`base`, `base-devel`); `None` means the
                     // package belongs to no group and must not be shown.
                     "Groups" -> current!!.groups = value
@@ -230,7 +230,7 @@ internal object PacmanOutputParser {
                 "Description" -> current?.description = value.takeIf { it.isNotEmpty() }
                 "Download Size" -> current?.downloadSizeBytes = parseSize(value)
                 "Installed Size" -> current?.installedSizeBytes = parseSize(value)
-                // §1.147: `URL` is the upstream project page behind the Store
+                // `URL` is the upstream project page behind the Store
                 // card's OPEN action; `Groups` is the category label.
                 "URL" -> current?.homepageUrl = value.takeIf { it.isNotEmpty() }
                 "Groups" -> current?.groups = value

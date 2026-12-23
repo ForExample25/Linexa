@@ -1,7 +1,10 @@
 package com.fem.linexa.service.runtime.container
 
+import com.fem.linexa.core.filesystem.RootfsSafeWriter
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermission
 
 /**
@@ -233,7 +236,7 @@ object WorkspaceHomeLayout {
      * Returns a report rather than a failure: provisioning is fail-open, and
      * callers log the blocked entries while still launching the workspace.
      */
-    fun provision(homeDir: File): ProvisionReport {
+    fun provision(homeDir: File, rootfs: File? = null): ProvisionReport {
         if (!homeDir.isDirectory || isSymlink(homeDir)) {
             return ProvisionReport(blockedEntries = listOf(homeDir.name.ifBlank { "home" }))
         }
@@ -267,7 +270,7 @@ object WorkspaceHomeLayout {
             when {
                 isSymlink(target) -> blocked += "$CONFIG_DIRECTORY/$USER_DIRS_FILE"
                 !target.exists() -> {
-                    writeUserDirs(target, renderUserDirs())
+                    writeUserDirs(target, renderUserDirs(), rootfs)
                     userDirsCreated = true
                 }
                 !target.isFile -> blocked += "$CONFIG_DIRECTORY/$USER_DIRS_FILE"
@@ -280,7 +283,7 @@ object WorkspaceHomeLayout {
                         if (merged == current) {
                             userDirsUnchanged = true
                         } else {
-                            writeUserDirs(target, merged)
+                            writeUserDirs(target, merged, rootfs)
                             userDirsUpdated = true
                         }
                     }
@@ -382,15 +385,53 @@ object WorkspaceHomeLayout {
         }
     }
 
-    private fun writeUserDirs(target: File, content: String) {
-        val tmp = File(target.parentFile, ".${target.name}.linexa-tmp")
-        tmp.writeText(content)
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                throw java.io.IOException("rename failed for ${target.absolutePath}")
+    /**
+     * writes `user-dirs.dirs` without a fixed temporary
+     * name. With a [rootfs] the shared [RootfsSafeWriter] maps either host
+     * spelling of the root, resolves the guest path, uses a unique
+     * `CREATE_NEW` temporary and re-validates before the rename; without one
+     * (direct callers/tests) the same guarantees are implemented locally: a
+     * symlink at the destination is refused, the temporary is unique, and
+     * the move is atomic when the filesystem allows.
+     */
+    private fun writeUserDirs(target: File, content: String, rootfs: File?) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (rootfs != null) {
+            when (val written = RootfsSafeWriter.writeAtomicallyToHostTarget(
+                rootfs = rootfs,
+                target = target,
+                bytes = bytes,
+                permissions = USER_DIRS_MODE,
+                replaceSymlink = false
+            )) {
+                is RootfsSafeWriter.WriteResult.Written -> Unit
+                is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+                is RootfsSafeWriter.WriteResult.Failed ->
+                    throw IOException("user-dirs.dirs write failed: ${written.reason}")
             }
+            setMode(target, USER_DIRS_MODE)
+            return
+        }
+
+        if (isSymlink(target)) {
+            throw IOException("user-dirs.dirs '${target.absolutePath}' is a symlink")
+        }
+        val parent = target.parentFile ?: throw IOException("user-dirs.dirs has no parent")
+        val tmp = Files.createTempFile(parent.toPath(), ".${target.name}.", ".tmp")
+        try {
+            Files.write(tmp, bytes)
+            try {
+                Files.move(
+                    tmp,
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(tmp, target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            runCatching { Files.deleteIfExists(tmp) }
         }
         setMode(target, USER_DIRS_MODE)
     }

@@ -1,5 +1,8 @@
 package com.fem.linexa.service.runtime.features
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.io.InputStream
 import com.fem.linexa.domain.runtime.CommandResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,7 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.113: [WorkspaceAudioSupervisor] — the host half of the Audio feature, driven
+ * [WorkspaceAudioSupervisor] — the host half of the Audio feature, driven
  * against the fake guest/source/sink seams.
  *
  * The behaviors worth protecting here are not "does it play" but the three ways
@@ -135,14 +138,14 @@ class WorkspaceAudioSupervisorTest {
         val guest = RecordingGuestFeatureHost(sessionAlive = false)
         val state = supervisor(guest).reconcileAudio(ws, enabled = true)
 
-        // The toggle stays on; §1.110's launch reconcile brings it up later.
+        // The toggle stays on; 's launch reconcile brings it up later.
         assertEquals(AudioFeatureState.Unavailable, state)
         assertTrue("nothing may run in a dead guest", guest.execCalls.isEmpty())
     }
 
     @Test
     fun aFailedFifoCreationFailsLoudlyInsteadOfHalfWorking() = runBlocking {
-        // mkfifo on app-private storage is §1.113's explicitly unverified
+        // mkfifo on app-private storage is 's explicitly unverified
         // assumption, so this is the path that must report rather than pretend.
         val guest = alsaOnly().apply {
             responses["mkfifo"] = CommandResult(1, "", "mkfifo: Operation not permitted")
@@ -385,6 +388,38 @@ class WorkspaceAudioSupervisorTest {
     }
 
     @Test
+    fun releasingHostStateWakesAPumpBlockedInOpen() = runBlocking {
+        // Cancellation cannot interrupt a blocking FIFO open; without unblock()
+        // the pump's thread stays parked after the workspace stops.
+        val entered = CountDownLatch(1)
+        val wake = CountDownLatch(1)
+        val returned = CountDownLatch(1)
+        val source = object : AudioSource {
+            override fun open(): InputStream? {
+                entered.countDown()
+                wake.await()
+                returned.countDown()
+                return null
+            }
+
+            override fun unblock() = wake.countDown()
+        }
+        val supervisor = WorkspaceAudioSupervisor(
+            host = alsaOnly(),
+            sink = RecordingAudioSink(),
+            scope = scope,
+            sourceFor = { source },
+            reopenDelayMillis = 10L
+        )
+        supervisor.reconcileAudio(ws, enabled = true)
+        assertTrue(entered.await(2, TimeUnit.SECONDS))
+
+        supervisor.releaseHostState(ws)
+
+        assertTrue("open() was never released", returned.await(2, TimeUnit.SECONDS))
+    }
+
+    @Test
     fun releasingHostStateIsIdempotentAndSafeBeforeAnyEnable() {
         val supervisor = supervisor(alsaOnly())
         supervisor.releaseHostState(ws)
@@ -408,7 +443,7 @@ class WorkspaceAudioSupervisorTest {
         assertEquals(1, supervisor.activePumpCount("ws-b"))
     }
 
-    // ── scope guard (§1.109's rule, re-asserted) ──
+    // ── scope guard ('s rule, re-asserted) ──
 
     @Test
     fun theSupervisorRunsNoLifecycleOrCaptureCommand() = runBlocking {
@@ -422,7 +457,7 @@ class WorkspaceAudioSupervisorTest {
             assertFalse(command, command.contains("shutdown"))
             assertFalse(command, command.contains("halt"))
             assertFalse(command, command.contains("Xvnc"))
-            // `mic` is out of scope (§3.3) — this seam must not become the place
+            // `mic` is out of scope — this seam must not become the place
             // audio capture silently arrives.
             assertFalse(command, command.contains("arecord"))
             assertFalse(command, command.contains("module-pipe-source"))

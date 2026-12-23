@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 — the one set of font-size rules the pinch gesture and the Global
+ * UI/UX — the one set of font-size rules the pinch gesture and the Global
  * Settings stepper both obey.
  *
- * The point of these tests is the *shared* clamp: before Phase 4 the bounds were
+ * The point of these tests is the *shared* clamp: before the bounds were
  * `private const`s inside `RealTerminalView`, so a second control surface would have
  * had to duplicate them. A duplicated clamp drifts, and the symptom is a terminal
  * that a stepper can push somewhere a pinch cannot (or vice versa).

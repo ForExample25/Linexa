@@ -12,7 +12,7 @@ import org.junit.Test
  *
  * The vectors below were generated with **two independent DES implementations
  * agreeing** — pycryptodome's DES and OpenSSL's `des-ecb` (legacy provider) —
- * both fed the RFC 6143 §7.2.2 recipe: the password's ISO-8859-1 bytes
+ * both fed the RFC 6143 recipe: the password's ISO-8859-1 bytes
  * truncated/padded to 8 with each byte's bits reflected, ECB, no padding,
  * applied to the 16-byte challenge. On-device the same computation runs
  * through the platform JCE (`javax.crypto` "DES"), which is the standard

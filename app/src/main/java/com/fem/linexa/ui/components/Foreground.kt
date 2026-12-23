@@ -19,7 +19,7 @@ import androidx.lifecycle.LifecycleEventObserver
  *
  * Binds compose-ui's [LocalLifecycleOwner] (`androidx.compose.ui.platform`), not
  * the identically named local from `androidx.lifecycle.compose` — see the
- * §1.105 crash note in `TerminalKilledNotice`. Do not swap it for
+ *  crash note in `TerminalKilledNotice`. Do not swap it for
  * `LifecycleResumeEffect`.
  */
 @Composable

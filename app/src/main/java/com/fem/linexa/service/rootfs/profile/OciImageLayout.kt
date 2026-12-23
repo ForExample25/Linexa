@@ -9,7 +9,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * §1.146 — resolves the rootfs layer inside an OCI image layout.
+ * resolves the rootfs layer inside an OCI image layout.
  *
  * ## Why this exists
  *
@@ -25,7 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
  * blobs/sha256/f8c61c…          the image config (JSON)
  * ```
  *
- * Handed to the pre-§1.146 pipeline, the outer tar carried no `etc/` and no
+ * Handed to the pre- pipeline, the outer tar carried no `etc/` and no
  * distro marker, so detection found nothing and the post-extraction check
  * reported "Extracted rootfs is incomplete — missing essential dirs" for a
  * perfectly good image. Nothing in the codebase knew what an OCI layout was.

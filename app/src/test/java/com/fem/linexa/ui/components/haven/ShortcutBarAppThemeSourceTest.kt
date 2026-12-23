@@ -13,7 +13,7 @@ import org.junit.Test
  * Why a source test: the requirement is about which THEME owns every color on
  * the bar and about the *absence* of a selected-key background — properties a
  * JVM test can only pin structurally (this repo has no Robolectric and no
- * Compose UI harness, §1.124(a)).
+ * Compose UI harness, (a)).
  *
  * The contract pinned here:
  *

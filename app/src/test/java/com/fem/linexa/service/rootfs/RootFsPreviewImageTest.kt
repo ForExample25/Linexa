@@ -11,7 +11,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.121 — tests for the declared preview image's two-stage safety rule.
+ * tests for the declared preview image's two-stage safety rule.
  *
  * The property that carries the decision: a preview is the only declaration
  * that names a **file the app then renders**, so both stages have to hold, and
@@ -217,7 +217,7 @@ class RootFsPreviewImageTest {
 
     @Test
     fun anInvalidDeclaredPreviewFailsTheNativeImport() {
-        // Fail-hard for Linexa's own schema (§1.121): the author can see and fix
+        // Fail-hard for Linexa's own schema: the author can see and fix
         // it, and silently dropping the field would leave them debugging a card
         // that renders the letter avatar for no visible reason.
         val result = inspector.inspect(

@@ -43,6 +43,8 @@ class WorkspaceGpuSupervisorTest {
         val created = mutableListOf<FakeProcess>()
         var neverBind = false
         var exitImmediately = false
+        var ignoresTerm = false
+        var ignoresKill = false
         private val counter = AtomicInteger(0)
 
         override fun start(command: List<String>, env: Map<String, String>, logFile: File): GpuProcess {
@@ -51,6 +53,8 @@ class WorkspaceGpuSupervisorTest {
             val socketPath = command[command.indexOf("--socket-path") + 1]
             if (!exitImmediately && !neverBind) File(socketPath).createNewFile()
             val process = FakeProcess(pid, socketPath, aliveInitially = !exitImmediately)
+            process.ignoresTerm = ignoresTerm
+            process.ignoresKill = ignoresKill
             created.add(process)
             return process
         }
@@ -58,6 +62,9 @@ class WorkspaceGpuSupervisorTest {
 
     private class FakeProcess(private val pid: Int, private val socketPath: String, aliveInitially: Boolean) : GpuProcess {
         @Volatile private var alive = aliveInitially
+        var ignoresTerm = false
+        var ignoresKill = false
+        var killed = false
         override val isAlive: Boolean get() = alive
         override fun pid(): Int = pid
 
@@ -68,8 +75,14 @@ class WorkspaceGpuSupervisorTest {
         }
 
         override fun destroy() {
+            if (ignoresTerm) return
             alive = false
             File(socketPath).delete()
+        }
+
+        override fun destroyForcibly() {
+            killed = true
+            if (!ignoresKill) alive = false
         }
     }
 
@@ -147,7 +160,7 @@ class WorkspaceGpuSupervisorTest {
         assertEquals(1, factory.started.size)
         assertTrue(s.isRunning("ws1"))
         assertTrue(health.degradations("ws1").isEmpty())
-        // The socket dir was placed under the rootfs's /run (the R-5 bind).
+        // The socket dir was placed under the rootfs's /run (the bind).
         val expectedDir = File(tmp.root, "run/linexa-gpu")
         assertTrue(expectedDir.isDirectory)
     }
@@ -242,6 +255,31 @@ class WorkspaceGpuSupervisorTest {
     }
 
     // ── Teardown / one-shot env / sweep ───────────────────────────────────
+
+    @Test
+    fun `a server that ignores TERM is killed`() = runTest {
+        factory.ignoresTerm = true
+        val s = bundledSupervisor()
+        s.provisionForLaunch("ws1", tmp.newFolder("r").absolutePath, enabled = true)
+
+        s.stopFor("ws1")
+
+        assertTrue(factory.created.single().killed)
+        assertFalse(factory.created.single().isAlive)
+        assertTrue(health.degradations("ws1").isEmpty())
+    }
+
+    @Test
+    fun `a server that survives the kill is reported`() = runTest {
+        factory.ignoresTerm = true
+        factory.ignoresKill = true
+        val s = bundledSupervisor()
+        s.provisionForLaunch("ws1", tmp.newFolder("r").absolutePath, enabled = true)
+
+        s.stopFor("ws1")
+
+        assertTrue(health.degradations("ws1").single().detail.contains("did not exit"))
+    }
 
     @Test
     fun `stopFor tears down the server and removes the socket`() = runTest {

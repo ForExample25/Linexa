@@ -15,7 +15,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * F-10 (2026-08-25 audit) regression test: the guest default locale must be
+ *  (2026-08-25 audit) regression test: the guest default locale must be
  * `C.UTF-8`, not `en_US.UTF-8`.
  *
  * The stock Debian/Ubuntu rootfs archives ship no generated locales, so an

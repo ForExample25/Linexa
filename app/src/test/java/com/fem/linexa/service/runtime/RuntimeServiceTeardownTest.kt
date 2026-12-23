@@ -7,7 +7,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * P0-2 fix verification (ADR-0006), amended by Phase 07 (OPT-REL-005).
+ *  fix verification (ADR-0006), amended by.
  *
  * RuntimeService.onDestroy is an Android lifecycle callback that cannot be
  * instantiated in a pure JVM test. The teardown CONTRACT is therefore verified
@@ -98,7 +98,7 @@ class RuntimeServiceTeardownTest {
         assertTrue(timeout > 0)
     }
 
-    // ── Phase 07 (OPT-REL-005): onDestroy scheduling contract ────────────
+    // onDestroy scheduling contract ────────────
 
     @Test
     fun onDestroyDoesNotBlockTheMainThread() {

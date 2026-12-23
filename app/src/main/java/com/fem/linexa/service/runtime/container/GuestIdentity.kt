@@ -1,5 +1,6 @@
 package com.fem.linexa.service.runtime.container
 
+import com.fem.linexa.core.filesystem.AccountFileAccess
 import java.io.File
 
 /**
@@ -100,24 +101,23 @@ data class GuestIdentity(
             )
         }
 
+        /**
+         * reads through [AccountFileAccess], which
+         * refuses a symlinked `/etc`, a symlink escaping the rootfs, and any
+         * non-regular account file. A missing or unsafe database resolves to
+         * the empty list, so the caller falls back to the root identity
+         * instead of ingesting a host file into the guest.
+         */
         fun readPasswd(rootfs: File): List<PasswdEntry> {
             val file = File(rootfs, "etc/passwd")
-            if (!file.isFile) return emptyList()
-            return try {
-                file.readLines().mapNotNull { parsePasswdLine(it) }
-            } catch (_: Exception) {
-                emptyList()
-            }
+            val text = AccountFileAccess.readTextOrNull(rootfs, file) ?: return emptyList()
+            return text.lineSequence().mapNotNull { parsePasswdLine(it) }.toList()
         }
 
         fun readGroup(rootfs: File): List<GroupEntry> {
             val file = File(rootfs, "etc/group")
-            if (!file.isFile) return emptyList()
-            return try {
-                file.readLines().mapNotNull { parseGroupLine(it) }
-            } catch (_: Exception) {
-                emptyList()
-            }
+            val text = AccountFileAccess.readTextOrNull(rootfs, file) ?: return emptyList()
+            return text.lineSequence().mapNotNull { parseGroupLine(it) }.toList()
         }
 
         /**

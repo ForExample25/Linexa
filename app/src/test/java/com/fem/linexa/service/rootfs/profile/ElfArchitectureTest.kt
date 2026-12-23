@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * §1.146 — `e_machine` decoding, including the cases that must return null.
+ * `e_machine` decoding, including the cases that must return null.
  *
  * A wrong architecture is worse than no architecture: it would be shown to the
  * user as detected and persisted as the workspace's arch. So every rejection

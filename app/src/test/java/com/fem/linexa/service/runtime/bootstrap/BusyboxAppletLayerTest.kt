@@ -11,7 +11,7 @@ import java.nio.file.Files
 import java.nio.file.Paths
 
 /**
- * §1.57: JVM tests for the BusyBox applet compatibility layer.
+ * JVM tests for the BusyBox applet compatibility layer.
  *
  * A stub busybox (a POSIX shell script that dispatches on argv[0]
  * basename — the same applet-selection semantics as the real BusyBox)
@@ -107,7 +107,7 @@ class BusyboxAppletLayerTest {
         stubBusybox()
         // The fixture must name a REQUIRED applet — repair iterates
         // REQUIRED_APPLETS only. The old `echo` fixture was stale: `echo` (and
-        // `sh`) left the required set when §1.66 redefined what the app itself
+        // `sh`) left the required set when redefined what the app itself
         // executes, so the old test could only fail with "echo not in repaired".
         val dangling = File(binDir, "chmod")
         Files.createSymbolicLink(dangling.toPath(), Paths.get("/nonexistent/target"))
@@ -133,7 +133,7 @@ class BusyboxAppletLayerTest {
 
     // 10A: the old `ProcessBuilder can execute sh -c echo ok through the applet
     // symlink` test is gone — `sh` is deliberately NOT in REQUIRED_APPLETS
-    // (§1.66: the Management Terminal uses the host mksh plus the applets the
+    // (the Management Terminal uses the host mksh plus the applets the
     // app itself executes), so no bin/sh link exists and the old fixture could
     // only fail with ENOENT. `install creates every required applet symlink`
     // already pins created == REQUIRED_APPLETS, i.e. no extra links either.
@@ -160,7 +160,7 @@ class BusyboxAppletLayerTest {
         assertTrue("id output should name the id applet, got: '$out'", out.contains("id"))
     }
 
-    // ── §1.66: the Management Terminal command set (ls/clear/whoami) ─────
+    // the Management Terminal command set (ls/clear/whoami) ─────
 
     @Test
     fun `ProcessBuilder can execute ls through the applet symlink`() {

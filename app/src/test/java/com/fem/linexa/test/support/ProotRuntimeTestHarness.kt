@@ -2,6 +2,7 @@ package com.fem.linexa.test.support
 
 import android.app.Application
 import android.content.pm.ApplicationInfo
+import com.fem.linexa.core.filesystem.ProcessIdentity
 import com.fem.linexa.core.logging.DiagnosticLogManager
 import com.fem.linexa.domain.workspace.DistroInfo
 import com.fem.linexa.domain.workspace.RuntimeConfig
@@ -13,6 +14,9 @@ import com.fem.linexa.service.installer.GuestRootfsInitializer
 import com.fem.linexa.service.installer.RootfsExtractor
 import com.fem.linexa.service.rootfs.RootFsInspector
 import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
+import com.fem.linexa.service.rootfs.integrity.OwnershipPolicy
+import com.fem.linexa.service.rootfs.integrity.RootfsIntegrityManager
+import com.fem.linexa.service.rootfs.integrity.captureTestRootfs
 import com.fem.linexa.service.runtime.RuntimeTrace
 import com.fem.linexa.service.runtime.SessionManager
 import com.fem.linexa.service.runtime.WorkspaceFileManager
@@ -37,11 +41,13 @@ import java.io.File
 import com.fem.linexa.service.runtime.graphics.GpuProcess
 import com.fem.linexa.service.runtime.graphics.GpuProcessFactory
 import com.fem.linexa.service.runtime.graphics.WorkspaceGpuSupervisor
+import com.fem.linexa.service.runtime.policy.BindPathPolicy
+import com.fem.linexa.service.runtime.policy.WorkspaceLaunchPolicyFactory
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * §1.70 — Roadmap Item 1: JVM-level wiring that lets the REAL
+ * Roadmap Item 1: JVM-level wiring that lets the REAL
  * [PRootContainerRuntime], [PRootLauncher] and [BootstrapManager] run
  * against the fake PRoot stand-in ([FakeProot]) instead of the real
  * `libproot.so`.
@@ -70,6 +76,9 @@ class ProotRuntimeTestHarness(
     lateinit var ptyFactory: RecordingPtySessionFactory
     lateinit var workspaceRepository: InMemoryWorkspaceRepository
 
+    /** the same registry the runtime reports launch-policy health to. */
+    lateinit var healthRegistry: WorkspaceHealthRegistry
+
     /** RN-003 test seam: the runtime's trace, readable via [RuntimeTrace.render]. */
     lateinit var runtimeTrace: RuntimeTrace
 
@@ -78,6 +87,49 @@ class ProotRuntimeTestHarness(
         val dir = File(filesDir, "rootfs-${Math.abs(System.nanoTime())}")
         require(dir.mkdirs()) { "could not create fake rootfs $dir" }
         return dir
+    }
+
+    /**
+     * a rootfs that the runtime's automatic-repair identity gate
+     * accepts.
+     *
+     * `execInternal`'s `ensureDpkgHealthy` (which deletes stale native lock
+     * files) and `openTerminal`'s `dpkg --configure -a` preflight are both
+     * gated by `automaticRepairIdentityVerified`, which requires the canonical
+     * workspace tree `filesDir/workspaces/<id>/rootfs`, an active generation
+     * record, and a manifest whose SHA-256 binds to that record.
+     *
+     * [fakeRootfs] deliberately creates an ad-hoc `filesDir/rootfs-<nano>`
+     * directory that the gate rejects. Tests that assert the preflight MUST
+     * RUN therefore need this method; using [fakeRootfs] there would make the
+     * assertion pass only by accident (no preflight expected) and silently
+     * lose coverage.
+     *
+     * The tree is a minimal Debian shape (`/etc/passwd`, a dpkg status
+     * database). Callers plant lock files and partial-journal paths afterwards:
+     * identity binds the manifest to the generation record, not to later tree
+     * mutations.
+     */
+    fun verifiedRootfs(workspaceId: String): File {
+        val base = File(File(filesDir, "workspaces"), workspaceId)
+        val rootfs = File(base, "rootfs")
+        rootfs.mkdirs()
+        File(rootfs, "etc").mkdirs()
+        File(rootfs, "var/lib/dpkg").mkdirs()
+        File(rootfs, "etc/passwd").writeText("root:x:0:0:root:/root:/bin/sh\n")
+        File(rootfs, "etc/group").writeText("root:x:0:\n")
+        File(rootfs, "var/lib/dpkg/status").writeText(
+            "Package: base-files\nStatus: install ok installed\nVersion: 12\n\n"
+        )
+        val capture = RootfsIntegrityManager(base).captureTestRootfs(
+            workspaceId,
+            rootfs,
+            policy = OwnershipPolicy.debianDefault()
+        )
+        check(capture is RootfsIntegrityManager.CaptureResult.Success) {
+            "could not establish a verified rootfs for $workspaceId: $capture"
+        }
+        return rootfs
     }
 
     fun create() {
@@ -91,7 +143,7 @@ class ProotRuntimeTestHarness(
         // not exist, matching a fresh install with no shared folder yet.
         Mockito.`when`(app.getExternalFilesDir(any())).thenReturn(File(filesDir, "shared"))
 
-        // §1.80: the real runtime now runs `chmod 1777` through the bundled
+        // the real runtime now runs `chmod 1777` through the bundled
         // busybox `chmod` applet when preparing guest /tmp — so the harness
         // must provide a working applet chain. FakeProot writes a dispatcher
         // at nativeLibraryDir/lib__bin__busybox__.so that forwards `chmod`
@@ -106,7 +158,15 @@ class ProotRuntimeTestHarness(
         workspaceRepository = InMemoryWorkspaceRepository()
         val fileManager = WorkspaceFileManager(app)
         val configParser = WorkspaceConfigParser()
-        val harnessHealth = WorkspaceHealthRegistry()
+        healthRegistry = WorkspaceHealthRegistry()
+        val launchPolicyFactory = WorkspaceLaunchPolicyFactory(
+            workspaceRepository = workspaceRepository,
+            bindPathPolicy = BindPathPolicy(
+                allowedBindRoot = File(filesDir, "shared/shared"),
+                appPrivateRoots = listOf(filesDir, cacheDir),
+                workspacesRoot = File(filesDir, "workspaces")
+            )
+        )
         runtime = PRootContainerRuntime(
             launcher = launcher,
             ptySessionFactory = ptyFactory,
@@ -116,9 +176,10 @@ class ProotRuntimeTestHarness(
             runtimeTrace = runtimeTrace,
             guestRootfsInitializer = GuestRootfsInitializer(bootstrapManager, DiagnosticLogManager(app)),
             workspaceRepository = workspaceRepository,
-            // §1.118: real (not mocked) — with no config.yaml on disk it
+            launchPolicyFactory = launchPolicyFactory,
+            // real (not mocked) — with no config.yaml on disk it
             // returns null for every workspace, so the shell resolution keeps
-            // its pre-§1.118 probe behaviour unless a test writes a declaring
+            // its pre- probe behaviour unless a test writes a declaring
             // config.yaml.
             workspaceRootFsMetadata = WorkspaceRootFsMetadata(
                 fileManager,
@@ -135,10 +196,10 @@ class ProotRuntimeTestHarness(
                 ),
                 fileManager = fileManager
             ),
-            // Transformation spec §6/§8: real registry + real SessionManager —
+            // Transformation spec: real registry + real SessionManager
             // daemon-exit watchers report through the real path under tests.
-            healthRegistry = WorkspaceHealthRegistry(),
-            sessionManager = SessionManager(RuntimeTrace(), WorkspaceHealthRegistry()),
+            healthRegistry = healthRegistry,
+            sessionManager = SessionManager(RuntimeTrace(), healthRegistry),
             // 2026-08-30 (session-lifecycle fix): production binds the app's
             // main-Looper dispatcher for session construction (the vendored
             // TerminalSession constructor captures the constructing thread's
@@ -152,7 +213,7 @@ class ProotRuntimeTestHarness(
             // path exercises the same code the production runtime does.
             gpuSupervisor = WorkspaceGpuSupervisor(
                 runtimeTrace = RuntimeTrace(),
-                healthRegistry = harnessHealth,
+                healthRegistry = healthRegistry,
                 nativeLibraryDir = "/nonexistent-native-dir",
                 processFactory = object : GpuProcessFactory {
                     override fun start(
@@ -179,7 +240,7 @@ class ProotRuntimeTestHarness(
     companion object {
 
         /**
-         * §1.50 memoization lives in BootstrapManager's companion object
+         *  memoization lives in BootstrapManager's companion object
          * (shared since Roadmap Item 3 by PRootContainerRuntime AND
          * RootfsExtractor) and is deliberately shared process-wide in
          * production. Tests must reset it between cases, or one test's
@@ -222,7 +283,7 @@ class ProotRuntimeTestHarness(
         }
 
         /**
-         * §1.83: mark the one-time seccomp probe as already-done WITHOUT
+         * mark the one-time seccomp probe as already-done WITHOUT
          * enabling the fallback. Daemon-host tests that use the
          * [FakeProot.Scenario.DAEMON_STAYS_ALIVE] scenario must call this
          * first: [PRootContainerRuntime.startDaemon] runs
@@ -275,7 +336,7 @@ class RecordingPtySessionFactory : PtySessionFactory {
     private var nextPid = 1000
 
     /**
-     * §1.97/W2: when true, [create] hands back [ControllableStubPtySession]
+     * when true, [create] hands back [ControllableStubPtySession]
      * stand-ins whose exit the test drives explicitly. Default false keeps the
      * inert [StubPtySession] (isAlive=true, awaitExit()=0) used by the pre-W2
      * runtime tests.
@@ -283,7 +344,7 @@ class RecordingPtySessionFactory : PtySessionFactory {
     var controllable: Boolean = false
 
     /**
-     * §1.145: run before [create] records anything, on whatever thread the
+     * run before [create] records anything, on whatever thread the
      * runtime calls the factory from.
      *
      * Two uses: observing the *thread* the pty fork would happen on (the fix's
@@ -292,6 +353,35 @@ class RecordingPtySessionFactory : PtySessionFactory {
      * so the scratch-dir release path can be asserted.
      */
     var beforeCreate: (() -> Unit)? = null
+
+    /**
+     * optional host identity for a stub session.
+     *
+     *  makes teardown confirmed-only, so a fresh stub session gets a
+     * synthetic identity that is absent from `/proc` by default: the
+     * terminator then confirms "gone" through one complete scan without
+     * signalling anything or requiring a fake `/proc` in every runtime test.
+     * Assigning this property — including explicitly assigning `null` —
+     * overrides that default (null models a missing identity and must fail
+     * closed).
+     */
+    var identityForPid: ((Int) -> ProcessIdentity?)? = null
+        set(value) {
+            field = value
+            identityOverrideSet = true
+        }
+
+    private var identityOverrideSet = false
+
+    private fun identityFor(pid: Int): ProcessIdentity? {
+        if (identityOverrideSet) return identityForPid?.invoke(pid)
+        val syntheticPid = SYNTHETIC_IDENTITY_PID_BASE + pid
+        return ProcessIdentity(
+            pid = syntheticPid,
+            startTimeTicks = 100L,
+            processGroupId = syntheticPid
+        )
+    }
 
     data class CreateCall(
         val workspaceId: String,
@@ -308,7 +398,7 @@ class RecordingPtySessionFactory : PtySessionFactory {
          */
         val terminalConfigHome: String? = null,
         /**
-         * §1.145: name of the thread [create] was invoked on. `terminal-lib`'s
+         * name of the thread [create] was invoked on. `terminal-lib`'s
          * `TerminalSession` constructor adopts the constructing thread's Looper
          * and then owns emulator state from it, so "which thread forks the pty"
          * is a correctness property of the runtime, not an implementation
@@ -340,11 +430,21 @@ class RecordingPtySessionFactory : PtySessionFactory {
             callThread = Thread.currentThread().name
         )
         val id = "pty-${calls.size}"
+        val pid = nextPid++
+        val identity = identityFor(pid)
         return if (controllable) {
-            ControllableStubPtySession(id = id, workspaceId = workspaceId, pid = nextPid++)
+            ControllableStubPtySession(id = id, workspaceId = workspaceId, pid = pid).also { session ->
+                session.processIdentity = identity
+            }
         } else {
-            StubPtySession(id = id, workspaceId = workspaceId, pid = nextPid++)
+            StubPtySession(id = id, workspaceId = workspaceId, pid = pid).also { session ->
+                session.processIdentity = identity
+            }
         }
+    }
+
+    private companion object {
+        const val SYNTHETIC_IDENTITY_PID_BASE = 1_000_000_000
     }
 }
 
@@ -354,6 +454,7 @@ class StubPtySession(
     override val workspaceId: String,
     override val pid: Int
 ) : PtySession {
+    override var processIdentity: ProcessIdentity? = null
     override val isAlive: Boolean = true
     override val exitCode: Int? = null
     private val _events = MutableSharedFlow<PtyEvent>()
@@ -368,7 +469,7 @@ class StubPtySession(
 }
 
 /**
- * §1.97/W2: [PtySession] stand-in whose exit the test triggers via
+ * [PtySession] stand-in whose exit the test triggers via
  * [completeExit]. [awaitExit] suspends until the exit completes, so the
  * WorkspaceTerminalManager's exit observer stays parked exactly like a real
  * session's would; [isAlive]/[exitCode] follow the completed exit so the
@@ -390,6 +491,13 @@ class ControllableStubPtySession(
     /** Test-controlled foreground process-group leader name. */
     var foregroundProcess: String? = null
 
+    /**
+     * the host identity the runtime records at launch. The
+     * fake PRoot process does not exist on the JVM, so tests inject the
+     * identity their fake `/proc` describes.
+     */
+    override var processIdentity: ProcessIdentity? = null
+
     /** Every text write, in order — used to prove a command reached this pty. */
     val writes: MutableList<String> = mutableListOf()
 
@@ -409,7 +517,7 @@ class ControllableStubPtySession(
     override suspend fun awaitExit(): Int = exitSignal.await()
 
     /**
-     * §1.191: destroying a pty SIGKILLs the child, exactly like the real
+     * destroying a pty SIGKILLs the child, exactly like the real
      * backend — terminal-lib's `TerminalSession.finishIfRunning` sends
      * `SIGKILL` via `Os.kill`, and its `getExitStatus()` then reports the
      * negated signal number (`-9`).
@@ -448,7 +556,7 @@ class ControllableStubPtySession(
  * flow-based observers are inert so the fake stays minimal. Seed workspaces via
  * [add] before launching.
  *
- * §1.110: `open` so a test can override one method to simulate a failing store
+ * `open` so a test can override one method to simulate a failing store
  * (the feature reconciler must fall back to defaults rather than propagate a
  * repository failure into the launch coroutine).
  */
@@ -492,7 +600,7 @@ open class InMemoryWorkspaceRepository : WorkspaceRepository {
  * Builds a minimal [WorkspaceMetadata] with the given feature toggles.
  *
  * [displayName] defaults to the id (as most tests don't care) but is
- * parameterized because §1.111 attributes a workspace's notifications with it,
+ * parameterized because attributes a workspace's notifications with it,
  * so "the launch path names the workspace" needs a name distinguishable from the
  * id to be a real assertion.
  */

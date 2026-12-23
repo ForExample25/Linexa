@@ -4,32 +4,27 @@ import com.fem.linexa.core.logging.Logger
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 /**
- * §1.111 — the guest-side consumer of the `notifications` workspace feature
+ * the guest-side consumer of the `notifications` workspace feature
  * toggle: `notify-send` inside the workspace becomes a real Android
  * notification.
  *
  * **Reconciliation, not event handling** — the same contract as
- * [WorkspaceFeatureSupervisor] (§1.109). The single entry point
+ * [WorkspaceFeatureSupervisor]. The single entry point
  * ([reconcileNotifications]) takes the *desired* state and converges to it, so
- * it is correct on a toggle tap, on workspace launch (§1.110), and after a
+ * it is correct on a toggle tap, on workspace launch, and after a
  * `config.yaml` import that pre-enabled the feature; calling it twice is
  * harmless. Nothing here holds authoritative state — desired = the persisted
  * toggle, actual = "is the shim installed / is a watcher running" — so it cannot
  * drift out of sync with the user's intent.
  *
- * **Why a spool file and not a daemon.** §4 specifies "a small `notify-send` →
+ * **Why a spool file and not a daemon.** specifies "a small `notify-send` →
  * Android `Notification` shim", and a notification producer is inherently
  * one-shot: the guest half is a *script* that writes one record and exits. That
  * means no guest process to supervise, nothing to leak when the app dies, and
  * zero cost for a workspace that never calls `notify-send`. Contrast `ssh`
- * (§1.109), which genuinely needs a listening daemon and therefore
+ * , which genuinely needs a listening daemon and therefore
  * [GuestFeatureHost.startDaemon]. The host side is a bounded poll of the spool
  * directory rather than an inotify watch: `FileObserver` on a PRoot-managed path
  * is unreliable (the guest writes through proot's syscall interception, and the
@@ -39,9 +34,9 @@ import kotlinx.coroutines.launch
  * complete.
  *
  * **It cannot touch the Workspace lifecycle.** Its two collaborators are
- * [GuestFeatureHost] (exec only — see §1.109's scope limit) and
+ * [GuestFeatureHost] (exec only — see 's scope limit) and
  * [GuestNotificationBridge] (post/cancel only). There is no path from here to a
- * pty, a terminal, or a session start/stop (§1.2: the graph owns that).
+ * pty, a terminal, or a session start/stop (the graph owns that).
  *
  * **Fail-open.** Every failure becomes a [NotificationFeatureState] and a log
  * line; nothing throws except [CancellationException]. The feature is an add-on,
@@ -59,12 +54,15 @@ class WorkspaceNotificationSupervisor(
      * JVM-testable against a temp folder.
      */
     private val spoolDirFor: (String) -> File,
-    private val pollIntervalMillis: Long = DEFAULT_POLL_INTERVAL_MS
+    private val pollIntervalMillis: Long = DEFAULT_POLL_INTERVAL_MS,
+    /**
+     * the shared poll loop. The default keeps this class usable on its
+     * own (and by the existing JVM tests); production injects the singleton so
+     * the clipboard and notification features share one cadence policy and one
+     * foreground backoff.
+     */
+    private val watcher: SpoolWatcher = SpoolWatcher(scope, intervalMillis = pollIntervalMillis)
 ) {
-
-    /** Live spool watchers, keyed by workspace. Guarded by [watcherLock]. */
-    private val watchers = mutableMapOf<String, Job>()
-    private val watcherLock = Any()
 
     /**
      * Per-workspace drain locks. Two drains of one spool must never overlap:
@@ -74,9 +72,10 @@ class WorkspaceNotificationSupervisor(
      * this is a real interleaving, not a test artifact.
      */
     private val drainLocks = mutableMapOf<String, Any>()
+    private val drainLocksLock = Any()
 
     private fun drainLockFor(workspaceId: String): Any =
-        synchronized(watcherLock) { drainLocks.getOrPut(workspaceId) { Any() } }
+        synchronized(drainLocksLock) { drainLocks.getOrPut(workspaceId) { Any() } }
 
     /**
      * Name [workspaceId] for the notifications it posts (see
@@ -111,7 +110,7 @@ class WorkspaceNotificationSupervisor(
     private suspend fun enable(workspaceId: String): NotificationFeatureState {
         if (!host.hasActiveSession(workspaceId)) {
             // Not a failure — the toggle stays on and the launch-path reconcile
-            // (§1.110) installs the shim once a guest exists.
+            //  installs the shim once a guest exists.
             return NotificationFeatureState.Unavailable
         }
 
@@ -158,7 +157,7 @@ class WorkspaceNotificationSupervisor(
     /**
      * Release [workspaceId]'s host-side state without touching the guest.
      *
-     * Called from the launch path's teardown (§1.110's `onSessionStopping`): by
+     * Called from the launch path's teardown ('s `onSessionStopping`): by
      * then the guest may already be gone, so running the uninstall would just
      * log a failure. The watcher must stop and the notifications must be
      * withdrawn regardless — a stopped workspace leaving live notifications
@@ -177,22 +176,14 @@ class WorkspaceNotificationSupervisor(
      * enable cannot end up with two pollers draining the same directory.
      */
     private fun startWatcher(workspaceId: String) {
-        synchronized(watcherLock) {
-            val existing = watchers[workspaceId]
-            if (existing != null && existing.isActive) return
-            watchers[workspaceId] = scope.launch(Dispatchers.IO) {
-                Logger.i(TAG, "Watching notification spool for $workspaceId")
-                while (isActive) {
-                    drainOnce(workspaceId)
-                    delay(pollIntervalMillis)
-                }
-            }
-        }
+        watcher.watch(watcherKey(workspaceId)) { drainOnce(workspaceId) }
     }
 
     private fun stopWatcher(workspaceId: String) {
-        synchronized(watcherLock) { watchers.remove(workspaceId) }?.cancel()
+        watcher.stop(watcherKey(workspaceId))
     }
+
+    private fun watcherKey(workspaceId: String): String = "$WATCHER_KEY_PREFIX:$workspaceId"
 
     /**
      * Number of live spool watchers for [workspaceId] — 0 or 1, never more.
@@ -202,7 +193,7 @@ class WorkspaceNotificationSupervisor(
      * exactly once), so it is asserted directly.
      */
     internal fun activeWatcherCount(workspaceId: String): Int =
-        synchronized(watcherLock) { watchers[workspaceId]?.takeIf { it.isActive } }?.let { 1 } ?: 0
+        watcher.activeWatcherCount(watcherKey(workspaceId))
 
     /**
      * Read every complete record in [workspaceId]'s spool, post it, and delete
@@ -274,6 +265,9 @@ class WorkspaceNotificationSupervisor(
     private companion object {
         const val TAG = "NotifySupervisor"
 
+        /** Namespaces this feature's keys inside the shared [SpoolWatcher]. */
+        const val WATCHER_KEY_PREFIX = "notifications"
+
         /** Bounded length of a guest error tail carried into a UI reason. */
         const val DETAIL_CHARS = 300
 
@@ -294,8 +288,8 @@ class WorkspaceNotificationSupervisor(
 }
 
 /**
- * §1.111 — observable state of a workspace's Notifications feature. Separate
- * from the persisted toggle for the same reason [SshFeatureState] is (§1.16's
+ * observable state of a workspace's Notifications feature. Separate
+ * from the persisted toggle for the same reason [SshFeatureState] is ('s
  * rule at feature scope): the toggle is the user's *intent*, this is the actual
  * condition, so a shim that could not be installed — or an Android permission
  * the user denied — is visible instead of silently swallowed.
@@ -308,7 +302,7 @@ sealed interface NotificationFeatureState {
     /**
      * The toggle is on but the workspace session isn't running, so there is no
      * guest to install the shim into. Not an error — the launch-path reconcile
-     * (§1.110) handles it once a session exists.
+     *  handles it once a session exists.
      */
     data object Unavailable : NotificationFeatureState
 

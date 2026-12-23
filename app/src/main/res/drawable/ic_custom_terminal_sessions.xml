@@ -4,7 +4,7 @@
     android:viewportWidth="24"
     android:viewportHeight="24">
     <!--
-      §1.133 — the terminal session overview action.
+      the terminal session overview action.
 
       A 2x2 grid of equal panes (Material Symbols "grid-view"), the same visual
       idea as the tab-overview icon in a mobile browser, which is what

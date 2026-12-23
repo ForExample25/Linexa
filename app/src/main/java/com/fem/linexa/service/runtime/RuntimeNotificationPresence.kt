@@ -1,22 +1,21 @@
 package com.fem.linexa.service.runtime
 
 /**
- * §1.166 — "is the runtime's foreground notification actually on screen, and
+ * "is the runtime's foreground notification actually on screen, and
  * does it still say the right thing?" bookkeeping for [RuntimeService].
  *
  * **The bug this exists for.** The foreground notification is posted by
  * `startForeground` at `ACTION_START`. On API 33+ that call succeeds whether or
  * not `POST_NOTIFICATIONS` has been granted — the service goes foreground, but
- * nothing appears. §W6 added a single recovery trigger: the
- * `rememberLauncherForActivityResult` callback in `WorkspaceNavGraph` sends
- * [RuntimeService.ACTION_REFRESH_NOTIFICATION] when the dialog resolves
- * `granted`. That is *one* trigger, on *one* code path, and it is the only one —
- * so the notification is lost for the rest of the session whenever it does not
- * fire:
+ * nothing appears. added a single recovery trigger: the explicit-grant
+ * callback in the workspace's **Allow notifications** action sent
+ * [RuntimeService.ACTION_REFRESH_NOTIFICATION] when the dialog resolved
+ * `granted`. That was *one* trigger, on *one* code path, so the notification
+ * was lost for the rest of the session whenever it did not fire:
  *
- *  - the grant arrives from **Settings → Access** (`AccessSettingsGroup`)
- *    rather than from the workspace-entry dialog, which has no callback here at
- *    all;
+ *  - the grant arrives from **Settings → Access** (`AccessSettingsGroup`) or
+ *    from the explicit **Allow notifications** action in the workspace's
+ *    Features tab, neither of which had a callback here;
  *  - the launcher callback is lost because the activity was recreated (or the
  *    process died) while the system dialog was up;
  *  - the notification was posted correctly and then **cleared by the system**
@@ -58,7 +57,7 @@ class RuntimeNotificationPresence {
         val contentText: String,
         val wakeLockActionLabel: String,
         val stopActionLabel: String,
-        /** §1.103: the Open deep link's target terminal, which does change. */
+        /** the Open deep link's target terminal, which does change. */
         val openTerminalId: String
     )
 

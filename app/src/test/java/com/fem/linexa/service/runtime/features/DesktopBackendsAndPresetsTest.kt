@@ -10,7 +10,7 @@ import org.junit.Test
 /**
  * Desktop Backends + Desktop Provisioning: the selection/persistence layer
  * ([GuiBackend], [DesktopPreset], the new [FeatureSettings] fields) and the
- * pure X11 readiness/environment builders (§13/§14/§15/§16).
+ * pure X11 readiness/environment builders.
  */
 class DesktopBackendsAndPresetsTest {
 
@@ -67,21 +67,21 @@ class DesktopBackendsAndPresetsTest {
         assertFalse(settings.terminalPersistence)
     }
 
-    // ── X11 readiness (§13) ──
+    // ── X11 readiness ──
 
     @Test
     fun x11SocketPathMatchesTheDesktopDisplay() {
         assertEquals("/tmp/.X11-unix/X1", X11SocketReadiness.guestSocketPath(":1"))
         assertEquals("/tmp/.X11-unix/X2", X11SocketReadiness.guestSocketPath(":2"))
         // The host-side file is the SAME path inside the workspace rootfs
-        // (transformation spec §13 — host-side readiness, no guest exec).
+        // (transformation spec — host-side readiness, no guest exec).
         assertEquals(
             "/data/rootfs/tmp/.X11-unix/X1",
             X11SocketReadiness.hostSocketFile("/data/rootfs", ":1").absolutePath
         )
     }
 
-    // ── X11 environment (§14) ──
+    // ── X11 environment ──
 
     @Test
     fun x11ProfileScriptIsIdempotentAndDeterministic() {

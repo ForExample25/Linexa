@@ -22,8 +22,8 @@ import org.junit.Test
  *     toolchain;
  *  2. the ViewModel exposes the consolidated state built from all 19 of its
  *     hot flows;
- *  3. the six `/proc` pollers delegate their 2 s cadence to the ONE shared
- *     [ProcessPolling] constant instead of declaring six private copies.
+ *  3. the `/proc` pollers delegate their 2 s cadence to the ONE shared
+ *     [ProcessPolling] constant instead of declaring private copies.
  */
 class ProcessPollerConsistencyTest {
 
@@ -46,19 +46,26 @@ class ProcessPollerConsistencyTest {
     private fun source(path: String): String =
         File(moduleRoot, "src/main/java/com/fem/linexa/$path").readText()
 
-    /** Strips comment lines so assertions judge code, not prose (Phase 07 lesson). */
+    /** Strips comment lines so assertions judge code, not prose (lesson). */
     private fun code(source: String): String =
         source.lineSequence().filterNot { it.trimStart().startsWith("//") }.joinToString("\n")
 
     @Test
     fun `the file manager screen collects only the consolidated state and homes`() {
         val screen = code(source("ui/screens/filemanager/FileManagerScreen.kt"))
-        val calls = Regex("""collectAsState\(\s*\)""").findAll(screen).count()
+        // The consolidated screen state and the workspace home layout lead.
+        // Three feature-specific flows follow: the transfer progress overlay,
+        // the inline image preview and its notice. Anything else is a second
+        // subscription slot the consolidation was meant to remove.
+        val collected = Regex("""val \w+ by viewModel\.(\w+)\.collectAsState\(\)""")
+            .findAll(screen)
+            .map { it.groupValues[1] }
+            .toSet()
         assertEquals(
-            "FileManagerScreen must collect only the consolidated screenState and the " +
-                "workspace home layout — found $calls collectAsState() calls",
-            2,
-            calls
+            "FileManagerScreen must collect exactly the consolidated state, the workspace " +
+                "home layout and the three feature flows — found $collected",
+            setOf("screenState", "homes", "transferState", "previewImage", "previewNotice"),
+            collected
         )
         assertTrue(
             "one collection must be the consolidated screenState",
@@ -108,11 +115,10 @@ class ProcessPollerConsistencyTest {
     }
 
     @Test
-    fun `the six proc pollers share one interval constant`() {
+    fun `the proc pollers share one interval constant`() {
         val pollers = listOf(
             "ui/screens/activity/ActivityViewModel.kt",
             "ui/screens/workspace/SessionsViewModel.kt",
-            "ui/screens/taskmanager/TaskManagerViewModel.kt",
             "ui/screens/device/DeviceInfoViewModel.kt",
             "ui/screens/terminal/SessionTaskManagerViewModel.kt",
             "ui/components/WorkspacePerformanceViewModel.kt"
@@ -142,7 +148,6 @@ class ProcessPollerConsistencyTest {
         val expectations = mapOf(
             "ui/screens/activity/ActivityViewModel.kt" to listOf("fun start()", "fun pause()"),
             "ui/screens/workspace/SessionsViewModel.kt" to listOf("fun start(", "fun pause()"),
-            "ui/screens/taskmanager/TaskManagerViewModel.kt" to listOf("fun start(", "fun stop()"),
             "ui/screens/device/DeviceInfoViewModel.kt" to listOf("fun start()", "fun pause()"),
             "ui/screens/terminal/SessionTaskManagerViewModel.kt" to listOf("fun start(", "fun stop()"),
             "ui/components/WorkspacePerformanceViewModel.kt" to listOf("fun start(", "fun pause()")

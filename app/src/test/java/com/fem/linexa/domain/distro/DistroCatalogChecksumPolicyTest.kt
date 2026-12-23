@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase 06 (OPT-SEC-006): the no-checksum policy for the bundled catalog.
+ * the no-checksum policy for the bundled catalog.
  *
  * Every Direct-source entry must ship a usable SHA-256 sidecar; the only
  * waiver is `archlinux` (ALARM publishes an .md5 and a detached signature,

@@ -11,12 +11,12 @@ import org.junit.Test
  * which the view refuses via `super.onTouchEvent(event)` — rather than being
  * mistranslated into a touch.
  *
- * The defect class this guards (§1.138): a missing ACTION_POINTER_UP silently
+ * The defect class this guards: a missing ACTION_POINTER_UP silently
  * removes the right click; a missing ACTION_CANCEL leaves the remote button
  * held after the window takes the gesture away. The mapping used to be pinned
  * as source text in DesktopInputWiringSourceTest; it is now one named function
  * a test can drive. MotionEvent's action constants are compile-time values, so
- * they are safe to reference on the JVM (§1.124(a)).
+ * they are safe to reference on the JVM ((a)).
  */
 class VncTouchKindTest {
 

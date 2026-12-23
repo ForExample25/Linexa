@@ -108,7 +108,7 @@ class AndroidDeviceCpuCounterReader @Inject constructor() : DeviceCpuCounterRead
  * ## One snapshot, many screens
  *
  * The monitor is a singleton. It owns the previous counters, so Activity,
- * Sessions, Task Manager, Workspace Performance and Device Info cannot each
+ * Sessions, Workspace Performance and Device Info cannot each
  * advance a different baseline. Calls inside [MIN_SAMPLE_INTERVAL_US] return
  * the exact same snapshot object instead of re-reading counters; this is what
  * keeps the CPU figure consistent across screens and makes multiple pollers

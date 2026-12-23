@@ -13,13 +13,17 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * P0-2 (2026-11-23 performance remediation): cancellable, single-flight,
+ *  (2026-11-23 performance remediation): cancellable, single-flight,
  * generation-safe measurement of one workspace directory.
  *
  * ## Why this replaced the plain `ConcurrentHashMap.computeIfAbsent` caches
@@ -52,14 +56,14 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class SizeMeasurementCache(
     private val executor: Executor = defaultExecutor,
     /**
-     * F-010/F-037: called on the measurement thread after a successful walk,
+     * called on the measurement thread after a successful walk,
      * so the caller can persist the answer without holding up the UI.
      */
     private val onMeasured: ((String, Measurements) -> Unit)? = null,
     /** Test seam; production always uses the no-follow tree walk below. */
     private val measurer: ((File, File, AtomicBoolean) -> Measurements?)? = null,
     /**
-     * DRA-005 closure (2026-11-26): delay before a stale-while-revalidate
+     *  closure (2026-11-26): delay before a stale-while-revalidate
      * [warm] actually starts its walk. Production passes
      * [WorkspaceFileManager.WARM_DELAY_MS] so the first reader after a stop
      * gets the persisted value immediately and the 2–4 s traversal starts only
@@ -68,12 +72,12 @@ internal class SizeMeasurementCache(
      */
     private val warmDelayMs: Long = 0L,
     /**
-     * DRA-005 scheduling seam. A daemon ScheduledExecutorService is used
+     *  scheduling seam. A daemon ScheduledExecutorService is used
      * instead of CompletableFuture.delayedExecutor, which is API 31+ while the
      * app supports API 28; this path must not throw NoSuchMethodError on
      * Android 9–11.
      */
-    private val scheduler: java.util.concurrent.ScheduledExecutorService = defaultScheduler
+    private val scheduler: ScheduledExecutorService = defaultScheduler
 ) {
     /** One workspace directory's two answers, from a single walk. */
     data class Measurements(
@@ -155,9 +159,9 @@ internal class SizeMeasurementCache(
 
     /**
      * Start (or join) a background measurement without waiting for it.
-     * F-010/F-037: after a persisted size is served, this refreshes it.
+     * after a persisted size is served, this refreshes it.
      *
-     * DRA-005: when [warmDelayMs] is positive the walk is scheduled instead of
+     * when [warmDelayMs] is positive the walk is scheduled instead of
      * started inline. The entry is installed immediately, so concurrent
      * readers still see a single in-flight generation and keep using the
      * persisted value. If the generation is invalidated/replaced before the
@@ -317,11 +321,11 @@ internal class SizeMeasurementCache(
         return Measurements(workspaceBytes, rootfsBytes)
     }
 
-    private companion object {
-        const val TAG = "SizeMeasurement"
+    companion object {
+        private const val TAG = "SizeMeasurement"
 
         /**
-         * LINEXA-PERF-007: bounded concurrency. The previous
+         * bounded concurrency. The previous
          * `Executors.newCachedThreadPool` created one thread per concurrent
          * walk with a 60 s idle keep-alive — on the audited cold start that
          * pool was the busiest non-main thread group (12 034 trace events in
@@ -331,36 +335,75 @@ internal class SizeMeasurementCache(
          */
         private const val MEASUREMENT_THREADS = 2
 
-        val defaultScheduler: java.util.concurrent.ScheduledExecutorService by lazy {
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
-                Thread({
-                    runCatching {
-                        android.os.Process.setThreadPriority(
-                            android.os.Process.THREAD_PRIORITY_BACKGROUND
-                        )
-                    }
-                    runnable.run()
-                }, "linexa-size-warm").apply { isDaemon = true }
-            }
+        /**
+         * how long a worker or the warm scheduler thread may sit idle
+         * before it exits. Long enough to be reused across the reads of one
+         * screen visit, short enough that an idle app holds none.
+         */
+        internal const val IDLE_THREAD_KEEP_ALIVE_MS = 30_000L
+
+        private val defaultScheduler: ScheduledExecutorService by lazy {
+            newWarmScheduler()
         }
 
-        val defaultExecutor: ExecutorService by lazy {
-            Executors.newFixedThreadPool(MEASUREMENT_THREADS) { runnable ->
-                Thread({
-                    // DRA-005/DRA-006 closure: this walk can consume seconds of
-                    // CPU (measured 7.1 s of CPU in a 12 s entry trace on a
-                    // 2.2 GB workspace). Linux nice 10 keeps it behind the UI
-                    // and render threads instead of competing with them frame
-                    // for frame. Best-effort: a non-Android JVM (unit tests)
-                    // may not implement it.
-                    runCatching {
-                        android.os.Process.setThreadPriority(
-                            android.os.Process.THREAD_PRIORITY_BACKGROUND
-                        )
-                    }
-                    runnable.run()
-                }, "linexa-size-measure").apply { isDaemon = true }
+        private val defaultExecutor: ExecutorService by lazy {
+            newMeasurementExecutor()
+        }
+
+        /**
+         * The production measurement pool: [MEASUREMENT_THREADS] workers over
+         * an unbounded FIFO queue (as `newFixedThreadPool` had), except that
+         * an idle worker now exits after [keepAliveMs]. The next `execute`
+         * creates a replacement through the same factory.
+         *
+         * [keepAliveMs] is a parameter for tests only.
+         */
+        internal fun newMeasurementExecutor(
+            keepAliveMs: Long = IDLE_THREAD_KEEP_ALIVE_MS
+        ): ThreadPoolExecutor =
+            ThreadPoolExecutor(
+                MEASUREMENT_THREADS,
+                MEASUREMENT_THREADS,
+                keepAliveMs,
+                TimeUnit.MILLISECONDS,
+                LinkedBlockingQueue<Runnable>(),
+                // / closure: this walk can consume seconds of
+                // CPU (measured 7.1 s of CPU in a 12 s entry trace on a
+                // 2.2 GB workspace). Linux nice 10 keeps it behind the UI
+                // and render threads instead of competing with them frame
+                // for frame.
+                backgroundThreadFactory("linexa-size-measure")
+            ).apply { allowCoreThreadTimeOut(true) }
+
+        /**
+         * The production [warm] scheduler. The thread may time out only once
+         * the delay queue is empty: `ThreadPoolExecutor` never retires its
+         * last worker while a task is still queued, so a delay longer than
+         * [keepAliveMs] is still honoured.
+         *
+         * [keepAliveMs] is a parameter for tests only.
+         */
+        internal fun newWarmScheduler(
+            keepAliveMs: Long = IDLE_THREAD_KEEP_ALIVE_MS
+        ): ScheduledThreadPoolExecutor =
+            ScheduledThreadPoolExecutor(1, backgroundThreadFactory("linexa-size-warm")).apply {
+                // The keep-alive must be positive before core timeout is enabled.
+                setKeepAliveTime(keepAliveMs, TimeUnit.MILLISECONDS)
+                allowCoreThreadTimeOut(true)
             }
+
+        /** Named daemon threads at background priority. */
+        private fun backgroundThreadFactory(name: String) = ThreadFactory { runnable ->
+            Thread({
+                // Best-effort: a non-Android JVM (unit tests) may not
+                // implement it.
+                runCatching {
+                    android.os.Process.setThreadPriority(
+                        android.os.Process.THREAD_PRIORITY_BACKGROUND
+                    )
+                }
+                runnable.run()
+            }, name).apply { isDaemon = true }
         }
     }
 }

@@ -15,7 +15,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * R-5 (2026-08-26 runtime parity audit) regression tests for the guest
+ *  (2026-08-26 runtime parity audit) regression tests for the guest
  * `/run` bind in [PRootLauncher.buildLaunchSpec].
  *
  * Contract: when `{rootfs}/run` is a directory, the argv gains
@@ -50,8 +50,7 @@ class PRootLauncherRunBindTest {
 
     private fun buildArgs(): List<String> = launcher.buildLaunchSpec(
         rootfsPath = rootfs.absolutePath,
-        prootTmpDir = tmp.newFolder("proot-tmp").absolutePath,
-        includeSharedStorage = false // keep argv minimal for the assertions
+        prootTmpDir = tmp.newFolder("proot-tmp").absolutePath
     ).args
 
     @Test

@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 7 — the runtime trace's capture gate, and the buffer behaviour the
+ * UI/UX — the runtime trace's capture gate, and the buffer behaviour the
  * gate depends on.
  *
  * There was no `RuntimeTraceTest` before this phase, which is why the class could

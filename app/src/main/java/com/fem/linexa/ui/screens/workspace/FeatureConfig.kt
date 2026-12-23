@@ -10,14 +10,15 @@ import com.fem.linexa.service.runtime.features.DesktopRunMode
 import com.fem.linexa.service.runtime.features.FeatureSettings
 import com.fem.linexa.service.runtime.features.NotifySendProvisioner
 import com.fem.linexa.service.runtime.features.SshdProvisioner
+import com.fem.linexa.service.runtime.features.XdgOpenProvisioner
 
 /**
  * Everything the Features tab's *configuration* half decides, as pure functions
- * (UI/UX Phase 6).
+ * (UI/UX).
  *
  * Same rationale as [com.fem.linexa.ui.components.WorkspacePerformanceContent]
  * and `WorkspaceCardContent`: this repo has no Compose UI harness and no
- * Robolectric (§1.124(a)), so a rule expressed as an `if` inside a `@Composable`
+ * Robolectric ((a)), so a rule expressed as an `if` inside a `@Composable`
  * is only ever checked by looking at a screenshot. And the rules here are
  * precisely the ones a screenshot cannot check — *which* features may expand at
  * all, and whether a port the user typed is one the backend can actually bind.
@@ -28,7 +29,7 @@ object FeatureConfig {
      * The features that have an expandable configuration panel.
      *
      * A **whitelist of exactly the backends that take a parameter**, which is
-     * the mechanism enforcing Phase 6's "do not add configuration options that
+     * the mechanism enforcing 's "do not add configuration options that
      * are not actually supported by the backend": a UI that derived
      * expandability from anything else — a per-feature `configurable` flag, or
      * simply which rows a developer remembered to make tappable — could drift
@@ -64,7 +65,7 @@ object FeatureConfig {
      * configuration is legible **without** expanding it.
      *
      * Null for a feature with no panel — the row then renders exactly as it did
-     * before Phase 6.
+     * before.
      */
     fun summary(featureId: String, settings: FeatureSettings): Summary? = when (featureId) {
         SshdProvisioner.FEATURE_SSH -> Summary.Port(settings.sshPort)
@@ -181,6 +182,10 @@ object FeatureConfig {
             "The bridge has one configuration: on or off. The driver selection " +
             "(virpipe), socket path and server backend are fixed by the " +
             "device-verified implementation (2026-09 GPU work); exposing them " +
-            "would offer choices the backend cannot honor."
+            "would offer choices the backend cannot honor.",
+        XdgOpenProvisioner.FEATURE_OPEN_URL to
+            "The open-url backend has one user choice — on or off. Its shim and spool " +
+            "paths, http/https allowlist, record/URL/nonce bounds, nonce dedupe and " +
+            "host validation are fixed security facts, not settings."
     )
 }

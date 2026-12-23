@@ -1,13 +1,10 @@
 # Signed release build for Linexa.
 #
-# This workflow is inert until the repository owner:
-#   1. commits it to the public repository, and
-#   2. adds the four signing secrets described in
-#      docs/engineering/BUILD_AND_DEVELOPMENT.md (Signing).
-#
-# It builds the release APK and AAB with the EXISTING keystore. Do not create a
-# new signing key: the published APK is already signed with the project key, and
-# Android will reject updates signed by a different key.
+# Requires the four repository signing secrets described in
+# docs/engineering/BUILD_AND_DEVELOPMENT.md (Signing). It builds the release
+# APK and AAB with the EXISTING keystore. Do not create a new signing key: the
+# published APK is already signed with the project key, and Android will reject
+# updates signed by a different key.
 #
 # Trigger: a v* tag push, or a manual run with an existing tag.
 name: release
@@ -23,7 +20,7 @@ on:
         required: true
         type: string
       publish:
-        description: "Create or update the GitHub Release after a successful build"
+        description: "Create the GitHub Release after a successful build (never overwrites an existing release)"
         required: true
         type: boolean
         default: false
@@ -131,7 +128,7 @@ jobs:
           set -euo pipefail
           chmod +x gradlew
           ./gradlew --daemon --parallel --max-workers=4 \
-            :app:testDebugUnitTest :app:lintRelease
+            :app:testDebugUnitTest :app:lintRelease :terminal-emulator:testDebugUnitTest
           # The versionCode is pinned per release, so the running-build
           # changelog check runs in both variants; the release-variant pass
           # below is kept as the tag-time gate.
@@ -180,10 +177,9 @@ jobs:
 
       - name: Publish to the GitHub Release
         # Tag pushes build and verify the artifact but do not publish: the
-        # release is created deliberately (with curated notes and the checksum
-        # that matches the uploaded APK) through a manual dispatch with
-        # `publish: true`. This avoids a tag-triggered CI build racing a
-        # manually published release and clobbering its asset.
+        # release is created deliberately through a manual dispatch with
+        # `publish: true`. An existing release is never modified or overwritten
+        # by this workflow.
         if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -193,14 +189,18 @@ jobs:
           APK="app/build/outputs/apk/release/app-release.apk"
           AAB="app/build/outputs/bundle/release/app-release.aab"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" "$AAB" "SHA256SUMS" --clobber
-          else
-            gh release create "$TAG" "$APK" "$AAB" "SHA256SUMS" \
-              --title "Linexa $TAG" \
-              --verify-tag \
-              --generate-notes \
-              --prerelease
+            echo "::error::Release $TAG already exists; refusing to overwrite it."
+            exit 1
           fi
+          prerelease_flag=()
+          case "$TAG" in
+            *-beta*|*-rc*|*-alpha*) prerelease_flag=(--prerelease) ;;
+          esac
+          gh release create "$TAG" "$APK" "$AAB" "SHA256SUMS" \
+            --title "Linexa $TAG" \
+            --verify-tag \
+            --generate-notes \
+            "${prerelease_flag[@]}"
           echo "Published release assets for $TAG."
 
       - name: Remove signing material

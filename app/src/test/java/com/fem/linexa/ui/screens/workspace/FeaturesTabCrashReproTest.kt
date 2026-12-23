@@ -193,8 +193,10 @@ class FeaturesTabCrashReproTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("SSH").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Desktop").performClick()
-        composeRule.waitForIdle()
+        // Desktop is no longer an expandable row: the concept puts its controls
+        // in the standalone `card dsk` below the group, headed "Desktop" like
+        // the row (so the text is intentionally ambiguous and the row has no
+        // expand action). Rendering the tab already exercises that card.
         composeRule.onNodeWithText("Clipboard").performClick()
         composeRule.waitForIdle()
     }

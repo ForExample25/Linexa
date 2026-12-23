@@ -7,13 +7,13 @@ import android.content.Context
 import com.fem.linexa.core.logging.Logger
 
 /**
- * §1.112 — the Android half of the Workspace Clipboard feature.
+ * the Android half of the Workspace Clipboard feature.
  *
  * Kept behind [HostClipboard] so [WorkspaceClipboardSupervisor]'s mirror/spool
  * logic stays JVM-testable, exactly as [AndroidGuestNotificationBridge] does for
- * §1.111.
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.112):
+ *
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Text only, and text is *extracted*, never handed over.** [read] goes
  *   through `ClipData.Item.coerceToText`, which yields the item's text or a URI's

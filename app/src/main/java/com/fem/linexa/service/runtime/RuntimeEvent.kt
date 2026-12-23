@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime
 
 /**
- * Typed events emitted by RuntimeService (§1.6).
+ * Typed events emitted by RuntimeService.
  * Each event corresponds to a lifecycle change or output from a running process.
  */
 sealed interface RuntimeEvent {
@@ -15,7 +15,7 @@ sealed interface RuntimeEvent {
     data class Crashed(val workspaceId: String, val reason: String) : RuntimeEvent
 
     /**
-     * An exec command completed. (OutputLine was removed in §1.58: the
+     * An exec command completed. (OutputLine was removed in: the
      * Terminal now attaches the real emulator to the pty directly, so no
      * line-oriented output bridge exists anymore.)
      */

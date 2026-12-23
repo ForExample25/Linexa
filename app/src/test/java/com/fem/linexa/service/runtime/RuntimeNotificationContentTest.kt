@@ -5,9 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * §1.97/W4 — [RuntimeNotificationContent] is pure/string-only, so the
+ * [RuntimeNotificationContent] is pure/string-only, so the
  * Open/Stop notification contract is verifiable without a device (audit
- * §19 Tier 1). The actual NotificationCompat assembly (Android types) lives
+ *  Tier 1). The actual NotificationCompat assembly (Android types) lives
  * in RuntimeService; everything user-visible lives here.
  */
 class RuntimeNotificationContentTest {
@@ -51,7 +51,7 @@ class RuntimeNotificationContentTest {
 
     @Test
     fun openDeepLinkCarriesRestoredTerminalId() {
-        // §1.103: the Open action restores the last-active terminal session,
+        // the Open action restores the last-active terminal session,
         // so the deep link must name the terminal, not just the workspace.
         assertEquals("T0", RuntimeNotificationContent.openDeepLink("ws-1", "T0").substringAfter("terminalId="))
         assertEquals("T1", RuntimeNotificationContent.openDeepLink("ws-1", "T1").substringAfter("terminalId="))
@@ -71,20 +71,20 @@ class RuntimeNotificationContentTest {
 
     @Test
     fun stopActionMatchesServiceActionConstant() {
-        // The Stop action must self-send RuntimeService.ACTION_STOP (audit §10),
+        // The Stop action must self-send RuntimeService.ACTION_STOP (audit),
         // so the notification Stop and a programmatic stop share one teardown.
         assertEquals("com.fem.linexa.ACTION_STOP_RUNTIME", RuntimeService.ACTION_STOP)
     }
 
     @Test
     fun refreshNotificationActionIsDefined() {
-        // §W6 bug fix: a late POST_NOTIFICATIONS grant re-issues the foreground
+        //  bug fix: a late POST_NOTIFICATIONS grant re-issues the foreground
         // notification via RuntimeService.ACTION_REFRESH_NOTIFICATION so the
         // Open/Stop actions are not stuck invisible on API 33+ first run.
         assertEquals("com.fem.linexa.ACTION_REFRESH_NOTIFICATION", RuntimeService.ACTION_REFRESH_NOTIFICATION)
     }
 
-    // ── §1.142: the wake-lock action label ──────────────────────────────────
+    // the wake-lock action label ──────────────────────────────────
 
     @Test
     fun wakeLockLabelIsAnInvitationWhenNothingIsHeld() {

@@ -1,6 +1,8 @@
 package com.fem.linexa.ui.screens.filemanager
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -10,18 +12,23 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fem.linexa.R
+import com.fem.linexa.core.format.FileSizeFormatter
 import com.fem.linexa.core.i18n.linexaQuantityString
 import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.core.logging.Logger
+import com.fem.linexa.domain.filemanager.EditorTextFiles
 import com.fem.linexa.domain.filemanager.FileInfo
 import com.fem.linexa.domain.filemanager.FileManager
 import com.fem.linexa.domain.filemanager.FileOpResult
 import com.fem.linexa.domain.filemanager.LsLongFormatParser
+import com.fem.linexa.domain.filemanager.WorkspaceBinaryIo
+import com.fem.linexa.domain.filemanager.transfer.CollisionPolicy
 import com.fem.linexa.domain.resource.WorkspaceStorage
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.runtime.container.WorkspaceHomeLayout
 import com.fem.linexa.service.runtime.container.WorkspaceUserHome
+import com.fem.linexa.service.transfer.FileTransferEngine
 import com.fem.linexa.ui.screens.filemanager.FileTypes.FileTemplate
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -41,21 +48,21 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * ViewModel for the File Manager screen (§1.12, Phase 6).
+ * ViewModel for the File Manager screen.
  *
  * Uses the workspace's shared [RuntimeBinder] (owned by the graph-scoped
  * [com.fem.linexa.service.runtime.RuntimeViewModel]) via [attachBinder].
  * Delegates file operations to [FileManager] (WorkspaceFileManagerImpl).
  *
- * §1.115 changed three things:
+ *  changed three things:
  * - Every operation reports the guest's real failure reason instead of a
  *   generic "Failed to …" (or, for listing, an empty directory).
  * - `copyItem`/`moveItem`/`exportFile` were implemented but unreachable —
- *   §4's Phase 6 requirement ("copy/move/rename/delete/import-export/share")
+ *  's requirement ("copy/move/rename/delete/import-export/share")
  *   was therefore unmet. They are now driven by a real clipboard
  *   ([pendingTransfer]) and a real export path.
  * - [attachBinder] accepts a *replacement* binder for the same workspace
- *   (the §1.59 failure mode: a re-bound service left the screen holding a
+ *  (the failure mode: a re-bound service left the screen holding a
  *   dead binder forever).
  */
 @HiltViewModel
@@ -71,11 +78,25 @@ class FileManagerViewModel @Inject constructor(
      * must never derive "Home" from `/root`, its own Android process HOME, or
      * the uid the internal root-exec bridge runs under.
      */
-    private val workspaceUserHome: WorkspaceUserHome
+    private val workspaceUserHome: WorkspaceUserHome,
+    /**
+     * Binary-safe import/export. Application-scoped, so a transfer survives
+     * navigation and configuration changes (the screen re-collects the same
+     * state when it returns) — see [FileTransferEngine].
+     */
+    private val transfers: FileTransferEngine,
+    /** Streaming reads for previews (images) that cannot go through [FileManager]. */
+    private val binaryIo: WorkspaceBinaryIo
 ) : AndroidViewModel(application) {
 
     private var binder: RuntimeBinder? = null
     private var workspaceId: String? = null
+
+    /** Display name of the current workspace, for transfer labels. */
+    private var workspaceLabel: String = ""
+
+    /** Last transfer whose completion the UI has already been told about. */
+    private var lastNotifiedTransferId: Long = -1L
 
     private val _uiState = MutableStateFlow<FileManagerUiState>(FileManagerUiState.Unbound)
     val uiState: StateFlow<FileManagerUiState> = _uiState.asStateFlow()
@@ -87,7 +108,7 @@ class FileManagerViewModel @Inject constructor(
     val files: StateFlow<List<FileInfo>> = _files.asStateFlow()
 
     /**
-     * FM-1: what the browse list renders. [files] stays the RAW listing — the
+     * what the browse list renders. [files] stays the RAW listing — the
      * source of truth for selection and file operations — while this flow is
      * the same entries filtered by [searchQuery] and ordered by [sort]. A
      * filtered-out entry that is selected still operates, so search never
@@ -180,7 +201,7 @@ class FileManagerViewModel @Inject constructor(
         if (selectionActive) clearSelection()
     }
 
-    // ── FM-1: browse search + sort ──────────────────────────────────────────
+    // browse search + sort ──────────────────────────────────────────
 
     /**
      * Filters the CURRENT directory. Debounced and computed on
@@ -271,7 +292,7 @@ class FileManagerViewModel @Inject constructor(
     private val _viewingFile = MutableStateFlow<String?>(null)
     val viewingFile: StateFlow<String?> = _viewingFile.asStateFlow()
 
-    /** §1.115: the cut/copied entry awaiting a paste, if any. */
+    /** the cut/copied entry awaiting a paste, if any. */
     private val _pendingTransfer = MutableStateFlow<PendingTransfer?>(null)
     val pendingTransfer: StateFlow<PendingTransfer?> = _pendingTransfer.asStateFlow()
 
@@ -294,6 +315,28 @@ class FileManagerViewModel @Inject constructor(
 
     /** U8 fix (2026-09-02): the in-flight directory listing, cancelled on navigation. */
     private var listJob: Job? = null
+
+    init {
+        // Transfer completion is reported exactly once per transfer id, even
+        // if the screen was not collecting when it finished. The listing is
+        // refreshed on completion so the new files are there when the user
+        // looks back, and never on every progress tick.
+        viewModelScope.launch {
+            transfers.state.collect { state ->
+                if (state == null || state.running) return@collect
+                if (state.id == lastNotifiedTransferId) return@collect
+                lastNotifiedTransferId = state.id
+                val message = transferMessage(state)
+                if (message.isNotBlank()) _operationMessage.value = message
+                if (mode.value == BrowserMode.ANDROID) {
+                    navigateAndroid(_currentPath.value)
+                } else if (workspaceId != null && !showOverview.value) {
+                    navigateTo(_currentPath.value, force = true)
+                }
+                refreshStorage()
+            }
+        }
+    }
 
     fun attachBinder(wsId: String, runtimeBinder: RuntimeBinder) {
         val sameBinder = binder === runtimeBinder && workspaceId == wsId
@@ -503,22 +546,41 @@ class FileManagerViewModel @Inject constructor(
                     if (!dir.exists() || !dir.isDirectory) {
                         null
                     } else {
+                        //  (LNX037-): each java.io.File accessor is a
+                        // syscall (FUSE-backed on /sdcard), so every fact is read
+                        // ONCE per entry and the sort runs on the captured values.
+                        // The old comparator called `isDirectory` twice per
+                        // comparison (~2·n·log n stats), `isFile` three times and
+                        // `canRead` twice per entry, and built a SimpleDateFormat
+                        // per file. Ordering is unchanged: directories first, then
+                        // `name.lowercase()` (key computed once, not per compare).
+                        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
                         dir.listFiles()
-                            ?.sortedWith(compareByDescending<java.io.File> { it.isDirectory }.thenBy { it.name.lowercase() })
                             ?.map { file ->
-                                FileInfo(
-                                    name = file.name,
-                                    path = file.absolutePath,
-                                    isDirectory = file.isDirectory,
-                                    size = if (file.isFile) file.length() else 0L,
-                                    permissions = if (file.canRead() && file.canWrite()) "rw" else if (file.canRead()) "r" else "-",
-                                    lastModified = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-                                        .format(java.util.Date(file.lastModified())),
-                                    isSymlink = false,
-                                    linkTarget = null,
-                                    hasByteSize = file.isFile
+                                val isDir = file.isDirectory
+                                val isRegular = !isDir && file.isFile
+                                val readable = file.canRead()
+                                Triple(
+                                    isDir,
+                                    file.name.lowercase(),
+                                    FileInfo(
+                                        name = file.name,
+                                        path = file.absolutePath,
+                                        isDirectory = isDir,
+                                        size = if (isRegular) file.length() else 0L,
+                                        permissions = if (readable && file.canWrite()) "rw" else if (readable) "r" else "-",
+                                        lastModified = stamp.format(java.util.Date(file.lastModified())),
+                                        isSymlink = false,
+                                        linkTarget = null,
+                                        hasByteSize = isRegular
+                                    )
                                 )
                             }
+                            ?.sortedWith(
+                                compareByDescending<Triple<Boolean, String, FileInfo>> { it.first }
+                                    .thenBy { it.second }
+                            )
+                            ?.map { it.third }
                     }
                 }.getOrNull()
             }
@@ -607,6 +669,10 @@ class FileManagerViewModel @Inject constructor(
     }
 
     fun createFolder(name: String) {
+        if (mode.value == BrowserMode.ANDROID) {
+            hostCreate(name, directory = true)
+            return
+        }
         val path = LsLongFormatParser.joinPath(_currentPath.value, name)
         run(str(R.string.file_manager_created_folder, name)) { b, ws -> fileManager.createDirectory(b, ws, path) }
     }
@@ -617,6 +683,10 @@ class FileManagerViewModel @Inject constructor(
      * applies (touch + write) and one otherwise — both idempotent-checked.
      */
     fun createFile(name: String, template: FileTemplate?) {
+        if (mode.value == BrowserMode.ANDROID) {
+            hostCreate(name, directory = false, content = template?.content)
+            return
+        }
         val path = LsLongFormatParser.joinPath(_currentPath.value, name)
         val b = binder ?: return
         val ws = workspaceId ?: return
@@ -633,14 +703,14 @@ class FileManagerViewModel @Inject constructor(
                     when (val write = fileManager.writeFile(b, ws, path, chosen.content ?: "")) {
                         is FileOpResult.Failure -> {
                             _operationMessage.value = str(R.string.file_manager_created_template_failed, name, write.message)
-                            navigateTo(_currentPath.value)
+                            navigateTo(_currentPath.value, force = true)
                             return@launch
                         }
                         is FileOpResult.Ok -> Unit
                     }
                 }
                 _operationMessage.value = str(R.string.file_manager_created_file, name)
-                navigateTo(_currentPath.value)
+                navigateTo(_currentPath.value, force = true)
             } catch (e: Exception) {
                 Logger.e(TAG, "Create file failed", e)
                 _operationMessage.value = str(R.string.file_manager_operation_failed, e.message ?: e.javaClass.simpleName)
@@ -670,6 +740,11 @@ class FileManagerViewModel @Inject constructor(
     fun deleteSelected() {
         val targets = _selectedPaths.value.toList()
         if (targets.isEmpty()) return
+        if (mode.value == BrowserMode.ANDROID) {
+            clearSelection()
+            hostDelete(targets)
+            return
+        }
         val b = binder ?: return
         val ws = workspaceId ?: return
         viewModelScope.launch {
@@ -691,7 +766,7 @@ class FileManagerViewModel @Inject constructor(
                 deleted == 0 -> failures.first()
                 else -> str(R.string.file_manager_delete_partial, deleted, failures.size, failures.first())
             }
-            navigateTo(_currentPath.value)
+            navigateTo(_currentPath.value, force = true)
         }
     }
 
@@ -722,6 +797,10 @@ class FileManagerViewModel @Inject constructor(
 
     /** Loads one entry's `ls -ld` metadata for the info dialog. */
     fun inspectFile(fileInfo: FileInfo) {
+        if (mode.value == BrowserMode.ANDROID) {
+            _inspectedFile.value = describeHostFile(java.io.File(fileInfo.path))
+            return
+        }
         val b = binder ?: return
         val ws = workspaceId ?: return
         viewModelScope.launch {
@@ -747,7 +826,7 @@ class FileManagerViewModel @Inject constructor(
     val editorState: StateFlow<FileEditorState?> = _editorState.asStateFlow()
 
     /**
-     * Phase 08 (audit OPT-PERF-001): ONE immutable snapshot of everything the
+     * ONE immutable snapshot of everything the
      * File Manager screen renders, collected once instead of subscribing to
      * each of the 19 flows separately (17 at the screen's root — one of them,
      * `mode`, was collected but never read — plus 2 inside the overview
@@ -794,6 +873,10 @@ class FileManagerViewModel @Inject constructor(
 
     /** Opens the editor for a text file (binary or oversized files are refused with a reason). */
     fun editFile(fileInfo: FileInfo) {
+        if (mode.value == BrowserMode.ANDROID) {
+            editAndroidFile(fileInfo)
+            return
+        }
         val b = binder ?: return
         val ws = workspaceId ?: return
         if (!FileTypes.isEditable(fileInfo.name)) {
@@ -804,7 +887,23 @@ class FileManagerViewModel @Inject constructor(
         viewModelScope.launch {
             _editorState.value = FileEditorState(path = fileInfo.path, name = fileInfo.name, loading = true)
             try {
-                when (val result = fileManager.readFile(b, ws, fileInfo.path)) {
+                // Size gate BEFORE the read: the reader returns a String, so
+                // a multi-gigabyte text file would be loaded whole and OOM
+                // the app even though the editor would refuse it afterwards.
+                val size = withContext(Dispatchers.IO) {
+                    fileManager.getSize(b, ws, fileInfo.path).valueOrNull()
+                }
+                if (size != null && size > MAX_EDITOR_CHARS) {
+                    if (!editorIsLoading(fileInfo.path)) return@launch
+                    _editorState.value = null
+                    _operationMessage.value = str(
+                        R.string.file_manager_file_too_large_edit,
+                        MAX_EDITOR_CHARS / 1024
+                    )
+                    viewFile(fileInfo)
+                    return@launch
+                }
+                when (val result = fileManager.readTextForEditing(b, ws, fileInfo.path)) {
                     is FileOpResult.Ok -> {
                         if (!editorIsLoading(fileInfo.path)) return@launch
                         if (result.value.length > MAX_EDITOR_CHARS) {
@@ -823,7 +922,13 @@ class FileManagerViewModel @Inject constructor(
                     is FileOpResult.Failure -> {
                         if (!editorIsLoading(fileInfo.path)) return@launch
                         _editorState.value = null
-                        _operationMessage.value = result.message
+                        if (result.exitCode == FileManager.EXIT_NOT_UTF8) {
+                            // Saving would rewrite the bytes: view only.
+                            _operationMessage.value = str(R.string.file_manager_not_utf8_edit)
+                            viewFile(fileInfo)
+                        } else {
+                            _operationMessage.value = result.message
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -844,7 +949,7 @@ class FileManagerViewModel @Inject constructor(
     }
 
     /**
-     * Persists the buffer via the same heredoc write the import path uses.
+     * Persists the buffer via [FileManager.writeFile] (byte-exact, atomic).
      *
      * Correctness of the pipeline rests on three invariants here:
      *
@@ -866,6 +971,10 @@ class FileManagerViewModel @Inject constructor(
      */
     fun saveEditor() {
         val state = _editorState.value ?: return
+        if (mode.value == BrowserMode.ANDROID) {
+            saveAndroidEditor(state)
+            return
+        }
         val b = binder ?: return
         val ws = workspaceId ?: return
         if (state.loading || state.saving) return
@@ -883,6 +992,7 @@ class FileManagerViewModel @Inject constructor(
                             }
                         }
                         _operationMessage.value = str(R.string.file_manager_saved_named, state.name)
+                        navigateTo(_currentPath.value, force = true)
                     }
                     is FileOpResult.Failure -> {
                         _editorState.update { current ->
@@ -913,22 +1023,30 @@ class FileManagerViewModel @Inject constructor(
     }
 
     fun deleteItem(fileInfo: FileInfo) {
+        if (mode.value == BrowserMode.ANDROID) {
+            hostDelete(listOf(fileInfo.path))
+            return
+        }
         run(str(R.string.file_manager_deleted_named, fileInfo.name)) { b, ws -> fileManager.delete(b, ws, fileInfo.path) }
     }
 
     fun renameItem(fileInfo: String, newName: String) {
+        if (mode.value == BrowserMode.ANDROID) {
+            hostRename(fileInfo, newName)
+            return
+        }
         val oldPath = LsLongFormatParser.joinPath(_currentPath.value, fileInfo)
         val newPath = LsLongFormatParser.joinPath(_currentPath.value, newName)
         run(str(R.string.file_manager_renamed_to, newName)) { b, ws -> fileManager.rename(b, ws, oldPath, newPath) }
     }
 
-    /** §1.115: mark an entry to be copied on the next [pasteInto]. */
+    /** mark an entry to be copied on the next [pasteInto]. */
     fun copyToClipboard(fileInfo: FileInfo) {
         _pendingTransfer.value = PendingTransfer(fileInfo, move = false)
         _operationMessage.value = str(R.string.file_manager_copied_named_hint, fileInfo.name)
     }
 
-    /** §1.115: mark an entry to be moved on the next [pasteInto]. */
+    /** mark an entry to be moved on the next [pasteInto]. */
     fun cutToClipboard(fileInfo: FileInfo) {
         _pendingTransfer.value = PendingTransfer(fileInfo, move = true)
         _operationMessage.value = str(R.string.file_manager_cut_named_hint, fileInfo.name)
@@ -944,12 +1062,17 @@ class FileManagerViewModel @Inject constructor(
      * A move is `mv` (which is atomic within a filesystem and keeps
      * permissions), a copy is `cp -r`. Pasting into the source's own parent is
      * refused rather than silently producing `mv a a` — `mv -n` would report
-     * success while doing nothing, which is exactly the class of lie §1.115
+     * success while doing nothing, which is exactly the class of lie
      * removed elsewhere. Issue #9: multi-item transfers iterate; a mid-list
      * failure is reported but does not abort the rest.
      */
     fun pasteInto(directory: String) {
         val transfer = _pendingTransfer.value ?: return
+        if (mode.value == BrowserMode.ANDROID) {
+            _pendingTransfer.value = null
+            hostPaste(transfer, directory)
+            return
+        }
         val b = binder ?: return
         val ws = workspaceId ?: return
         viewModelScope.launch {
@@ -993,41 +1116,182 @@ class FileManagerViewModel @Inject constructor(
                     failures.first()
                 )
             }
-            navigateTo(_currentPath.value)
+            navigateTo(_currentPath.value, force = true)
         }
     }
 
+    /**
+     * Opens a preview for [fileInfo].
+     *
+     * The decision is made by [FileTypes.previewKind] BEFORE any read:
+     *
+     *  - text/code -> the text viewer (size-capped; a 200 MB log is refused
+     *    with a reason instead of being loaded into a String);
+     *  - images -> a downsampled Bitmap decoded from a stream; the original is
+     *    never buffered whole;
+     *  - everything else (audio, video, PDF, archives, executables, unknown
+     *    binary) -> an information screen. Previously every non-editable file
+     *    went through `readFile()` and binary bytes were decoded as text.
+     */
     fun viewFile(fileInfo: FileInfo) {
+        if (mode.value == BrowserMode.ANDROID) {
+            viewAndroidFile(fileInfo)
+            return
+        }
         val b = binder ?: return
         val ws = workspaceId ?: return
-
         viewModelScope.launch {
             _viewingFile.value = fileInfo.path
             _fileContent.value = null
+            _previewImage.value = null
+            _previewNotice.value = null
             try {
-                when (val result = fileManager.readFile(b, ws, fileInfo.path)) {
-                    is FileOpResult.Ok -> {
-                        // Same stale-content discipline as [editFile]: a read
-                        // that finishes after the viewer moved to another
-                        // entry (or closed) must not install its content under
-                        // the wrong viewer.
-                        if (_viewingFile.value == fileInfo.path) _fileContent.value = result.value
-                    }
-                    is FileOpResult.Failure -> {
-                        if (_viewingFile.value == fileInfo.path) {
-                            _viewingFile.value = null
-                            _operationMessage.value = result.message
+                when (FileTypes.previewKind(fileInfo.name)) {
+                    FileTypes.PreviewKind.TEXT -> {
+                        val size = withContext(Dispatchers.IO) {
+                            fileManager.getSize(b, ws, fileInfo.path).valueOrNull()
                         }
+                        if (size != null && size > MAX_PREVIEW_TEXT_BYTES) {
+                            if (_viewingFile.value == fileInfo.path) {
+                                _previewNotice.value = str(
+                                    R.string.file_manager_preview_too_large
+                                )
+                            }
+                            return@launch
+                        }
+                        when (val result = fileManager.readFile(b, ws, fileInfo.path)) {
+                            is FileOpResult.Ok -> if (_viewingFile.value == fileInfo.path) {
+                                _fileContent.value = result.value
+                            }
+                            is FileOpResult.Failure -> if (_viewingFile.value == fileInfo.path) {
+                                _previewNotice.value = result.message
+                            }
+                        }
+                    }
+                    FileTypes.PreviewKind.IMAGE -> {
+                        val bitmap = loadImagePreview(ws, fileInfo.path)
+                        if (_viewingFile.value != fileInfo.path) return@launch
+                        if (bitmap == null) {
+                            _previewNotice.value = str(R.string.file_manager_preview_failed, fileInfo.name)
+                        } else {
+                            _previewImage.value = bitmap
+                        }
+                    }
+                    FileTypes.PreviewKind.BINARY,
+                    FileTypes.PreviewKind.ARCHIVE,
+                    FileTypes.PreviewKind.AUDIO,
+                    FileTypes.PreviewKind.VIDEO,
+                    FileTypes.PreviewKind.DOCUMENT -> {
+                        _previewNotice.value = str(R.string.file_manager_preview_unsupported)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Logger.e(TAG, "Failed to read file", e)
+                Logger.e(TAG, "Preview failed", e)
                 if (_viewingFile.value == fileInfo.path) {
-                    _viewingFile.value = null
-                    _operationMessage.value = str(R.string.file_manager_read_failed, e.message ?: e.javaClass.simpleName)
+                    _previewNotice.value = str(
+                        R.string.file_manager_preview_failed,
+                        e.message ?: e.javaClass.simpleName
+                    )
                 }
+            }
+        }
+    }
+
+    /** Decodes a bounded, downsampled bitmap from the workspace file. */
+    private suspend fun loadImagePreview(workspaceId: String, path: String): Bitmap? =
+        withContext(Dispatchers.IO) {
+            when (val opened = binaryIo.openRead(workspaceId, path)) {
+                is FileOpResult.Failure -> null
+                is FileOpResult.Ok -> opened.value.use { input ->
+                    // Bounds-only pass: decodeHeader does not allocate pixels.
+                    val header = ByteArray(MAX_IMAGE_HEADER_BYTES)
+                    val headerBytes = readUpTo(input, header, MAX_IMAGE_HEADER_BYTES)
+                    if (headerBytes <= 0) return@withContext null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(header, 0, headerBytes, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+                    val sample = sampleSizeFor(bounds.outWidth, bounds.outHeight)
+                    // The file may exceed the header window (large photos keep
+                    // their pixel data after the first few KiB of markers), so
+                    // re-open and decode from the stream with inSampleSize.
+                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                    val second = binaryIo.openRead(workspaceId, path)
+                    if (second is FileOpResult.Ok) {
+                        second.value.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, options)
+                        }
+                    } else {
+                        // Small images decode fine from the header window.
+                        BitmapFactory.decodeByteArray(header, 0, headerBytes, options)
+                    }
+                }
+            }
+        }
+
+    private fun sampleSizeFor(width: Int, height: Int): Int {
+        var sample = 1
+        while (width / (sample * 2) >= MAX_PREVIEW_IMAGE_PX &&
+            height / (sample * 2) >= MAX_PREVIEW_IMAGE_PX
+        ) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun readUpTo(input: java.io.InputStream, buffer: ByteArray, max: Int): Int {
+        var total = 0
+        while (total < max) {
+            val read = input.read(buffer, total, max - total)
+            if (read <= 0) break
+            total += read
+        }
+        return total
+    }
+
+    /** Android-storage preview: read directly on the host side. */
+    private fun viewAndroidFile(fileInfo: FileInfo) {
+        viewModelScope.launch {
+            _viewingFile.value = fileInfo.path
+            _fileContent.value = null
+            _previewImage.value = null
+            _previewNotice.value = null
+            when (FileTypes.previewKind(fileInfo.name)) {
+                FileTypes.PreviewKind.TEXT -> {
+                    val text = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val file = java.io.File(fileInfo.path)
+                            if (!file.isFile || file.length() > MAX_PREVIEW_TEXT_BYTES) null
+                            else file.readText()
+                        }.getOrNull()
+                    }
+                    if (_viewingFile.value != fileInfo.path) return@launch
+                    if (text == null) {
+                        _previewNotice.value = str(R.string.file_manager_preview_too_large)
+                    } else {
+                        _fileContent.value = text
+                    }
+                }
+                FileTypes.PreviewKind.IMAGE -> {
+                    val bitmap = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val options = BitmapFactory.Options().apply {
+                                inSampleSize = MAX_PREVIEW_IMAGE_SAMPLE
+                            }
+                            java.io.FileInputStream(fileInfo.path).use {
+                                BitmapFactory.decodeStream(it, null, options)
+                            }
+                        }.getOrNull()
+                    }
+                    if (_viewingFile.value != fileInfo.path) return@launch
+                    if (bitmap == null) {
+                        _previewNotice.value = str(R.string.file_manager_preview_unsupported)
+                    } else {
+                        _previewImage.value = bitmap
+                    }
+                }
+                else -> _previewNotice.value = str(R.string.file_manager_preview_unsupported)
             }
         }
     }
@@ -1035,80 +1299,416 @@ class FileManagerViewModel @Inject constructor(
     fun closeFileViewer() {
         _viewingFile.value = null
         _fileContent.value = null
+        _previewImage.value = null
+        _previewNotice.value = null
     }
 
-    fun importFile(uri: Uri, fileName: String, contentResolver: android.content.ContentResolver) {
-        val b = binder ?: return
-        val ws = workspaceId ?: return
+    // ── Binary-safe import / export (2026-12 overhaul) ─────────────────
 
-        viewModelScope.launch {
-            _operationMessage.value = str(R.string.file_manager_importing, fileName)
-            try {
-                val content = contentResolver.openInputStream(uri)?.use { stream ->
-                    // Import is text-only by construction (the guest write is a
-                    // heredoc). Detect binary instead of writing a corrupted
-                    // file and reporting success.
-                    val bytes = stream.readBytes()
-                    if (bytes.size > MAX_IMPORT_BYTES) {
-                        _operationMessage.value = str(R.string.file_manager_import_too_large, MAX_IMPORT_BYTES / 1024)
-                        return@launch
-                    }
-                    if (bytes.contains(0)) {
-                        _operationMessage.value = str(R.string.file_manager_import_binary)
-                        return@launch
-                    }
-                    bytes.decodeToString()
-                } ?: run {
-                    _operationMessage.value = str(R.string.file_manager_import_open_failed)
-                    return@launch
-                }
+    /**
+     * The live import/export state, owned by the application-scoped
+     * [FileTransferEngine]. Collected separately from [screenState] because a
+     * transfer keeps publishing while this screen is not composed.
+     */
+    val transferState: StateFlow<FileTransferEngine.State?> get() = transfers.state
 
-                val destPath = LsLongFormatParser.joinPath(_currentPath.value, fileName)
-                when (val result = fileManager.writeFile(b, ws, destPath, content)) {
-                    is FileOpResult.Ok -> {
-                        _operationMessage.value = str(R.string.file_manager_imported, fileName)
-                        navigateTo(_currentPath.value)
-                    }
-                    is FileOpResult.Failure -> _operationMessage.value = result.message
-                }
-            } catch (e: Exception) {
-                Logger.e(TAG, "Import failed", e)
-                _operationMessage.value = str(R.string.file_manager_import_failed, e.message ?: e.javaClass.simpleName)
-            }
+    /** Sets the workspace display name used in transfer labels. */
+    fun setWorkspaceLabel(name: String) {
+        if (name.isNotBlank()) workspaceLabel = name
+    }
+
+    /**
+     * The guest folder an import would land in, or null when the current
+     * surface cannot receive one.
+     *
+     * Android shared storage is browsed host-side and is NOT a workspace
+     * destination: importing there would be a plain Android→Android copy,
+     * which the system Files app already does better. The UI greys the action
+     * out instead of silently retargeting the workspace.
+     */
+    fun importDestination(): String? = when {
+        mode.value == BrowserMode.ANDROID -> null
+        showOverview.value -> homes.value.userHome
+        else -> _currentPath.value
+    }
+
+    /** Human-readable destination for the import confirmation/progress UI. */
+    fun importDestinationLabel(): String? {
+        val path = importDestination() ?: return null
+        val name = workspaceLabel.ifBlank { workspaceId ?: "" }
+        return if (name.isBlank()) path else "$name · $path"
+    }
+
+    /**
+     * Whether importing [uris] (or the picked folder [treeUri] when non-null)
+     * into the current destination would collide with an existing item.
+     *
+     * The screen uses this to show the collision-policy dialog only when a
+     * real collision exists; when nothing collides the import starts
+     * immediately with [CollisionPolicy.KEEP_BOTH].
+     */
+    suspend fun hasImportCollision(uris: List<Uri>, treeUri: Uri?): Boolean {
+        val ws = workspaceId ?: return false
+        val destination = importDestination() ?: return false
+        return when {
+            treeUri != null -> transfers.hasTreeImportCollision(ws, destination, treeUri)
+            uris.isNotEmpty() -> transfers.hasFileImportCollision(ws, destination, uris)
+            else -> false
         }
     }
 
-    fun exportFile(fileInfo: FileInfo, uri: Uri, contentResolver: android.content.ContentResolver) {
-        val b = binder ?: return
-        val ws = workspaceId ?: return
+    /**
+     * Starts a multi-file import into the current destination with an explicit
+     * collision policy. Returns false when nothing could be started (no
+     * destination, no workspace, or a transfer already running).
+     */
+    fun startImport(uris: List<Uri>, policy: CollisionPolicy): Boolean {
+        val ws = workspaceId ?: return false
+        val destination = importDestination()
+        if (destination == null) {
+            _operationMessage.value = str(R.string.file_manager_import_android_disabled)
+            return false
+        }
+        if (uris.isEmpty()) return false
+        val started = transfers.importFiles(
+            workspaceId = ws,
+            destinationGuestDir = destination,
+            destinationLabel = importDestinationLabel() ?: destination,
+            sources = uris,
+            policy = policy
+        )
+        if (!started) {
+            _operationMessage.value = str(R.string.file_manager_transfer_failed, "busy")
+        }
+        return started
+    }
 
-        viewModelScope.launch {
-            _operationMessage.value = str(R.string.file_manager_exporting, fileInfo.name)
-            try {
-                when (val result = fileManager.readFile(b, ws, fileInfo.path)) {
-                    is FileOpResult.Failure -> _operationMessage.value = result.message
-                    is FileOpResult.Ok -> {
-                        contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(result.value.toByteArray())
-                        } ?: run {
-                            _operationMessage.value = str(R.string.file_manager_export_open_failed)
-                            return@launch
-                        }
-                        _operationMessage.value = str(R.string.file_manager_exported, fileInfo.name)
-                    }
-                }
-            } catch (e: Exception) {
-                Logger.e(TAG, "Export failed", e)
-                _operationMessage.value = str(R.string.file_manager_export_failed, e.message ?: e.javaClass.simpleName)
-            }
+    /** Starts a recursive SAF tree import, preserving its directory layout. */
+    fun startFolderImport(treeUri: Uri, policy: CollisionPolicy): Boolean {
+        val ws = workspaceId ?: return false
+        val destination = importDestination()
+        if (destination == null) {
+            _operationMessage.value = str(R.string.file_manager_import_android_disabled)
+            return false
+        }
+        return transfers.importTree(
+            workspaceId = ws,
+            destinationGuestDir = destination,
+            destinationLabel = importDestinationLabel() ?: destination,
+            treeUri = treeUri,
+            policy = policy
+        )
+    }
+
+    fun cancelTransfer() = transfers.cancel()
+
+    fun dismissTransfer() {
+        transfers.dismiss()
+        // A completed import may have changed the folder; refresh once on
+        // dismissal rather than on every progress tick.
+        if (mode.value == BrowserMode.ANDROID) {
+            navigateAndroid(_currentPath.value)
+        } else {
+            navigateTo(_currentPath.value, force = true)
         }
     }
+
+    /** Opens the SAF "create document" target for exporting [fileInfo]. */
+    fun exportFileTo(fileInfo: FileInfo, uri: Uri): Boolean {
+        val ws = workspaceId ?: return false
+        if (mode.value == BrowserMode.ANDROID) {
+            _operationMessage.value = str(R.string.file_manager_android_operation_unavailable)
+            return false
+        }
+        return transfers.exportFile(
+            workspaceId = ws,
+            guestPath = fileInfo.path,
+            destinationLabel = fileInfo.name,
+            destinationUri = uri
+        )
+    }
+
+    /**
+     * One place that turns the engine's terminal state into a localized,
+     * actionable message. A partial multi-file import is reported as partial:
+     * "import failed" after 8 of 10 files landed would be as wrong as
+     * "imported" for all 10.
+     */
+    private fun transferMessage(state: FileTransferEngine.State): String {
+        state.error?.let { error ->
+            return when (error) {
+                FileTransferEngine.TransferError.INSUFFICIENT_STORAGE -> str(
+                    R.string.file_manager_transfer_insufficient,
+                    state.requiredBytes?.let(FileSizeFormatter::format) ?: "?",
+                    state.availableBytes?.let(FileSizeFormatter::format) ?: "?"
+                )
+                FileTransferEngine.TransferError.DESTINATION_UNAVAILABLE -> str(
+                    R.string.file_manager_transfer_destination_unavailable,
+                    state.errorDetail ?: ""
+                )
+                FileTransferEngine.TransferError.NOTHING_TO_IMPORT ->
+                    str(R.string.file_manager_transfer_nothing_to_import)
+                FileTransferEngine.TransferError.NO_SOURCES ->
+                    str(R.string.file_manager_transfer_no_sources)
+                FileTransferEngine.TransferError.EXPORT_DESTINATION_UNAVAILABLE ->
+                    str(R.string.file_manager_transfer_export_destination_unavailable)
+                FileTransferEngine.TransferError.TRANSFER_FAILED -> str(
+                    R.string.file_manager_transfer_failed,
+                    state.errorDetail ?: ""
+                )
+            }
+        }
+        val summary = state.summary ?: return ""
+        return when {
+            summary.cancelled -> str(R.string.file_manager_transfer_cancelled)
+            summary.isComplete && summary.hasSkips -> str(
+                R.string.file_manager_transfer_imported_skipped,
+                summary.completedFiles,
+                summary.skippedFiles
+            )
+            summary.isComplete -> qty(
+                R.plurals.file_manager_transfer_imported_count,
+                summary.completedFiles,
+                summary.completedFiles
+            )
+            summary.isPartial && summary.hasSkips -> str(
+                R.string.file_manager_transfer_partial_files_skipped,
+                summary.completedFiles,
+                summary.failures.size,
+                summary.skippedFiles,
+                summary.firstFailure?.reason ?: ""
+            )
+            summary.isPartial -> str(
+                R.string.file_manager_transfer_partial_files,
+                summary.completedFiles,
+                summary.failures.size,
+                summary.firstFailure?.reason ?: ""
+            )
+            else -> str(
+                R.string.file_manager_transfer_failed,
+                summary.firstFailure?.reason ?: str(R.string.file_manager_operation_failed, "")
+            )
+        }
+    }
+
+    // ── Preview (text / image / unsupported) ───────────────────────────
+
+    private val _previewImage = MutableStateFlow<Bitmap?>(null)
+    val previewImage: StateFlow<Bitmap?> = _previewImage.asStateFlow()
+
+    private val _previewNotice = MutableStateFlow<String?>(null)
+    val previewNotice: StateFlow<String?> = _previewNotice.asStateFlow()
 
     fun clearMessage() {
         _operationMessage.value = null
     }
 
+
+    // ── Android-storage operations (host-side) ─────────────────────────
+
+    /**
+     * Android shared storage is a real host filesystem, so create/rename/
+     * delete/copy run directly on `java.io.File`. Previously these all went
+     * through the workspace binder with an Android path, which either failed
+     * or (worse) addressed a same-named guest path. Every operation refreshes
+     * the Android listing and reports the real outcome.
+     */
+    private fun hostCreate(name: String, directory: Boolean, content: String? = null) {
+        val parent = java.io.File(_currentPath.value)
+        val target = java.io.File(parent, name)
+        viewModelScope.launch {
+            val created = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (target.exists()) false
+                    else if (directory) target.mkdir()
+                    else target.createNewFile() && (content == null || runCatching {
+                        target.writeText(content)
+                        true
+                    }.getOrDefault(false))
+                }.getOrDefault(false)
+            }
+            _operationMessage.value = if (created) {
+                str(R.string.file_manager_created_folder, name)
+            } else {
+                str(R.string.file_manager_operation_failed, name)
+            }
+            navigateAndroid(_currentPath.value)
+        }
+    }
+
+    private fun hostDelete(paths: List<String>) {
+        viewModelScope.launch {
+            val deleted = withContext(Dispatchers.IO) {
+                paths.count { path ->
+                    runCatching {
+                        val file = java.io.File(path)
+                        if (file.isDirectory) file.deleteRecursively() else file.delete()
+                    }.getOrDefault(false)
+                }
+            }
+            _operationMessage.value = if (deleted == paths.size) {
+                qty(R.plurals.file_manager_deleted_count, deleted, deleted)
+            } else {
+                str(R.string.file_manager_delete_partial, deleted, paths.size - deleted, "")
+                    .trimEnd(' ', ':')
+            }
+            navigateAndroid(_currentPath.value)
+        }
+    }
+
+    private fun hostRename(oldName: String, newName: String) {
+        val source = java.io.File(_currentPath.value, oldName)
+        val target = java.io.File(_currentPath.value, newName)
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { !target.exists() && source.renameTo(target) }.getOrDefault(false)
+            }
+            _operationMessage.value = if (ok) {
+                str(R.string.file_manager_renamed_to, newName)
+            } else {
+                str(R.string.file_manager_operation_failed, newName)
+            }
+            navigateAndroid(_currentPath.value)
+        }
+    }
+
+    private fun hostPaste(transfer: PendingTransfer, directory: String) {
+        viewModelScope.launch {
+            var done = 0
+            val failures = ArrayList<String>()
+            withContext(Dispatchers.IO) {
+                for (item in transfer.items) {
+                    val source = java.io.File(item.path)
+                    val destinationDir = java.io.File(directory)
+                    if (!source.exists() || !destinationDir.isDirectory) {
+                        failures += item.name
+                        continue
+                    }
+                    val name = com.fem.linexa.domain.filemanager.transfer.TransferNaming.uniqueName(
+                        item.name
+                    ) { candidate -> java.io.File(destinationDir, candidate).exists() }
+                    val target = java.io.File(destinationDir, name)
+                    if (source.isDirectory &&
+                        com.fem.linexa.ui.screens.filemanager.FileManagerViewModel
+                            .isInside(target.path, source.path)
+                    ) {
+                        failures += item.name
+                        continue
+                    }
+                    val ok = if (transfer.move && source.renameTo(target)) {
+                        true
+                    } else {
+                        copyHostTree(source, target) && (!transfer.move || source.deleteRecursively())
+                    }
+                    if (ok) done++ else failures += item.name
+                }
+            }
+            _pendingTransfer.value = null
+            _operationMessage.value = when {
+                failures.isEmpty() && transfer.move -> qty(R.plurals.file_manager_moved_count, done, done)
+                failures.isEmpty() -> qty(R.plurals.file_manager_copied_count, done, done)
+                done == 0 -> str(R.string.file_manager_transfer_partial, 0, failures.size, failures.first())
+                else -> str(
+                    R.string.file_manager_transfer_partial,
+                    done,
+                    failures.size,
+                    failures.first()
+                )
+            }
+            navigateAndroid(_currentPath.value)
+        }
+    }
+
+    /** Recursive host copy that never follows a symlink out of the tree. */
+    private fun copyHostTree(source: java.io.File, target: java.io.File): Boolean {
+        if (java.nio.file.Files.isSymbolicLink(source.toPath())) return false
+        if (source.isDirectory) {
+            if (!target.isDirectory && !target.mkdirs()) return false
+            return source.listFiles()?.all { copyHostTree(it, java.io.File(target, it.name)) } ?: true
+        }
+        return runCatching {
+            source.copyTo(target, overwrite = false)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun describeHostFile(file: java.io.File): FileInfo {
+        val readable = file.canRead()
+        val writable = file.canWrite()
+        return FileInfo(
+            name = file.name,
+            path = file.absolutePath,
+            isDirectory = file.isDirectory,
+            size = if (file.isFile) file.length() else 0L,
+            permissions = when {
+                readable && writable -> "rw"
+                readable -> "r"
+                else -> "-"
+            },
+            lastModified = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                .format(java.util.Date(file.lastModified())),
+            isSymlink = java.nio.file.Files.isSymbolicLink(file.toPath()),
+            linkTarget = null,
+            hasByteSize = file.isFile
+        )
+    }
+
+    private fun editAndroidFile(fileInfo: FileInfo) {
+        viewModelScope.launch {
+            _editorState.value = FileEditorState(
+                path = fileInfo.path,
+                name = fileInfo.name,
+                loading = true
+            )
+            val loaded = withContext(Dispatchers.IO) {
+                EditorTextFiles.load(java.io.File(fileInfo.path), MAX_EDITOR_CHARS)
+            }
+            if (!editorIsLoading(fileInfo.path)) return@launch
+            _editorState.value = (loaded as? EditorTextFiles.Load.Text)?.let {
+                FileEditorState(
+                    path = fileInfo.path,
+                    name = fileInfo.name,
+                    original = it.value,
+                    text = it.value
+                )
+            }
+            val refusal = when (loaded) {
+                is EditorTextFiles.Load.Text -> null
+                EditorTextFiles.Load.NotUtf8 -> str(R.string.file_manager_not_utf8_edit)
+                EditorTextFiles.Load.Unavailable ->
+                    str(R.string.file_manager_file_too_large_edit, MAX_EDITOR_CHARS / 1024)
+            }
+            if (refusal != null) _operationMessage.value = refusal
+        }
+    }
+
+    private fun saveAndroidEditor(state: FileEditorState) {
+        if (state.loading || state.saving) return
+        val text = state.text
+        _editorState.value = state.copy(saving = true)
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                EditorTextFiles.save(java.io.File(state.path), text)
+            }
+            _editorState.update { current ->
+                if (current?.path == state.path) {
+                    if (ok) current.copy(original = text, saving = false)
+                    else current.copy(saving = false)
+                } else {
+                    current
+                }
+            }
+            _operationMessage.value = if (ok) {
+                str(R.string.file_manager_saved_named, state.name)
+            } else {
+                str(R.string.file_manager_operation_failed, state.name)
+            }
+            if (ok) navigateAndroid(_currentPath.value)
+        }
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────────
+
 
     /**
      * Run a mutating guest operation, reporting [successMessage] on success and
@@ -1127,7 +1727,7 @@ class FileManagerViewModel @Inject constructor(
                     is FileOpResult.Ok -> {
                         onSuccess()
                         _operationMessage.value = successMessage
-                        navigateTo(_currentPath.value)
+                        navigateTo(_currentPath.value, force = true)
                     }
                     is FileOpResult.Failure -> _operationMessage.value = result.message
                 }
@@ -1171,6 +1771,14 @@ class FileManagerViewModel @Inject constructor(
          */
         const val MAX_EDITOR_CHARS = 512 * 1024
 
+        /** Text previews above this are refused instead of loaded into memory. */
+        const val MAX_PREVIEW_TEXT_BYTES = 2L * 1024 * 1024
+
+        /** Downsample target and header window for image previews. */
+        const val MAX_PREVIEW_IMAGE_PX = 1600
+        const val MAX_PREVIEW_IMAGE_SAMPLE = 4
+        const val MAX_IMAGE_HEADER_BYTES = 512 * 1024
+
         fun parentOf(path: String): String {
             if (path == "/" || path.isBlank()) return "/"
             val trimmed = path.trimEnd('/')
@@ -1188,7 +1796,7 @@ class FileManagerViewModel @Inject constructor(
 }
 
 /**
- * Phase 08 (audit OPT-PERF-001): the File Manager screen's one consolidated
+ * the File Manager screen's one consolidated
  * render state — the 19 flows it used to subscribe to individually, as fields
  * of a single immutable snapshot collected once at the screen's root.
  *
@@ -1291,7 +1899,7 @@ internal fun combineFileManagerScreenState(
     }
 
 /**
- * §1.115: a cut/copied entry awaiting a paste. Issue #9: one OR MANY items —
+ * a cut/copied entry awaiting a paste. Issue #9: one OR MANY items
  * the single-item clipboard becomes the multi-select batch case unchanged.
  */
 data class PendingTransfer(
@@ -1324,6 +1932,6 @@ sealed interface FileManagerUiState {
     data object Loading : FileManagerUiState
     data object Ready : FileManagerUiState
 
-    /** §1.115: a listing that failed, with the guest's reason. */
+    /** a listing that failed, with the guest's reason. */
     data class Error(val message: String) : FileManagerUiState
 }

@@ -53,7 +53,7 @@ class RootExecBridgeTest {
         assertTrue("condition not met within ${timeoutMs}ms", condition())
     }
 
-    /** F-035: the guest echoes the current marker token into its request. */
+    /** the guest echoes the current marker token into its request. */
     private fun writeToken(root: File, request: File) {
         val marker = File(root, "run/linexa-root/bridge")
         val token = requireNotNull(RootExecProtocol.markerToken(marker.readText()))
@@ -138,6 +138,54 @@ class RootExecBridgeTest {
         bridge.start()
         Thread.sleep(300)
         assertEquals(0, calls.get())
+    }
+
+    @Test
+    fun `a symlinked control directory prevents bridge start`() = runBlocking {
+        val root = rootfs()
+        val outside = tmp.newFolder("outside-control")
+        File(root, "run").mkdirs()
+        java.nio.file.Files.createSymbolicLink(
+            File(root, "run/linexa-root").toPath(),
+            outside.toPath()
+        )
+        val calls = AtomicInteger()
+        val bridge = RootExecBridge(
+            workspaceId = "ws",
+            rootfsPath = root.absolutePath,
+            execute = { _, _ -> calls.incrementAndGet(); CommandResult(0, "", "") },
+            dispatcher = Dispatchers.IO,
+            pollIntervalMs = 10
+        ).also { this@RootExecBridgeTest.bridge = it }
+        bridge.start()
+        assertFalse("a redirected control dir must not start the bridge", bridge.isRunning)
+        assertFalse("no marker may be written outside run/", File(outside, "bridge").exists())
+        assertEquals(0, calls.get())
+    }
+
+    @Test
+    fun `a symlinked command file is never executed`() = runBlocking {
+        val root = rootfs()
+        val outside = tmp.newFolder("outside-cmd")
+        val victim = File(outside, "cmd")
+        victim.writeText("id\n")
+        val request = File(root, "tmp/.linexa-root-req.linkcmd")
+        request.mkdirs()
+        java.nio.file.Files.createSymbolicLink(
+            File(request, RootExecProtocol.COMMAND_FILE).toPath(),
+            victim.toPath()
+        )
+        val calls = AtomicInteger()
+        val bridge = RootExecBridge(
+            workspaceId = "ws",
+            rootfsPath = root.absolutePath,
+            execute = { _, _ -> calls.incrementAndGet(); CommandResult(0, "", "") },
+            dispatcher = Dispatchers.IO,
+            pollIntervalMs = 10
+        ).also { this@RootExecBridgeTest.bridge = it }
+        bridge.start()
+        Thread.sleep(300)
+        assertEquals("a command symlink must be refused", 0, calls.get())
     }
 
     /**

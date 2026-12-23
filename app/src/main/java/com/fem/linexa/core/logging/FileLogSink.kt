@@ -13,7 +13,7 @@ import java.time.format.DateTimeFormatter
  * `linexa.log` → `linexa.log.1` → `linexa.log.2` → discarded, keeping
  * `MAX_GENERATIONS - 1` archived files.
  *
- * UI/UX Phase 4: the file names, the size bound and the write lock moved to
+ * UI/UX: the file names, the size bound and the write lock moved to
  * [AppLogFiles] because there is now a second component that touches these exact
  * files — [AppLogStore], behind the Global Settings "Clear app logs" row. Sharing
  * the monitor is what makes that safe: a clear can no longer land between this
@@ -21,9 +21,9 @@ import java.time.format.DateTimeFormatter
  * longer delete a file this sink is about to recreate under a name the deleter
  * didn't know about.
  *
- * **UI/UX Phase 7: the file half is gated on [DebugCapture].** This sink is the
+ * **UI/UX: the file half is gated on [DebugCapture].** This sink is the
  * app's log *capture* mechanism — the ~500 `Logger.*` call sites across the module
- * all land here, and until Phase 7 every one of them appended to a rotating
+ * all land here, and until every one of them appended to a rotating
  * ~2 MB file set whether or not the user had ever enabled debug info. With capture
  * off, [write] now does no timestamp formatting, allocates no `File`, takes no
  * lock and touches no disk: the whole retained-and-growing half is off, which is
@@ -37,7 +37,7 @@ import java.time.format.DateTimeFormatter
  * it neither grows the app's storage nor is retained by Linexa. It is also the
  * entire documented on-device diagnosis path for this project
  * (`adb logcat -s TerminalChain RuntimeService ContainerRuntime TermuxPtySession`,
- * see the roadmap's §1.59) and the only channel that survives a process death
+ * see the roadmap's) and the only channel that survives a process death
  * before any file write could complete. Silencing it would make a crash report
  * from a user who has debug off unactionable, while reclaiming nothing the user
  * can observe. The gate deliberately is **not** a log-level filter either: it does
@@ -61,7 +61,7 @@ class FileLogSink(private val logDir: File) : LogSink {
         Log.println(logcatPriority, tag, message)
         throwable?.let { Log.getStackTraceString(it) }?.let { Log.e(tag, it) }
 
-        // UI/UX Phase 7: everything below this line is the app's own capture, and
+        // UI/UX: everything below this line is the app's own capture, and
         // it is skipped entirely while debug info is off — including the timestamp
         // formatting, which is otherwise paid on every single log call for a line
         // that would be discarded.

@@ -15,7 +15,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * P0-4 (2026-11-23 performance remediation): the SAF provider's workspace
+ *  (2026-11-23 performance remediation): the SAF provider's workspace
  * index.
  *
  * Before this, every `queryChildDocuments` of the Containers root executed
@@ -48,7 +48,7 @@ internal class BrowsableWorkspaceCache(
     private val snapshotTtlMs: Long = SNAPSHOT_TTL_MS,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     /**
-     * LINEXA-PERF-008: invoked (outside [lock]) the first time a row snapshot
+     * invoked (outside [lock]) the first time a row snapshot
      * is published. The provider uses it to notify its Containers URI, so a
      * client that queried during the initial window refreshes itself instead
      * of being left with the empty-but-valid listing it got.
@@ -155,7 +155,7 @@ internal class BrowsableWorkspaceCache(
             startCollector()
             return
         }
-        // LINEXA-PERF-008: this used to `runBlocking { observeAll().first() }`
+        // this used to `runBlocking { observeAll.first }`
         // on whatever thread asked — in production, the DocumentsProvider
         // Binder thread — and it held [lock] for the whole query. The first
         // load now happens on [scope]; a query that lands before it finishes

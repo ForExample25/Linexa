@@ -14,12 +14,14 @@ import com.fem.linexa.service.runtime.features.DesktopInstallPolicy
 import com.fem.linexa.service.runtime.features.DesktopPreset
 import com.fem.linexa.service.runtime.features.FeatureSettings
 import com.fem.linexa.service.runtime.features.NotificationFeatureState
+import com.fem.linexa.service.runtime.features.OpenUrlFeatureState
 import com.fem.linexa.service.runtime.features.SshFeatureState
 import com.fem.linexa.service.runtime.features.SshdProvisioner
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceFeatureSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.installer.DesktopEnvironmentProbe
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -31,9 +33,9 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * §1.109 — drives the guest-side half of the Features tab.
+ * drives the guest-side half of the Features tab.
  *
- * §1.81 made the toggles persistent state; the *intent* still lives in
+ *  made the toggles persistent state; the *intent* still lives in
  * [WorkspaceDetailViewModel.setFeatureToggle] (Room, the single source of
  * truth). This ViewModel owns the separate concern of making the guest match
  * that intent, and it exposes the guest's actual condition
@@ -41,20 +43,20 @@ import javax.inject.Inject
  * merely *looks* on.
  *
  * Mirrors [ShortcutsViewModel]'s binder convention: the graph-scoped
- * [RuntimeBinder] is attached by the tab, never bound here (§1.2 — a
+ * [RuntimeBinder] is attached by the tab, never bound here (— a
  * sub-screen must not bind the service or touch the session lifecycle).
  *
- * §1.111: the same treatment for `notifications`. Its supervisor is *injected*
+ * the same treatment for `notifications`. Its supervisor is *injected*
  * rather than constructed per binder like [WorkspaceFeatureSupervisor], because
  * it owns host-side state (the spool watcher) that must outlive this screen —
- * the launch path (§1.110) and this tab therefore share one instance, so a
+ * the launch path and this tab therefore share one instance, so a
  * toggle tap here can never end up with a second poller draining the same spool.
  *
- * §1.112: and for `clipboard`, injected for the same reason — plus one more: the
+ * and for `clipboard`, injected for the same reason — plus one more: the
  * clipboard change listener is process-wide state with exactly one owner, so a
  * screen must never construct its own supervisor.
  *
- * §1.113: and for `audio`, where the shared-instance rule is strongest of all —
+ * and for `audio`, where the shared-instance rule is strongest of all
  * its pump is a thread blocked reading the workspace's FIFO, and two of them
  * would split the guest's PCM stream between them and play garbage.
  */
@@ -63,14 +65,15 @@ class FeaturesViewModel @Inject constructor(
     private val notificationSupervisor: WorkspaceNotificationSupervisor,
     private val clipboardSupervisor: WorkspaceClipboardSupervisor,
     private val audioSupervisor: WorkspaceAudioSupervisor,
+    private val openUrlSupervisor: WorkspaceXdgOpenSupervisor,
     /**
-     * 2026-09-02 (guided desktop installer, Phase 3): the workspace path
+     * 2026-09-02 (guided desktop installer,): the workspace path
      * layout, for the rootfs/static-prerequisite reads. Same singleton the
      * runtime and installers use — no parallel path system.
      */
     private val fileManager: WorkspaceFileManager,
     /**
-     * 2026-09-02 (guided desktop installer, Phase 3): the workspace
+     * 2026-09-02 (guided desktop installer,): the workspace
      * repository, so a completed install refreshes the persisted
      * desktop-capability attribute from the live probe (same single source
      * of truth `WorkspaceDetailViewModel` writes through).
@@ -92,6 +95,7 @@ class FeaturesViewModel @Inject constructor(
     private var notificationJob: Job? = null
     private var clipboardJob: Job? = null
     private var audioJob: Job? = null
+    private var openUrlJob: Job? = null
 
     private val _sshState = MutableStateFlow<SshFeatureState>(SshFeatureState.Disabled)
     val sshState: StateFlow<SshFeatureState> = _sshState.asStateFlow()
@@ -107,8 +111,11 @@ class FeaturesViewModel @Inject constructor(
     private val _audioState = MutableStateFlow<AudioFeatureState>(AudioFeatureState.Disabled)
     val audioState: StateFlow<AudioFeatureState> = _audioState.asStateFlow()
 
+    private val _openUrlState = MutableStateFlow<OpenUrlFeatureState>(OpenUrlFeatureState.Disabled)
+    val openUrlState: StateFlow<OpenUrlFeatureState> = _openUrlState.asStateFlow()
+
     /**
-     * 2026-09-02 (guided desktop installer, Phase 3): the guided Debian/
+     * 2026-09-02 (guided desktop installer,): the guided Debian
      * Ubuntu + APT desktop installation state machine, rendered by the
      * Desktop settings panel. See [DesktopInstallUiState] for the flow and
      * the honesty contract; see [DesktopInstallPolicy] for the decisions.
@@ -138,6 +145,8 @@ class FeaturesViewModel @Inject constructor(
         clipboardJob = null
         audioJob?.cancel()
         audioJob = null
+        openUrlJob?.cancel()
+        openUrlJob = null
         binder = null
         supervisor = null
         workspaceId = null
@@ -145,6 +154,7 @@ class FeaturesViewModel @Inject constructor(
         _notificationState.value = NotificationFeatureState.Disabled
         _clipboardState.value = ClipboardFeatureState.Disabled
         _audioState.value = AudioFeatureState.Disabled
+        _openUrlState.value = OpenUrlFeatureState.Disabled
     }
 
     /**
@@ -225,7 +235,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * §1.111: converge the guest's `notify-send` shim to the persisted
+     * converge the guest's `notify-send` shim to the persisted
      * `notifications` toggle on attach.
      *
      * Symmetric with [syncSshOnAttach] but *not* narrowed to enable-only: unlike
@@ -241,7 +251,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * §1.111: converge the guest to [enabled] for the Notifications feature.
+     * converge the guest to [enabled] for the Notifications feature.
      * Safe to call repeatedly (the supervisor reconciles), and a new call
      * replaces an in-flight one so flipping the switch back mid-install wins.
      */
@@ -258,7 +268,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * §1.112: converge the guest's clipboard bridge to the persisted `clipboard`
+     * converge the guest's clipboard bridge to the persisted `clipboard`
      * toggle on attach.
      *
      * Same shape as [syncNotificationsOnAttach] and for the same reason — this
@@ -275,7 +285,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * §1.112: converge the guest to [enabled] for the Clipboard feature. Safe to
+     * converge the guest to [enabled] for the Clipboard feature. Safe to
      * call repeatedly (the supervisor reconciles), and a new call replaces an
      * in-flight one so flipping the switch back mid-install wins.
      *
@@ -301,7 +311,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * UI/UX Phase 6: re-apply the clipboard bridge after its alias selection
+     * UI/UX: re-apply the clipboard bridge after its alias selection
      * changed, but only when the feature is on.
      *
      * Separate from [setClipboardEnabled] because the toggle and the selection are
@@ -317,7 +327,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * §1.113: converge the guest's audio bridge to the persisted `audio` toggle on
+     * converge the guest's audio bridge to the persisted `audio` toggle on
      * attach. Same shape as [syncClipboardOnAttach] and for the same reason — this
      * feature also defaults to **on**, so the disable must actually run.
      */
@@ -328,7 +338,7 @@ class FeaturesViewModel @Inject constructor(
     }
 
     /**
-     * §1.113: converge the guest to [enabled] for the Audio feature. Safe to call
+     * converge the guest to [enabled] for the Audio feature. Safe to call
      * repeatedly (the supervisor reconciles), and a new call replaces an in-flight
      * one so flipping the switch back mid-install wins.
      */
@@ -344,7 +354,36 @@ class FeaturesViewModel @Inject constructor(
         }
     }
 
-    // ── 2026-09-02: guided desktop installer (Phase 3) ────────────────────
+    /**
+     * converge the guest's `xdg-open` shim to the persisted `open-url`
+     * toggle on attach. Same shape as [syncNotificationsOnAttach] and for the
+     * same reason — this feature also defaults to **on**, so the disable must
+     * actually run (remove the shim, stop the watcher).
+     */
+    fun syncOpenUrlOnAttach(toggleEnabled: Boolean) {
+        if (workspaceId == null) return
+        if (openUrlJob?.isActive == true) return
+        setOpenUrlEnabled(toggleEnabled)
+    }
+
+    /**
+     * converge the guest to [enabled] for the Open URL feature. Safe to
+     * call repeatedly (the supervisor reconciles), and a new call replaces an
+     * in-flight one so flipping the switch back mid-install wins.
+     */
+    fun setOpenUrlEnabled(enabled: Boolean) {
+        val ws = workspaceId ?: return
+        openUrlJob?.cancel()
+        openUrlJob = viewModelScope.launch {
+            val finalState = openUrlSupervisor.reconcileOpenUrl(ws, enabled)
+            _openUrlState.value = finalState
+            if (finalState is OpenUrlFeatureState.Failed) {
+                Logger.w(TAG, "Open URL reconcile for $ws ended in Failed: ${finalState.reason}")
+            }
+        }
+    }
+
+    // ── 2026-09-02: guided desktop installer ────────────────────
 
     /**
      * Gathers the guided installer's preconditions and, when they allow it,
@@ -553,7 +592,7 @@ class FeaturesViewModel @Inject constructor(
             }
 
             // Refresh the persisted capability attribute from the live probe
-            // (desktop prerequisites §4.6) so the Desktop button converges.
+            // (desktop prerequisites) so the Desktop button converges.
             val capable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 com.fem.linexa.service.installer.RootFsCapabilityProbe
                     .hasDesktopCapability(fm.getRootfsPath(ws))
@@ -585,6 +624,7 @@ class FeaturesViewModel @Inject constructor(
         notificationJob?.cancel()
         clipboardJob?.cancel()
         audioJob?.cancel()
+        openUrlJob?.cancel()
         desktopInstallJob?.cancel()
         super.onCleared()
     }
@@ -600,12 +640,14 @@ class FeaturesViewModel @Inject constructor(
         ssh: SshFeatureState,
         notifications: NotificationFeatureState,
         clipboard: ClipboardFeatureState,
-        audio: AudioFeatureState
+        audio: AudioFeatureState,
+        openUrl: OpenUrlFeatureState = OpenUrlFeatureState.Disabled
     ) {
         _sshState.value = ssh
         _notificationState.value = notifications
         _clipboardState.value = clipboard
         _audioState.value = audio
+        _openUrlState.value = openUrl
     }
 
     private companion object {

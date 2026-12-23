@@ -22,7 +22,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * F-5 (2026-08-25 audit) regression tests for
+ *  (2026-08-25 audit) regression tests for
  * [GuestRootfsInitializer.ensureGuestDevShm] — the guest POSIX shm surface.
  *
  * The guest's `/dev` is the Android host's `/dev` (PRoot bind), which has no
@@ -38,7 +38,7 @@ import org.mockito.Mockito
  *    directory (its target never touched), and a symlinked `/dev` makes the
  *    repair REFUSE rather than write through the link.
  *
- * Phase 2E-2: every test runs with [GuestRootfsInitializer.LstatTestSeam]
+ * every test runs with [GuestRootfsInitializer.LstatTestSeam]
  * wired to the JVM's no-follow `unix:mode` reader (android.system.Os cannot
  * execute in plain JVM unit tests), so the steady-state skip gate decides on
  * REAL filesystem states; the matrix below pins skip-vs-repair per state by
@@ -71,7 +71,7 @@ class GuestRootfsInitializerDevShmTest {
 
         rootfs = tmp.newFolder("rootfs")
 
-        // Phase 2E-2: substitute android.system.Os.lstat (unavailable in JVM
+        // substitute android.system.Os.lstat (unavailable in JVM
         // unit tests) with the java.nio NOFOLLOW equivalent — same st_mode
         // semantics (dir 41777, symlink 120777, ENOENT → null).
         GuestRootfsInitializer.LstatTestSeam.override = { path ->
@@ -222,7 +222,7 @@ class GuestRootfsInitializerDevShmTest {
         assertShmMode1777()
     }
 
-    // ── Phase 2E-2: the steady-state lstat gate — correctness matrix ──────
+    // the steady-state lstat gate — correctness matrix ──────
     //
     // skip   = steady state: no chmod subprocess spawned at all.
     // repair = the existing body runs unchanged: chmod spawns, on-disk result
@@ -481,7 +481,7 @@ class GuestRootfsInitializerDevShmTest {
     }
 
     /**
-     * Phase 2E-2 edge, pinned deliberately: the skip decision is on the LEAF.
+     *  edge, pinned deliberately: the skip decision is on the LEAF.
      * A symlinked `/dev` whose dev/shm already resolves to a real 1777
      * directory SKIPS the whole body — including the /dev refusal gate —
      * because the skip performs zero writes. (Pre-gate code refused

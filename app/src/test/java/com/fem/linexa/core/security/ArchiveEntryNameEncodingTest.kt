@@ -14,7 +14,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.147 — entry names that are **not clean UTF-8**, and names delivered through
+ * entry names that are **not clean UTF-8**, and names delivered through
  * a **PAX or GNU extended header** rather than the 100-byte `ustar` field.
  *
  * ## Why this class exists
@@ -56,12 +56,12 @@ import org.junit.Test
  *    innocent (`innocent`).
  *  - A **non-UTF-8 name is accepted**, which is correct and deliberate: Linux
  *    filenames are byte strings and a Latin-1 or otherwise invalid-UTF-8 name is
- *    a legal file, not an attack. Rejecting it would be the §5.1 mistake in a new
+ *  a legal file, not an attack. Rejecting it would be the mistake in a new
  *    costume — inferring hostility from an encoding property that carries no
  *    structural meaning.
  *
  * What this class does **not** establish: how PRoot and GNU tar write these names
- * to disk on a device (audit §20.3 item 3, still open). It covers the host-side
+ * to disk on a device (audit item 3, still open). It covers the host-side
  * judgement only.
  */
 class ArchiveEntryNameEncodingTest {
@@ -219,8 +219,8 @@ class ArchiveEntryNameEncodingTest {
         // absolute target anchors at the rootfs root under PRoot, so
         // '/etc/shadow' resolves to <rootfs>/etc/shadow — inside the boundary.
         // Alpine's busybox tree is built almost entirely from absolute symlinks
-        // (see checkSymlinkEscape's kdoc and the §1.35 finding it cites), and the
-        // pre-§1.35 blanket refusal of absolute targets is what broke those
+        // (see checkSymlinkEscape's kdoc and the finding it cites), and the
+        // pre- blanket refusal of absolute targets is what broke those
         // imports. What must stay rejected is a target that *escapes*, which the
         // next test covers through the same override path.
         val archive = paxOverride(

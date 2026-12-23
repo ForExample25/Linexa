@@ -1,4 +1,4 @@
-# §1.146 — Debian built-in RootFS profile.
+# Debian built-in RootFS profile.
 #
 # Verified against a Debian rootfs tarball: entries are packed WITHOUT a
 # leading "./", `etc/debian_version` is a real file carrying a bare version
@@ -21,7 +21,7 @@ detection:
   # supply a version when os-release is absent or unreadable.
   version_from: etc/debian_version
   # Debian uses multiarch toolchain directories, which name the target CPU
-  # directly. These were the original (and only) hints before §1.146.
+  # directly. These were the original (and only) hints before
   architecture_hints:
     aarch64-linux-gnu: arm64
     ld-linux-aarch64: arm64
@@ -49,7 +49,7 @@ layout:
   shell_candidates: [bin/bash, usr/bin/bash, bin/sh, usr/bin/sh]
 
 # Order matters and is preserved. Debian tarballs ship no /tmp (it is a
-# boot-time tmpfs mount), which is the §1.80 `apt update` mkstemp failure.
+# boot-time tmpfs mount), which is the `apt update` mkstemp failure.
 install:
   - ensure_tmp
   - ensure_dev_shm

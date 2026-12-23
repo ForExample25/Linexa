@@ -76,7 +76,7 @@ fun LinexaTopBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = HavenDim.hdrH, end = HavenDim.hdrH, top = HavenDim.hdrV, bottom = 6.dp),
+                .padding(start = HavenDim.hdrH, end = HavenDim.hdrH, top = HavenDim.hdrV, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(HavenDim.headerActionGap)
         ) {

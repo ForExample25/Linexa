@@ -13,7 +13,7 @@ package com.fem.linexa.ui.screens.desktop
  * a direct mode where the finger's *position* is where the click means. The two
  * models disagree about what a drag is (relative: press-and-hold-then-move,
  * because movement alone must not click; direct: press-and-move, because the
- * finger *is* the pointer), and the §1.138 history shows that overloading one
+ * finger *is* the pointer), and the history shows that overloading one
  * state machine with two meanings for the same input is how drag-vs-long-press
  * bugs happen. Two machines, one contract.
  *

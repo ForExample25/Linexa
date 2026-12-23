@@ -16,7 +16,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * `RFS-03` post-extraction archive boundary audit.
+ * `` post-extraction archive boundary audit.
  *
  * Extraction runs bundled GNU `tar` through PRoot and can materialize a
  * symlink whose target is a host-absolute path (for example
@@ -108,7 +108,7 @@ class ArchiveBoundaryAuditor @Inject constructor(
                                         "absolute target escapes the staging rootfs"
                                 return FileVisitResult.TERMINATE
                             }
-                            // RF-002: lexical containment is not enough. An
+                            // lexical containment is not enough. An
                             // intermediate component (e.g. `p/q/r` inside the
                             // target) may itself be a link that leaves the
                             // root; resolve every component the way the
@@ -142,7 +142,7 @@ class ArchiveBoundaryAuditor @Inject constructor(
                             // those that climb above the staging root, and
                             // follow any intermediate links in the target so a
                             // composed chain cannot smuggle the resolution
-                            // outside (RF-002).
+                            // outside.
                             when (val resolution = resolveFollowingLinks(root, file, target)) {
                                 is Resolution.Escaped -> {
                                     inspectionFailure =
@@ -178,7 +178,7 @@ class ArchiveBoundaryAuditor @Inject constructor(
             return failure(workspaceId, inspectionFailure!!)
         }
 
-        // RFS-03 account-file contract: these must be regular files at fixup
+        // account-file contract: these must be regular files at fixup
         // time. A symlink is rejected here even when it points inside staging,
         // because the fixup's no-follow writes are intentionally strict.
         for (name in ACCOUNT_FILE_NAMES) {
@@ -284,7 +284,7 @@ class ArchiveBoundaryAuditor @Inject constructor(
     }
 
     /**
-     * RF-002: resolves [target] component by component against the real tree,
+     * resolves [target] component by component against the real tree,
      * following nested symlinks, so a composed chain cannot hide an escape
      * behind a lexically innocent `..`.
      *

@@ -3,6 +3,7 @@ package com.fem.linexa.service.installer
 import com.fem.linexa.core.logging.DiagnosticLogManager
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
+import com.fem.linexa.service.runtime.exec.BoundedOutputTail
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
@@ -18,13 +19,13 @@ import javax.inject.Singleton
 
 /**
  * Pass 3 of the staged installer — proot-distro-style user/group fixups
- * via the bundled busybox (§1.56). Extracted verbatim from
+ * via the bundled busybox. Extracted verbatim from
  * `StagedRootFsInstaller.runRootfsFixups` (Roadmap Item 2 — pure
  * responsibility extraction, no behavior change): every instrumented
  * command ([runBootstrapCommand]), account-file fingerprint
  * ([logAccountFileState]), `fixup.log` event append ([logFixupEvent]),
- * the §1.65 whitelist parsing ([isSafeAccountNameToken]/
- * [parseIdOutput]), and the §1.64/§1.65 pairing rules
+ * the whitelist parsing ([isSafeAccountNameToken]
+ * [parseIdOutput]), and the pairing rules
  * ([groupFixupPairs]) are byte-for-byte the monolith's. The log TAG is
  * kept as "StagedRootFsInstaller" so every existing logcat line and
  * operator filter keeps its identity.
@@ -34,7 +35,7 @@ class RootfsFixupService @Inject constructor(
     private val bootstrapManager: BootstrapManager,
     private val diagnosticLogManager: DiagnosticLogManager,
     /**
-     * Transformation spec §19/§20: the host's live DNS servers seed the
+     * Transformation spec: the host's live DNS servers seed the
      * staged rootfs's resolv.conf — the hardcoded `8.8.8.8`/`8.8.4.4`
      * literal pair is gone. Every workspace start re-provisions DNS from
      * the workspace's own configuration anyway (WorkspaceNetworkProvisioner),
@@ -43,7 +44,7 @@ class RootfsFixupService @Inject constructor(
      */
     private val hostDnsProvider: com.fem.linexa.domain.network.HostDnsProvider,
     /**
-     * `RFS-01`/`RFS-08`: the Android process identity seam. The primary gid
+     * ``/``: the Android process identity seam. The primary gid
      * MUST come from Android (`Os.getgid()`), never from the host
      * `/etc/passwd` — Android does not guarantee an entry for an app UID.
      * The host passwd/group files are optional name lookups only.
@@ -61,11 +62,11 @@ class RootfsFixupService @Inject constructor(
      * shell involved — every argv is constructed, nothing is concatenated
      * into a script).
      *
-     * §1.148: the chmod precedes the sed. It used to follow it, which failed
+     * the chmod precedes the sed. It used to follow it, which failed
      * on any rootfs shipping mode-0000 account files (Fedora's `/etc/shadow`
      * and `/etc/gshadow`) — see [fixUpAccounts].
      *
-     * §1.56: fully instrumented. Every account file is fingerprinted before
+     * fully instrumented. Every account file is fingerprinted before
      * sed ([logAccountFileState]), and every command runs through
      * [runBootstrapCommand], which logs the resolved executable (symlink
      * chain), full argv, working directory, PATH/LD_LIBRARY_PATH/
@@ -76,13 +77,13 @@ class RootfsFixupService @Inject constructor(
      *
      * Returns null on success, or a user-meaningful failure message.
      *
-     * §1.146: the two halves are now individually selectable, because they are
+     * the two halves are now individually selectable, because they are
      * requested independently by a profile's
      * [com.fem.linexa.service.rootfs.profile.InstallStep] list —
      * [com.fem.linexa.service.rootfs.profile.InstallStep.ANDROID_ACCOUNT_FIXUP]
      * and [com.fem.linexa.service.rootfs.profile.InstallStep.SEED_RESOLV_CONF].
      * Both default to true so every existing caller and test keeps the
-     * pre-§1.146 behaviour verbatim.
+     * pre- behaviour verbatim.
      */
     fun fixUp(
         staging: File,
@@ -103,13 +104,13 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.27: seeds `/etc/resolv.conf` (proot-distro lineage) so the guest can
+     * seeds `/etc/resolv.conf` (proot-distro lineage) so the guest can
      * resolve names without depending on a rootfs-baked config (Alpine ships
      * none; Debian's default is the systemd-resolved stub 127.0.0.53, which is
      * unreachable under PRoot). Always replaced — predictable, and the archive
      * is user-supplied so a pre-baked resolv.conf can't be trusted anyway.
      *
-     * §1.148: "always replaced" was only true for a regular file. Both Arch and
+     * "always replaced" was only true for a regular file. Both Arch and
      * Fedora ship `/etc/resolv.conf` as a SYMLINK into systemd-resolved's
      * runtime dir — `/run/systemd/resolve/resolv.conf` (Arch) and
      * `/run/systemd/resolve/stub-resolv.conf` (Fedora) — and `/run` does not
@@ -123,7 +124,7 @@ class RootfsFixupService @Inject constructor(
     fun seedResolvConf(staging: File, workspaceId: String) {
         val resolvConf = File(File(staging, "etc"), "resolv.conf")
         resolvConf.parentFile?.mkdirs()
-        // §1.148: unlink whatever is there (regular file, or a dangling symlink
+        // unlink whatever is there (regular file, or a dangling symlink
         // to /run/systemd/resolve/...) WITHOUT following it. Best effort: if the
         // entry can't be removed, the write below still gets its chance to
         // report the real reason.
@@ -132,7 +133,7 @@ class RootfsFixupService @Inject constructor(
         } catch (e: Exception) {
             logFixupEvent(workspaceId, "§1.148: could not unlink existing resolv.conf (${e.javaClass.simpleName}: ${e.message}) — writing anyway")
         }
-        // §19/§20: seed from the host's live resolver topology — never a
+        // seed from the host's live resolver topology — never a
         // hardcoded provider literal. `runBlocking` here is bounded and safe:
         // the installer is already a blocking workflow (extraction/fixups run
         // on its own IO path), and reading LinkProperties is a fast,
@@ -167,7 +168,7 @@ class RootfsFixupService @Inject constructor(
 
         val accountFiles = listOf(passwd, shadow, group, gshadow)
 
-        // RFS-03: account files must be regular, non-symlink files that stay
+        // account files must be regular, non-symlink files that stay
         // inside staging. This check runs before any chmod/sed so a malicious
         // archive cannot turn `etc/passwd -> <outside victim>` into a host
         // chmod/write. `Files.isSymbolicLink` and the `NOFOLLOW_LINKS`
@@ -178,11 +179,11 @@ class RootfsFixupService @Inject constructor(
         }
 
         for (file in accountFiles) {
-            // §1.56: fingerprint the target *before* sed so a sed failure
+            // fingerprint the target *before* sed so a sed failure
             // can be correlated with the exact on-disk state.
             logAccountFileState(workspaceId, file, staging)
             if (noFollowExists(file)) {
-                // §1.148: chmod FIRST, then sed. Fedora ships /etc/shadow and
+                // chmod FIRST, then sed. Fedora ships /etc/shadow and
                 // /etc/gshadow as mode 0000 (`---------- root/root` in the
                 // archive), so `sed -i` could not even open them and the
                 // install died with
@@ -204,7 +205,7 @@ class RootfsFixupService @Inject constructor(
             }
         }
 
-        // §1.64 / RFS-01: the uid and PRIMARY GID come from Android, not from
+        // the uid and PRIMARY GID come from Android, not from
         // the host /etc/passwd. A missing host passwd (or a host passwd with
         // no app-UID entry — the normal Android case) only costs the optional
         // account name; it never fails the install.
@@ -215,7 +216,7 @@ class RootfsFixupService @Inject constructor(
             )
         val uid = identity.uid.toString()
         val gid = identity.primaryGid.toString()
-        // §1.65: the optional host account name passes the same strict
+        // the optional host account name passes the same strict
         // account-name whitelist as group names — a colon/whitespace-bearing
         // or otherwise unusable token (e.g. SELinux context text) falls back
         // to the numeric uid and is logged verbatim, never written to
@@ -236,22 +237,22 @@ class RootfsFixupService @Inject constructor(
             appendLine(shadow, "aid_$resolvedName:*:18446:0:99999:7:::")
         }
 
-        // P0-3 fix: id -Gn outputs ALL group names space-separated on ONE line
+        //  fix: id -Gn outputs ALL group names space-separated on ONE line
         // (e.g. "root aid_external_storage aid_inet\n"), not one per line.
         // Using .lines() produces a single element containing the entire group
         // list, and .zip() then creates one malformed entry whose "name" is
         // the whole space-separated string. Fixed by splitting on whitespace.
         //
-        // §1.64: Android may have no group-name database for the app uid
+        // Android may have no group-name database for the app uid
         // (0 names vs N numeric gids) — that is a valid environment, NOT an
         // error. Never require equal lengths: pairing is positional and any
         // name that is missing or unusable falls back to the numeric gid, so
         // the guest still receives a well-formed aid_* group with the correct
         // membership. Duplicate gids are collapsed (first wins) so a
         // redundant Android group list can't emit duplicate /etc/group lines.
-        // RFS-01/LINUX-001: supplementary gids come from the live kernel set
+        // supplementary gids come from the live kernel set
         // (`/proc/self/status`), never a hard-coded empty list.
-        // §1.65: both lists go through a strict whitelist — account-name
+        // both lists go through a strict whitelist — account-name
         // charset for names, digits-only for gids. Nothing diagnostic
         // (SELinux context text, error fragments, etc.) can reach the name or
         // gid fields of /etc/group. Rejected tokens are logged verbatim so
@@ -279,7 +280,7 @@ class RootfsFixupService @Inject constructor(
             }
         }
 
-        // P0-3 post-write validation (TDD-1): re-read /etc/group and verify
+        //  post-write validation: re-read /etc/group and verify
         // every aid_* line has exactly 4 colon-delimited fields and a
         // whitespace-free group name. This catches malformed entries that the
         // old .lines()/.zip() bug would have produced.
@@ -297,7 +298,7 @@ class RootfsFixupService @Inject constructor(
             }
         }
 
-        // §1.146: resolv.conf seeding moved to [seedResolvConf] so a profile can
+        // resolv.conf seeding moved to [seedResolvConf] so a profile can
         // request it independently of the account fixup. The default call path
         // still performs both, in this same order.
         logFixupEvent(workspaceId, "FIXUP OK: passwd/shadow/group/gshadow updated")
@@ -305,7 +306,7 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * RFS-03: rejects an account file that is a symlink, a non-regular file,
+     * rejects an account file that is a symlink, a non-regular file,
      * or a path whose real location leaves the staging rootfs. Runs before
      * any chmod/sed. `NOFOLLOW_LINKS` means the check itself never follows
      * the final component, so a link cannot redirect the check.
@@ -399,10 +400,10 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.56-Kotlin: Replace `chmod u+rw <file>` with native Kotlin/JVM API.
+     * Replace `chmod u+rw <file>` with native Kotlin/JVM API.
      * Returns true on success, false on failure. Mirrors busybox behavior:
      * only adds owner read/write, does not touch other bits. `NOFOLLOW_LINKS`
-     * keeps the operation on the account file itself (RFS-03).
+     * keeps the operation on the account file itself ().
      */
     private fun chmodOwnerReadWrite(file: File): Boolean {
         return try {
@@ -435,7 +436,7 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.56-Kotlin: Replace `sed -i '/^aid_/d' <file>` with native Kotlin.
+     * Replace `sed -i '/^aid_/d' <file>` with native Kotlin.
      * Removes all lines starting with "aid_" from the file. Reads and writes
      * with NOFOLLOW so an account-file symlink can never redirect the edit.
      * Returns true on success, false on failure.
@@ -464,7 +465,7 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.64 / RFS-01: builds the positional name/gid lists from the resolved
+     * builds the positional name/gid lists from the resolved
      * Android identity. The primary group comes first; supplementary gids
      * follow in kernel order, de-duplicated, with the primary gid included
      * exactly once. A missing host group name falls back to the numeric gid,
@@ -487,16 +488,16 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.56: runs one fixup command (a bundled busybox applet via
+     * runs one fixup command (a bundled busybox applet via
      * [BootstrapManager.resolveBinary] — sed, chmod, id), capturing
      * everything the fixup forensics need: resolved executable (symlink
      * chain), full argv, working directory, PATH/LD_LIBRARY_PATH/
      * PROOT_LOADER/PROOT_TMP_DIR, exit code, stdout, stderr (kept
-     * SEPARATE), and elapsed time. Extends the §1.52/§1.53 diagnostics —
+     * SEPARATE), and elapsed time. Extends the diagnostics
      * nothing is removed. On any failure the returned result carries the
      * exact rc + output so callers surface the real reason.
      *
-     * Tiny Container parity (§1.56): these commands run OUTSIDE proot, as
+     * Tiny Container parity: these commands run OUTSIDE proot, as
      * plain host processes on host absolute paths, exactly like TC's
      * `$BIN_DIR/sed -i '/^aid_/d' $CONTAINER_DIR/etc/passwd` shell lines.
      * TC's env differs (PATH=$BIN_DIR:$PATH, LD_LIBRARY_PATH prepend,
@@ -509,7 +510,7 @@ class RootfsFixupService @Inject constructor(
         val env = bootstrapManager.processEnv()
         val exe = bootstrapManager.resolveBinary(args.first())
 
-        // ── §1.56 FORENSIC: command identity (executable + argv + cwd + env)
+        // ── FORENSIC: command identity (executable + argv + cwd + env)
         val symlinkTarget = try {
             java.nio.file.Files.readSymbolicLink(exe.toPath()).toString()
         } catch (_: Exception) { "" }
@@ -531,12 +532,12 @@ class RootfsFixupService @Inject constructor(
         return try {
             val process = ProcessBuilder(listOf(exe.absolutePath) + args.drop(1))
                 .apply {
-                    // §1.49: full-replacement env from the single source.
+                    // full-replacement env from the single source.
                     environment().clear()
                     environment().putAll(env)
                 }
                 .start()
-            // §1.56: stdout and stderr are drained SEPARATELY (two
+            // stdout and stderr are drained SEPARATELY (two
             // background threads, each into a bounded tail) so a busybox
             // error like `sed: <path>: Permission denied` is preserved
             // verbatim and a pipe-buffer deadlock is impossible.
@@ -563,8 +564,8 @@ class RootfsFixupService @Inject constructor(
                 process.destroyForcibly()
                 val result = BootstrapCommandResult(
                     success = false,
-                    stdout = stdoutTail.tailText(),
-                    stderr = stderrTail.tailText(),
+                    stdout = stdoutTail.text(),
+                    stderr = stderrTail.text(),
                     exitCode = null,
                     elapsedMs = elapsed,
                     timedOut = true
@@ -574,8 +575,8 @@ class RootfsFixupService @Inject constructor(
                 return result
             }
             val exitCode = process.exitValue()
-            val stdout = stdoutTail.tailText()
-            val stderr = stderrTail.tailText()
+            val stdout = stdoutTail.text()
+            val stderr = stderrTail.text()
             if (exitCode != 0) {
                 Logger.e(TAG, "fixup command FAILED exit=$exitCode elapsed=${elapsed}ms args=${args.joinToString(" ")}")
                 Logger.e(TAG, "  stdout: ${stdout.ifEmpty { "<empty>" }}")
@@ -607,7 +608,7 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.56: pre-command fingerprint of an account file so a sed failure
+     * pre-command fingerprint of an account file so a sed failure
      * can be correlated with the exact on-disk state: exists (both follow
      * and NOFOLLOW — a dangling symlink is visible), type, symlink target,
      * canonical path, size, permission bits, owner, and whether it lies
@@ -643,7 +644,7 @@ class RootfsFixupService @Inject constructor(
         logFixupEvent(workspaceId, "target: ${file.absolutePath}\n$summary")
     }
 
-    /** §1.56: append one fixup-stage line to the per-workspace `fixup.log`. */
+    /** append one fixup-stage line to the per-workspace `fixup.log`. */
     private fun logFixupEvent(workspaceId: String, content: String) {
         try {
             diagnosticLogManager.appendLog(workspaceId, "fixup.log", content)
@@ -652,7 +653,7 @@ class RootfsFixupService @Inject constructor(
         }
     }
 
-    /** §1.56: log a fixup failure (Logger + `fixup.log`) and return it as the install failure message. */
+    /** log a fixup failure (Logger + `fixup.log`) and return it as the install failure message. */
     private fun failFixup(workspaceId: String, message: String): String {
         Logger.e(TAG, "FIXUP FAILED: $message")
         logFixupEvent(workspaceId, "FIXUP FAILED: $message")
@@ -660,7 +661,7 @@ class RootfsFixupService @Inject constructor(
     }
 
     /**
-     * §1.56: outcome of one instrumented fixup command. [stderr] stays
+     * outcome of one instrumented fixup command. [stderr] stays
      * separate from [stdout] so a busybox error such as
      * `sed: /data/.../etc/passwd: Permission denied` is preserved verbatim.
      */
@@ -686,7 +687,7 @@ class RootfsFixupService @Inject constructor(
 
     private fun appendLine(file: File, line: String) {
         try {
-            // RFS-03: APPEND + CREATE + NOFOLLOW. A symlink swapped in after
+            // APPEND + CREATE + NOFOLLOW. A symlink swapped in after
             // the regular-file check fails the open instead of receiving the
             // guest account line at its host-side target.
             writeTextNoFollow(file, "$line\n", append = true)
@@ -714,7 +715,7 @@ class RootfsFixupService @Inject constructor(
 }
 
 /**
- * §1.65: whitelist check for one account-name token (user/group name) that
+ * whitelist check for one account-name token (user/group name) that
  * may appear in /etc/passwd or /etc/group. POSIX account-name charset only
  * ([A-Za-z0-9_.-], no leading '-', 1..32 chars): rejects colons (field
  * separators), whitespace, slashes, control characters — and therefore any
@@ -727,7 +728,7 @@ internal fun isSafeAccountNameToken(token: String): Boolean =
 private val ACCOUNT_NAME_REGEX = Regex("[a-zA-Z0-9_.][a-zA-Z0-9_.-]*")
 
 /**
- * §1.65: tokenizes one `id` output line and keeps only whitelisted tokens.
+ * tokenizes one `id` output line and keeps only whitelisted tokens.
  * [numericOnly] is true for `id -G` (a gid field must be digits-only or the
  * /etc/group line is malformed) and false for `id -Gn` (account names, plus
  * the bare numbers busybox prints when a name can't be resolved). Returns
@@ -746,7 +747,7 @@ internal fun parseIdOutput(raw: String, numericOnly: Boolean): Pair<List<String>
 }
 
 /**
- * §1.64: pairs `id -Gn` group names with `id -G` numeric GIDs for the
+ * pairs `id -Gn` group names with `id -G` numeric GIDs for the
  * Pass 3 account fixup, WITHOUT requiring equal list lengths.
  *
  * On Android, busybox `id -Gn` routinely prints NO group names (the
@@ -754,13 +755,13 @@ internal fun parseIdOutput(raw: String, numericOnly: Boolean): Pair<List<String>
  * numeric gids). That is a valid environment, not an error. The Linux
  * `id` contract is that `-Gn` and `-G` enumerate groups in the SAME
  * order, so pairing is positional; a name that is missing at an index
- * (or present but unusable: empty, or failing the §1.65 account-name
+ * (or present but unusable: empty, or failing the account-name
  * whitelist — colons, whitespace, or any other diagnostic/context text)
  * falls back to the numeric gid again, so the guest still gets a
  * well-formed `aid_*` group entry with correct membership. Duplicate
  * gids are collapsed (first occurrence wins) so a redundant Android
  * group list can't emit duplicate /etc/group lines. (If junk tokens were
- * dropped from either list by the §1.65 whitelist, positions can skew —
+ * dropped from either list by the whitelist, positions can skew
  * the file stays well-formed; names are cosmetic.)
  *
  * On a normal Linux host where both lists exist and match, this is

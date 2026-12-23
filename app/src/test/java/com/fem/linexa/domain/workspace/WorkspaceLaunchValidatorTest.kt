@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * P0-3 (2026-11-23 performance remediation): the launch validator must ask
+ *  (2026-11-23 performance remediation): the launch validator must ask
  * "does a real file exist?" — a short-circuiting probe — instead of forcing a
  * full recursive size walk with `getRootfsSize() <= 0`.
  */

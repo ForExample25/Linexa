@@ -5,9 +5,9 @@ import org.junit.Test
 import java.io.File
 
 /**
- * §1.58: JVM tests for the pure tmux-persistence argv construction.
+ * JVM tests for the pure tmux-persistence argv construction.
  *
- * These encode the "tmux wraps proot wraps bash" chain (§1.20, §1.58): a
+ * These encode the "tmux wraps proot wraps bash" chain: a
  * workspace terminal launch must come out as a tmux new-session invocation
  * whose inner command is the full proot argv ending in the guest shell, so
  * a) interactive sessions persist across app restarts (tmux server keeps

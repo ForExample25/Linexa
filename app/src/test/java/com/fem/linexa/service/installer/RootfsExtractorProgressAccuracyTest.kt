@@ -13,7 +13,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * UX-003 — extraction progress must not overshoot to 100% and sit there.
+ * extraction progress must not overshoot to 100% and sit there.
  *
  * The checkpoint estimate counts uncompressed tar bytes, but the file-size
  * sum the analyzer produces excludes tar's per-member headers and padding.

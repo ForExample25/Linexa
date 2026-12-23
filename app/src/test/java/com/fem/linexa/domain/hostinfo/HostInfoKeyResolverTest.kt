@@ -94,7 +94,7 @@ internal object HostInfoTestFixtures {
 }
 
 /**
- * §15 selective resolution contract: only requested keys appear, unknowns are
+ *  selective resolution contract: only requested keys appear, unknowns are
  * omitted (never zero-filled), rendering is locale-stable.
  */
 class HostInfoKeyResolverTest {

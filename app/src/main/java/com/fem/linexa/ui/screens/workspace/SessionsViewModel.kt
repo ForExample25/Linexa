@@ -6,18 +6,29 @@ import androidx.lifecycle.viewModelScope
 import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.R
 import com.fem.linexa.data.resource.HostResourceSampler
+import com.fem.linexa.data.resource.AndroidProcFsReader
+import com.fem.linexa.data.resource.ProcFsReader
 import com.fem.linexa.data.resource.ProcessSignals
+import com.fem.linexa.data.resource.terminateIfSameProcess
 import com.fem.linexa.domain.resource.ResourceMonitor
 import com.fem.linexa.domain.resource.RootTreePartition
 import com.fem.linexa.domain.resource.WorkspaceAggregator
 import com.fem.linexa.domain.resource.WorkspaceProcessSample
 import com.fem.linexa.domain.resource.WorkspaceResourceSample
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.runtime.TerminalNumbering
 import com.fem.linexa.domain.runtime.TerminalState
+import com.fem.linexa.domain.terminal.TerminalCloseDecision
+import com.fem.linexa.domain.terminal.TerminalClosePolicy
+import com.fem.linexa.domain.terminal.TerminalClosePrompt
+import com.fem.linexa.domain.terminal.TerminalWindowIdentity
+import com.fem.linexa.domain.terminal.TerminalWindowIdentityRegistry
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.TerminalSession
 import com.fem.linexa.ui.misc.ProcessPolling
+import com.fem.linexa.ui.screens.terminal.terminalCreateFailureMessage
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,12 +81,26 @@ class SessionsViewModel @Inject constructor(
     application: Application,
     private val resourceMonitor: ResourceMonitor,
     private val processSignals: ProcessSignals,
-    private val hostSampler: HostResourceSampler
+    private val hostSampler: HostResourceSampler,
+    /**
+     * Launcher-recorded identities (`appId`/title) for terminals that were
+     * opened for a catalog app or the emulated Root shell. The registry is
+     * process-scoped and shared with [AppLauncherViewModel]/[TerminalsViewModel],
+     * so this is the same record the desktop titles the window with.
+     */
+    private val identityRegistry: TerminalWindowIdentityRegistry,
+    private val procFs: ProcFsReader = AndroidProcFsReader()
 ) : AndroidViewModel(application) {
 
     enum class SessionKind(val keyword: String) {
         TERMINAL("terminal"),
         SHELL("shell"),
+
+        /** Emulated (PRoot `-0`) Root shell, identified by its registry appId. */
+        ROOT("root"),
+
+        /** A terminal opened from an app's catalog tile; the title is the app name. */
+        APP("app"),
         CLAUDE("claude"),
         PYTHON("python"),
         NODE("node"),
@@ -102,7 +127,13 @@ class SessionsViewModel @Inject constructor(
         val memKb: Long?,
         val memoryIsProportional: Boolean,
         val processCount: Int,
-        val processes: List<WorkspaceProcessSample>
+        val processes: List<WorkspaceProcessSample>,
+        /**
+         * Launcher identity for an app/Root-shell terminal, or null for a
+         * plain shell. Kept on the row so [recompute] cannot lose the
+         * registry-derived kind on the next process sample.
+         */
+        val identity: TerminalWindowIdentity? = null
     ) {
         val isActive: Boolean
             get() = state is TerminalState.Running || state is TerminalState.Starting
@@ -116,7 +147,7 @@ class SessionsViewModel @Inject constructor(
         fun recompute(next: List<WorkspaceProcessSample> = processes): SessionUi {
             val total = WorkspaceAggregator.rollup(next)
             return copy(
-                kind = inferKind(next),
+                kind = inferKind(next, identity),
                 cpuPercentOfDevice = total.cpuPercentOfDevice,
                 memKb = total.memoryKb,
                 memoryIsProportional = total.memoryIsProportional,
@@ -143,7 +174,9 @@ class SessionsViewModel @Inject constructor(
         val ending: Set<String> = emptySet(),
         val restarting: Set<String> = emptySet(),
         val message: String? = null,
-        val workspaceRunning: Boolean = false
+        val workspaceRunning: Boolean = false,
+        /** the runtime cap mirrored for the header (never enforced here). */
+        val terminalSlotsMax: Int = TerminalLimits.DEFAULT_PER_WORKSPACE
     ) {
         val runningCount: Int get() = sessions.count { it.isActive }
         val endedCount: Int get() = sessions.count { !it.isActive }
@@ -196,8 +229,26 @@ class SessionsViewModel @Inject constructor(
     private val _events = MutableSharedFlow<Event>(extraBufferCapacity = 8)
     val events: SharedFlow<Event> = _events.asSharedFlow()
 
+    /**
+     * the shared confirmation snapshot for "End". Null means no
+     * confirmation is pending; a non-null value is rendered by the Sessions
+     * segment and can only end its captured terminal id.
+     */
+    private val _endPrompt = MutableStateFlow<TerminalClosePrompt?>(null)
+    val endPrompt: StateFlow<TerminalClosePrompt?> = _endPrompt.asStateFlow()
+
+    private var endProbeJob: Job? = null
+    private var endRequestSerial: Long = 0L
+
+    /**
+     * Foreground probes run here (never on Main). JVM tests replace this with
+     * their controlled dispatcher; production keeps [Dispatchers.IO].
+     */
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+
     private var pollJob: Job? = null
     private var collectJob: Job? = null
+    private var limitJob: Job? = null
     private var currentWorkspaceId: String? = null
     private var currentRootPid: Int? = null
     private var attachedBinder: RuntimeBinder? = null
@@ -220,33 +271,55 @@ class SessionsViewModel @Inject constructor(
         workspaceRunning: Boolean
     ) {
         val workspaceChanged = currentWorkspaceId != workspaceId
+        val slotsMax = binder?.maxTerminalsPerWorkspace
+            ?: TerminalLimits.DEFAULT_PER_WORKSPACE
         currentWorkspaceId = workspaceId
         currentRootPid = rootPid
         _state.update {
             it.copy(
                 workspaceRunning = workspaceRunning,
-                loading = workspaceRunning && it.workspaceSample == null
+                loading = workspaceRunning && it.workspaceSample == null,
+                terminalSlotsMax = slotsMax
             )
         }
         if (workspaceChanged) {
             terminalSnapshot = emptyMap()
             endedAt.clear()
             forgetSampledRoots()
+            endProbeJob?.cancel()
+            endProbeJob = null
+            endRequestSerial++
+            _endPrompt.value = null
             _state.value = State(
                 workspaceRunning = workspaceRunning,
-                loading = workspaceRunning
+                loading = workspaceRunning,
+                terminalSlotsMax = slotsMax
             )
         }
 
         if (binder == null) {
             collectJob?.cancel()
             collectJob = null
+            limitJob?.cancel()
+            limitJob = null
             attachedBinder = null
             terminalSnapshot = emptyMap()
+            endProbeJob?.cancel()
+            endProbeJob = null
+            _endPrompt.value = null
             _state.update { it.copy(sessions = emptyList(), processes = emptyList(), protectedPids = emptySet()) }
             stopPolling()
             forgetSampledRoots()
             return
+        }
+
+        // the header's denominator follows the setting live; the
+        // synchronous seed above keeps the first frame correct.
+        limitJob?.cancel()
+        limitJob = viewModelScope.launch {
+            binder.terminalLimit.collect { limit ->
+                _state.update { it.copy(terminalSlotsMax = TerminalLimits.clampPerWorkspace(limit)) }
+            }
         }
 
         if (binder !== attachedBinder || collectJob?.isActive != true) {
@@ -258,6 +331,7 @@ class SessionsViewModel @Inject constructor(
                     _state.update { current ->
                         current.copy(sessions = buildFromRecords(terminalSnapshot, current.sessions))
                     }
+                    pruneEndPrompt()
                 }
             }
         }
@@ -291,7 +365,13 @@ class SessionsViewModel @Inject constructor(
         forgetSampledRoots()
         collectJob?.cancel()
         collectJob = null
+        limitJob?.cancel()
+        limitJob = null
         attachedBinder = null
+        endProbeJob?.cancel()
+        endProbeJob = null
+        endRequestSerial++
+        _endPrompt.value = null
     }
 
     fun refreshNow() {
@@ -330,13 +410,87 @@ class SessionsViewModel @Inject constructor(
                 }
                 .onFailure { e ->
                     _state.update {
-                        it.copy(message = app().linexaString(R.string.sessions_open_failed, e.message ?: ""))
+                        it.copy(message = app().terminalCreateFailureMessage(e))
                     }
                 }
         }
     }
 
-    fun endSession(session: SessionUi) {
+    /**
+     * the single user-facing "End" entry. It takes a fresh off-main
+     * foreground probe for this session, applies [TerminalClosePolicy], and
+     * either ends immediately or publishes [endPrompt]. The UI never decides
+     * from `SessionUi.isActive` alone.
+     */
+    fun requestEnd(session: SessionUi) {
+        val workspaceId = currentWorkspaceId ?: return
+        val binder = attachedBinder ?: return
+        if (session.terminalId in _state.value.ending) return
+
+        endProbeJob?.cancel()
+        _endPrompt.value = null
+        val serial = ++endRequestSerial
+        val terminalId = session.terminalId
+        endProbeJob = viewModelScope.launch {
+            val pty = withContext(ioDispatcher) {
+                binder.getPtySession(workspaceId, terminalId)
+            }
+            val foreground = if (pty != null && pty.isAlive) {
+                withContext(ioDispatcher) {
+                    runCatching { pty.foregroundProcessName() }.getOrNull()
+                }
+            } else {
+                null
+            }
+            if (serial != endRequestSerial) return@launch
+            if (currentWorkspaceId != workspaceId || attachedBinder !== binder) return@launch
+
+            val current = _state.value.sessions.firstOrNull { it.terminalId == terminalId }
+                ?: return@launch
+            val probeState = when {
+                pty == null -> TerminalState.Stopped
+                pty.isAlive -> TerminalState.Running
+                else -> TerminalState.Stopped
+            }
+            when (val decision = TerminalClosePolicy.decide(probeState, foreground)) {
+                TerminalCloseDecision.CloseImmediately -> endSession(current)
+                is TerminalCloseDecision.RequiresConfirmation -> {
+                    _endPrompt.value = TerminalClosePrompt(
+                        terminalId = terminalId,
+                        title = current.label,
+                        foregroundProcess = decision.foregroundProcess
+                    )
+                }
+            }
+        }
+    }
+
+    /** Confirms the pending End prompt; only its captured id can be ended. */
+    fun confirmEnd() {
+        val prompt = _endPrompt.value ?: return
+        _endPrompt.value = null
+        val session = _state.value.sessions.firstOrNull {
+            it.terminalId == prompt.terminalId
+        } ?: return
+        if (!session.isActive) return
+        endSession(session)
+    }
+
+    fun dismissEndPrompt() {
+        _endPrompt.value = null
+    }
+
+    private fun pruneEndPrompt() {
+        val prompt = _endPrompt.value ?: return
+        val session = _state.value.sessions.firstOrNull {
+            it.terminalId == prompt.terminalId
+        }
+        if (session == null || !session.isActive) {
+            _endPrompt.value = null
+        }
+    }
+
+    private fun endSession(session: SessionUi) {
         val workspaceId = currentWorkspaceId ?: return
         val binder = attachedBinder ?: return
         if (session.terminalId in _state.value.ending) return
@@ -344,20 +498,19 @@ class SessionsViewModel @Inject constructor(
             it.copy(ending = it.ending + session.terminalId, message = null)
         }
         viewModelScope.launch {
-            val replacement = runCatching { binder.closeTerminal(workspaceId, session.terminalId) }
+            // Part 15: closing never opens a replacement — even the last session.
+            runCatching { binder.closeTerminal(workspaceId, session.terminalId) }
                 .onFailure { e ->
                     _state.update {
                         it.copy(message = app().linexaString(R.string.sessions_end_failed, e.message ?: ""))
                     }
                 }
-                .getOrNull()
             val gone = awaitPtyGone(binder, workspaceId, session.terminalId)
             _state.update { current ->
                 current.copy(
                     ending = current.ending - session.terminalId,
                     message = when {
                         !gone -> app().linexaString(R.string.sessions_end_not_verified)
-                        replacement != null -> app().linexaString(R.string.sessions_end_replaced, replacement)
                         else -> app().linexaString(R.string.sessions_end_ok, session.terminalId)
                     }
                 )
@@ -374,15 +527,21 @@ class SessionsViewModel @Inject constructor(
             it.copy(restarting = it.restarting + session.terminalId, message = null)
         }
         viewModelScope.launch {
+            // Part 17: a restart replaces a terminal, it must not need a *spare*
+            // slot. At capacity the old session is closed first (its slot is
+            // what the new one takes); below capacity the old one is kept
+            // until the new one is confirmed, as before.
+            val atCapacity = (binder.terminalStates.value[workspaceId]?.size ?: 0) >= binder.maxTerminalsPerWorkspace
+            if (atCapacity) runCatching { binder.closeTerminal(workspaceId, session.terminalId) }
             val newId = runCatching { binder.openTerminal(workspaceId) }
                 .onFailure { e ->
                     _state.update {
-                        it.copy(message = app().linexaString(R.string.sessions_restart_failed, e.message ?: ""))
+                        it.copy(message = app().terminalCreateFailureMessage(e))
                     }
                 }
                 .getOrNull()
             if (newId != null) {
-                runCatching { binder.closeTerminal(workspaceId, session.terminalId) }
+                if (!atCapacity) runCatching { binder.closeTerminal(workspaceId, session.terminalId) }
                 val newPty = binder.getPtySession(workspaceId, newId)
                 _state.update { current ->
                     current.copy(
@@ -411,7 +570,7 @@ class SessionsViewModel @Inject constructor(
             return
         }
         viewModelScope.launch {
-            val signaled = processSignals.terminate(pid)
+            val signaled = processSignals.terminateIfSameProcess(procFs, pid, process.startTimeTicks)
             val gone = awaitProcessGone(pid)
             if (gone) {
                 _state.update { current ->
@@ -455,6 +614,7 @@ class SessionsViewModel @Inject constructor(
 
     private suspend fun sampleOnce() {
         val sessions = terminalSnapshot
+        val identities = currentWorkspaceId?.let(identityRegistry::snapshot).orEmpty()
         val nowMs = System.currentTimeMillis()
 
         // Live sessions only: an ended session's pty pid is dead and may be
@@ -465,7 +625,7 @@ class SessionsViewModel @Inject constructor(
         val rootPid = currentRootPid?.takeIf { it > 0 }
         val roots = (activePids + listOfNotNull(rootPid)).distinct()
 
-        // LINEXA-PERF-002: the map mutation stays on the caller (Main); the
+        // the map mutation stays on the caller (Main); the
         // per-tick price — /proc scan, tree correlation, rollups and the host
         // readings — moves to Default so the 2 s loop cannot deliver
         // main-thread jitter while a terminal is rendering.
@@ -486,11 +646,12 @@ class SessionsViewModel @Inject constructor(
                 val active = record.state is TerminalState.Running || record.state is TerminalState.Starting
                 val pid = record.ptySession.pid.takeIf { it > 0 }
                 val processes = if (active) pid?.let { perRoot[it] }.orEmpty() else emptyList()
+                val identity = identities[record.terminalId]
                 val total = WorkspaceAggregator.rollup(processes)
                 SessionUi(
                     terminalId = record.terminalId,
                     label = labels[record.terminalId] ?: record.terminalId,
-                    kind = inferKind(processes),
+                    kind = inferKind(processes, identity),
                     state = record.state,
                     createdAt = record.createdAt,
                     endedAtMillis = endedTimes[record.terminalId],
@@ -499,7 +660,8 @@ class SessionsViewModel @Inject constructor(
                     memKb = total.memoryKb,
                     memoryIsProportional = total.memoryIsProportional,
                     processCount = total.processCount,
-                    processes = processes
+                    processes = processes,
+                    identity = identity
                 )
             }.sortedBy { it.createdAt }
 
@@ -547,6 +709,7 @@ class SessionsViewModel @Inject constructor(
                 loading = false
             )
         }
+        pruneEndPrompt()
     }
 
     private class SampleResult(
@@ -626,6 +789,7 @@ class SessionsViewModel @Inject constructor(
     ): List<SessionUi> {
         val previous = previousList.associateBy { it.terminalId }
         val labels = TerminalNumbering.compactLabels(records.keys)
+        val identities = currentWorkspaceId?.let(identityRegistry::snapshot).orEmpty()
         val nowMs = System.currentTimeMillis()
         // Forget end-times of terminals the runtime no longer lists.
         endedAt.keys.retainAll(records.keys)
@@ -635,10 +799,14 @@ class SessionsViewModel @Inject constructor(
             val active = record.state is TerminalState.Running || record.state is TerminalState.Starting
             val reused = old != null && old.pid == pid && active
             val processes = if (reused) old!!.processes else emptyList()
+            // The registry entry may arrive just after the terminal id (the
+            // launcher records it before awaiting the pty), so prefer the
+            // current snapshot and fall back to the row's previous identity.
+            val identity = identities[record.terminalId] ?: old?.identity
             SessionUi(
                 terminalId = record.terminalId,
                 label = labels[record.terminalId] ?: record.terminalId,
-                kind = if (reused) old!!.kind else inferKind(emptyList()),
+                kind = if (reused && identity == null) old!!.kind else inferKind(processes, identity),
                 state = record.state,
                 createdAt = record.createdAt,
                 endedAtMillis = endedAtFor(record, nowMs),
@@ -647,19 +815,35 @@ class SessionsViewModel @Inject constructor(
                 memKb = if (reused) old!!.memKb else null,
                 memoryIsProportional = if (reused) old!!.memoryIsProportional else false,
                 processCount = processes.size,
-                processes = processes
+                processes = processes,
+                identity = identity
             )
         }.sortedBy { it.createdAt }
     }
 
     companion object {
-        /** Phase 08 (OPT-PERF-004): the one shared [ProcessPolling] constant. */
+        /** the one shared [ProcessPolling] constant. */
         const val POLL_INTERVAL_MS = ProcessPolling.INTERVAL_MS
 
         /** Ticks closer together than this are coalesced (see [tick]). */
         const val MIN_TICK_GAP_MS = 750L
 
-        fun inferKind(processes: List<WorkspaceProcessSample>): SessionKind {
+        /**
+         * Classifies a session. The launcher registry is authoritative when it
+         * has an `appId` (Root shell or a catalog app); only a terminal with no
+         * launcher identity falls back to guessing from process names, where
+         * [SessionKind.SHELL] remains the honest "unknown" label.
+         */
+        fun inferKind(
+            processes: List<WorkspaceProcessSample>,
+            identity: TerminalWindowIdentity? = null
+        ): SessionKind {
+            if (identity?.appId == AppLauncherViewModel.ROOT_SHELL_APP_ID) {
+                return SessionKind.ROOT
+            }
+            if (!identity?.appId.isNullOrBlank()) {
+                return SessionKind.APP
+            }
             val names = processes.map { it.name.lowercase() }
             fun any(vararg needles: String): Boolean =
                 names.any { name -> needles.any { name == it || name.contains(it) } }

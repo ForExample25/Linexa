@@ -9,16 +9,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.InputStream
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * §1.113 — the guest-side consumer of the `audio` workspace feature toggle: sound
+ * the guest-side consumer of the `audio` workspace feature toggle: sound
  * produced inside a workspace comes out of the phone's speaker.
  *
  * **Reconciliation, not event handling** — the same contract as
- * [WorkspaceFeatureSupervisor] (§1.109), [WorkspaceNotificationSupervisor]
- * (§1.111) and [WorkspaceClipboardSupervisor] (§1.112). [reconcileAudio] takes the
+ * [WorkspaceFeatureSupervisor], [WorkspaceNotificationSupervisor]
+ *  and [WorkspaceClipboardSupervisor]. [reconcileAudio] takes the
  * *desired* state and converges to it, so it is correct on a toggle tap, on
- * workspace launch (§1.110), and after a `config.yaml` import that pre-enabled the
+ * workspace launch, and after a `config.yaml` import that pre-enabled the
  * feature; calling it twice is harmless.
  *
  * **The pump is started before the guest is pointed at the FIFO, and that order
@@ -34,10 +35,10 @@ import java.io.InputStream
  * workspace itself has hung, which is much worse.
  *
  * **It cannot touch the Workspace lifecycle.** Its collaborators are
- * [GuestFeatureHost] (exec only — §1.109's scope limit), [AudioSource] (a FIFO
+ * [GuestFeatureHost] (exec only — 's scope limit), [AudioSource] (a FIFO
  * read) and [AudioSink] (playback). There is no path from here to a pty, a
- * terminal, or a session start/stop (§1.2: the graph owns that), and no path to
- * audio *capture* — `mic` is out of scope (§3.3).
+ * terminal, or a session start/stop (the graph owns that), and no path to
+ * audio *capture* — `mic` is out of scope.
  *
  * **Fail-open.** Every failure becomes an [AudioFeatureState] and a log line;
  * nothing throws except [CancellationException].
@@ -57,8 +58,11 @@ class WorkspaceAudioSupervisor(
     private val reopenDelayMillis: Long = DEFAULT_REOPEN_DELAY_MS
 ) {
 
-    /** Live pump jobs, keyed by workspace. Guarded by [stateLock]. */
-    private val pumps = mutableMapOf<String, Job>()
+    /** A pump coroutine and the source it reads, once it has resolved one. */
+    private class Pump(val job: Job, val source: AtomicReference<AudioSource?>)
+
+    /** Live pumps, keyed by workspace. Guarded by [stateLock]. */
+    private val pumps = mutableMapOf<String, Pump>()
 
     private val stateLock = Any()
 
@@ -82,7 +86,7 @@ class WorkspaceAudioSupervisor(
 
     private suspend fun enable(workspaceId: String): AudioFeatureState {
         if (!host.hasActiveSession(workspaceId)) {
-            // Not a failure — the toggle stays on and §1.110's launch reconcile
+            // Not a failure — the toggle stays on and 's launch reconcile
             // brings the bridge up once a guest exists.
             return AudioFeatureState.Unavailable
         }
@@ -106,7 +110,7 @@ class WorkspaceAudioSupervisor(
         val prepare = host.execCommand(workspaceId, AudioBridgeProvisioner.prepareCommand())
         if (prepare.exitCode != 0) {
             // The likeliest cause is `mkfifo` being refused on the rootfs's
-            // filesystem, which is exactly the unverified assumption §1.113
+            // filesystem, which is exactly the unverified assumption
             // records — so it must fail loudly rather than half-work.
             val detail = prepare.error.ifBlank { prepare.output }.trim().take(DETAIL_CHARS)
             Logger.e(TAG, "audio FIFO creation failed for $workspaceId (rc=${prepare.exitCode}): $detail")
@@ -180,10 +184,10 @@ class WorkspaceAudioSupervisor(
     /**
      * Release [workspaceId]'s host-side state without touching the guest.
      *
-     * Called from the launch path's teardown (§1.110's `onSessionStopping`), where
+     * Called from the launch path's teardown ('s `onSessionStopping`), where
      * the guest may already be gone. Only the pump has to stop.
      *
-     * Unlike §1.112's clipboard mirror, nothing is deleted here: a FIFO holds no
+     * Unlike 's clipboard mirror, nothing is deleted here: a FIFO holds no
      * data at rest — bytes exist only in the kernel buffer while both ends are
      * open — so there is no leftover copy of anything to clean up, and the FIFO
      * is reused by the next session.
@@ -193,8 +197,25 @@ class WorkspaceAudioSupervisor(
     }
 
     private fun stopPump(workspaceId: String) {
-        val job = synchronized(stateLock) { pumps.remove(workspaceId) }
-        job?.cancel()
+        val pump = synchronized(stateLock) { pumps.remove(workspaceId) } ?: return
+        pump.job.cancel()
+        releaseBlockedOpen(pump)
+    }
+
+    /**
+     * A cancelled pump may be parked in [AudioSource.open], which would hold its
+     * IO thread for the life of the process. Retried because the pump can be
+     * cancelled just before it enters the open; bounded because a pump busy
+     * reading a live writer ends on that writer's EOF instead.
+     */
+    private fun releaseBlockedOpen(pump: Pump) {
+        scope.launch(Dispatchers.IO) {
+            var attempts = 0
+            while (!pump.job.isCompleted && attempts++ < UNBLOCK_ATTEMPTS) {
+                pump.source.get()?.unblock()
+                delay(UNBLOCK_RETRY_MS)
+            }
+        }
     }
 
     /**
@@ -207,8 +228,9 @@ class WorkspaceAudioSupervisor(
     private fun startPump(workspaceId: String) {
         synchronized(stateLock) {
             val existing = pumps[workspaceId]
-            if (existing != null && existing.isActive) return
-            pumps[workspaceId] = scope.launch(Dispatchers.IO) {
+            if (existing != null && existing.job.isActive) return
+            val opened = AtomicReference<AudioSource?>()
+            val job = scope.launch(Dispatchers.IO) {
                 Logger.i(TAG, "Audio pump started for $workspaceId")
                 val source = try {
                     sourceFor(workspaceId)
@@ -216,6 +238,7 @@ class WorkspaceAudioSupervisor(
                     Logger.w(TAG, "$workspaceId: could not resolve the audio source: ${e.message}")
                     return@launch
                 }
+                opened.set(source)
                 val buffer = ByteArray(AudioBridgeProvisioner.READ_BUFFER_BYTES)
                 while (isActive) {
                     // Blocks until a guest program opens the FIFO for writing.
@@ -231,11 +254,18 @@ class WorkspaceAudioSupervisor(
                         delay(reopenDelayMillis)
                         continue
                     }
+                    // Stopped while waiting: this open returned because of
+                    // [releaseBlockedOpen], so there is nothing to play.
+                    if (!isActive) {
+                        runCatching { stream.close() }
+                        break
+                    }
                     // EOF means "that program finished", not "the bridge is
                     // done" — so this loops and waits for the next writer.
                     stream.use { playUntilEof(workspaceId, it, buffer) }
                 }
             }
+            pumps[workspaceId] = Pump(job, opened)
         }
     }
 
@@ -310,7 +340,7 @@ class WorkspaceAudioSupervisor(
      * invariant that cannot be observed through playback.
      */
     internal fun activePumpCount(workspaceId: String): Int =
-        synchronized(stateLock) { pumps[workspaceId]?.takeIf { it.isActive } }?.let { 1 } ?: 0
+        synchronized(stateLock) { pumps[workspaceId]?.job?.takeIf { it.isActive } }?.let { 1 } ?: 0
 
     private companion object {
         const val TAG = "AudioSupervisor"
@@ -326,15 +356,18 @@ class WorkspaceAudioSupervisor(
          */
         const val DEFAULT_REOPEN_DELAY_MS = 500L
 
+        const val UNBLOCK_ATTEMPTS = 50
+        const val UNBLOCK_RETRY_MS = 20L
+
         const val MECHANISM_ALSA = "ALSA"
         const val MECHANISM_PULSE = "PulseAudio"
     }
 }
 
 /**
- * §1.113 — observable state of a workspace's Audio feature. Separate from the
+ * observable state of a workspace's Audio feature. Separate from the
  * persisted toggle for the same reason [SshFeatureState],
- * [NotificationFeatureState] and [ClipboardFeatureState] are (§1.16's rule at
+ * [NotificationFeatureState] and [ClipboardFeatureState] are ('s rule at
  * feature scope): the toggle is the user's *intent*, this is the actual condition.
  */
 sealed interface AudioFeatureState {
@@ -344,7 +377,7 @@ sealed interface AudioFeatureState {
 
     /**
      * The toggle is on but the workspace session isn't running, so there is no
-     * guest to create the channel in. Not an error — §1.110's launch reconcile
+     * guest to create the channel in. Not an error — 's launch reconcile
      * handles it once a session exists.
      */
     data object Unavailable : AudioFeatureState

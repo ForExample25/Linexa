@@ -1,25 +1,33 @@
 package com.fem.linexa.service.runtime
 
+import com.fem.linexa.test.support.FakeSettingsRepository
 import android.app.Application
+import com.fem.linexa.core.filesystem.ProcessIdentity
+import com.fem.linexa.core.filesystem.ProcessSignalSender
+import com.fem.linexa.core.filesystem.ProcessTreeTerminator
 import com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID
 import com.fem.linexa.domain.runtime.RuntimeState
 import com.fem.linexa.service.runtime.container.ContainerRuntime
 import com.fem.linexa.service.runtime.container.RecoverySweepReport
+import com.fem.linexa.service.runtime.container.ShutdownIncompleteException
 import com.fem.linexa.service.runtime.wakelock.RecordingWakeLock
 import com.fem.linexa.service.runtime.wakelock.WorkspaceWakeLockManager
-import com.fem.linexa.test.support.ControllableStubPtySession
 import com.fem.linexa.test.support.FakeProot
 import com.fem.linexa.test.support.ProotRuntimeTestHarness
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,7 +37,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.97/W4 — [RuntimeLifecycleManager] unit tests: the service-side
+ * [RuntimeLifecycleManager] unit tests: the service-side
  * single-active-workspace backstop, exercised against the REAL
  * [com.fem.linexa.service.runtime.container.PRootContainerRuntime] through the
  * fake-PRoot harness (controllable stub ptys).
@@ -44,12 +52,12 @@ import org.mockito.Mockito
  *  - failed/timed-out A teardown deterministically blocks B
  *    ([StartOutcome.Blocked], B never opens).
  *
- * §1.165 adds the re-entrancy set: two (and ten) concurrent starts of the SAME
+ *  adds the re-entrancy set: two (and ten) concurrent starts of the SAME
  * workspace collapse to one session with no phantom second terminal, a duplicate
  * carries the incumbent's pty and generation without bumping it, and every state
  * a start must still recover from (Stopped, Error, dead guest) still starts.
  *
- * §1.142 additionally pins the wake-lock release side here rather than in
+ *  additionally pins the wake-lock release side here rather than in
  * [com.fem.linexa.service.runtime.wakelock.WorkspaceWakeLockManagerTest], because
  * the property is about *this* class: `stopWorkspaceLocked` is the one teardown
  * path every stop trigger funnels through, so "no stop trigger can leave a hold
@@ -86,15 +94,17 @@ class RuntimeLifecycleManagerTest {
         runtimeTrace = RuntimeTrace()
         healthRegistry = com.fem.linexa.service.runtime.WorkspaceHealthRegistry()
         sessionManager = SessionManager(runtimeTrace, healthRegistry)
-        fileManager = WorkspaceFileManager(Mockito.mock(Application::class.java))
-        terminals = WorkspaceTerminalManager(harness.runtime, runtimeTrace)
+        val app = Mockito.mock(Application::class.java)
+        Mockito.`when`(app.filesDir).thenReturn(harness.filesDir)
+        fileManager = WorkspaceFileManager(app)
+        terminals = WorkspaceTerminalManager(harness.runtime, runtimeTrace, FakeSettingsRepository())
         wakeLock = RecordingWakeLock()
         wakeLockManager = newWakeLockManager()
         manager = RuntimeLifecycleManager(sessionManager, terminals, fileManager, runtimeTrace, healthRegistry, wakeLockManager)
     }
 
     /**
-     * §1.142: a real manager over the recording lock. Its own scope (not the
+     * a real manager over the recording lock. Its own scope (not the
      * test's) mirrors production — the expiry timer must outlive any single
      * caller's scope — and no test here advances an hour, so the timer never
      * fires; these cases are about the *explicit* release paths.
@@ -110,7 +120,19 @@ class RuntimeLifecycleManagerTest {
 
     private fun rootfs(): String = harness.fakeRootfs().absolutePath
 
+    /** Part 15: terminals exist only because somebody explicitly opened one. */
+    private suspend fun openTerminal(workspaceId: String): String =
+        terminals.openNewTerminal(workspaceId, rootfs())
+
+    /** Part 16: a started workspace is live with zero terminals and zero ptys. */
+    private fun assertLiveWithoutTerminals(workspaceId: String) {
+        assertTrue("workspace $workspaceId must have a live runtime session", terminals.isWorkspaceSessionLive(workspaceId))
+        assertTrue("workspace $workspaceId must have no terminal", terminals.terminalStates.value[workspaceId].isNullOrEmpty())
+        assertFalse("starting must not open T0", harness.runtime.isTerminalAlive(workspaceId, DEFAULT_TERMINAL_ID))
+    }
+
     private suspend fun assertStopped(workspaceId: String) {
+        assertFalse("workspace $workspaceId must have no live runtime session", terminals.isWorkspaceSessionLive(workspaceId))
         assertFalse("workspace $workspaceId must have no live T0", harness.runtime.isTerminalAlive(workspaceId, DEFAULT_TERMINAL_ID))
         assertNull("workspace $workspaceId must resolve no pty", terminals.getPtySession(workspaceId, DEFAULT_TERMINAL_ID))
         assertTrue("workspace $workspaceId must be forgotten by the manager", terminals.terminalStates.value[workspaceId].isNullOrEmpty())
@@ -121,39 +143,39 @@ class RuntimeLifecycleManagerTest {
     @Test
     fun startingWorkspaceBStopsActiveWorkspaceA() = runBlocking {
         assertTrue("A must start", start("ws-a") is StartOutcome.Started)
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-a")
+        val aTerminal = openTerminal("ws-a")
+        assertTrue(harness.runtime.isTerminalAlive("ws-a", aTerminal))
 
         val b = start("ws-b")
         assertTrue("B must start", b is StartOutcome.Started)
 
-        // A fully stopped before B's first terminal opened.
+        // A fully stopped (terminal included) before B's session began.
         assertStopped("ws-a")
+        assertFalse(harness.runtime.isTerminalAlive("ws-a", aTerminal))
         assertEquals("B becomes the active workspace", "ws-b", manager.activeWorkspaceId.value)
-        assertTrue(harness.runtime.isTerminalAlive("ws-b", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-b")
     }
 
     @Test
-    fun launchConsumesT0ThroughAllocatorSoNextUiTerminalIsT1() = runBlocking {
-        // §W6 bug regression: the launch path used to open the workspace's
-        // first terminal directly with the default id "T0" and NEVER called
-        // nextTerminalId, so the per-workspace counter stayed 0 while T0 was
-        // live — the first UI "New Terminal" then got "T0" again and replaced
-        // the running launch terminal (SIGKILL -9 → Error → closeWorkspace).
+    fun startingAWorkspaceOpensNoTerminalAndTheFirstExplicitOneIsT0() = runBlocking {
+        // Part 15/16: the launch path used to open T0 itself. It must now create
+        // no pty at all; the first terminal is whatever the user explicitly opens.
         assertTrue("A must start", start("ws-a") is StartOutcome.Started)
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-a")
+        assertEquals("starting a workspace must not create any pty", 0, harness.createCalls.size)
 
-        // The launch must have allocated T0 through the allocator, so the next
-        // UI-created terminal is T1 and never collides with the live T0.
-        assertEquals("first UI terminal after launch must be T1", "T1", terminals.nextTerminalId("ws-a"))
-        assertTrue("launch terminal must be untouched", harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertEquals("the first explicit terminal is T0", DEFAULT_TERMINAL_ID, openTerminal("ws-a"))
+        assertEquals("T1", openTerminal("ws-a"))
+        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
     }
 
     @Test
     fun startingBClosesAllTerminalsOfA() = runBlocking {
         assertTrue(start("ws-a") is StartOutcome.Started)
-        val root = rootfs()
-        terminals.openTerminal("ws-a", root, "T1", asRoot = false)
-        terminals.openTerminal("ws-a", root, "T2", asRoot = false)
+        openTerminal("ws-a")
+        openTerminal("ws-a")
+        openTerminal("ws-a")
         assertEquals("A must have T0+T1+T2", 3, terminals.terminalStates.value["ws-a"]?.size)
 
         assertTrue(start("ws-b") is StartOutcome.Started)
@@ -163,16 +185,16 @@ class RuntimeLifecycleManagerTest {
         assertFalse("A T2 must be closed", harness.runtime.isTerminalAlive("ws-a", "T2"))
         assertNull(terminals.getPtySession("ws-a", "T1"))
         assertTrue("A must be forgotten entirely", terminals.terminalStates.value["ws-a"].isNullOrEmpty())
-        assertTrue("B T0 must be open", harness.runtime.isTerminalAlive("ws-b", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-b")
     }
 
     @Test
     fun stoppingEvictedWorkspaceDoesNotTouchActiveWorkspace() = runBlocking {
         assertTrue(start("ws-a") is StartOutcome.Started)
         assertTrue(start("ws-b") is StartOutcome.Started)
-        val root = rootfs()
-        terminals.openTerminal("ws-b", root, "T1", asRoot = false)
-        terminals.openTerminal("ws-b", root, "T2", asRoot = false)
+        openTerminal("ws-b")
+        openTerminal("ws-b")
+        openTerminal("ws-b")
 
         // A stray STOP for the evicted A must not disturb B's terminals.
         assertTrue(manager.requestStop("ws-a"))
@@ -211,7 +233,7 @@ class RuntimeLifecycleManagerTest {
         assertTrue("stop must succeed in either order", stopRes)
         assertTrue("B must start after A's stop settles (either order)", startRes is StartOutcome.Started)
         assertEquals("final active workspace is B", "ws-b", manager.activeWorkspaceId.value)
-        assertTrue(harness.runtime.isTerminalAlive("ws-b", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-b")
     }
 
     @Test
@@ -227,7 +249,8 @@ class RuntimeLifecycleManagerTest {
         stopJob.await()
 
         assertEquals("B settles as the active workspace", "ws-b", manager.activeWorkspaceId.value)
-        assertTrue(harness.runtime.isTerminalAlive("ws-b", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-b")
+        assertFalse("A must be fully stopped", terminals.isWorkspaceSessionLive("ws-a"))
         assertFalse("A must be fully stopped", harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
     }
 
@@ -241,7 +264,7 @@ class RuntimeLifecycleManagerTest {
                     hang.await()
                 }
             }
-            val hangingTerminals = WorkspaceTerminalManager(hangingRuntime, runtimeTrace)
+            val hangingTerminals = WorkspaceTerminalManager(hangingRuntime, runtimeTrace, FakeSettingsRepository())
             val blockingManager = RuntimeLifecycleManager(
                 sessionManager,
                 hangingTerminals,
@@ -253,12 +276,13 @@ class RuntimeLifecycleManagerTest {
             )
 
             assertTrue(blockingManager.requestStart("ws-a", rootfs()) is StartOutcome.Started)
-            assertTrue(hangingTerminals.terminalStates.value["ws-a"]?.isNotEmpty() == true)
+            assertTrue("A's runtime session must be live", hangingTerminals.isWorkspaceSessionLive("ws-a"))
 
             val b = blockingManager.requestStart("ws-b", rootfs())
 
             assertTrue("B must be blocked by the failed A teardown", b is StartOutcome.Blocked)
             assertNull("B must not become active", blockingManager.activeWorkspaceId.value.takeIf { it == "ws-b" })
+            assertTrue("B must not have begun a session", !hangingTerminals.isWorkspaceSessionLive("ws-b"))
             assertTrue("B must not have opened a terminal", hangingTerminals.terminalStates.value["ws-b"].isNullOrEmpty())
             // The gate stays on the failed workspace so a later start/stop retries its teardown.
             assertEquals("ws-a", blockingManager.activeWorkspaceId.value)
@@ -268,7 +292,7 @@ class RuntimeLifecycleManagerTest {
         }
     }
 
-    // ── §1.97/W5 startup recovery sweep (serialized once-per-process) ──
+    // ── startup recovery sweep (serialized once-per-process) ──
 
     private fun seedStaleScope(scope: String) {
         val dir = File(harness.bootstrapManager.prootTmpDir, scope)
@@ -286,9 +310,9 @@ class RuntimeLifecycleManagerTest {
         val a = start("ws-a")
 
         assertTrue("workspace must start normally", a is StartOutcome.Started)
-        assertFalse("stale scope ws-stale/T0 must be swept before the start", File(harness.bootstrapManager.prootTmpDir, "ws-stale/T0").exists())
-        assertFalse("stale scope ws-stale/T1 must be swept before the start", File(harness.bootstrapManager.prootTmpDir, "ws-stale/T1").exists())
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertTrue("a fresh process cannot confirm stale scope ws-stale/T0 is gone — it must be retained", File(harness.bootstrapManager.prootTmpDir, "ws-stale/T0").exists())
+        assertTrue("a fresh process cannot confirm stale scope ws-stale/T1 is gone — it must be retained", File(harness.bootstrapManager.prootTmpDir, "ws-stale/T1").exists())
+        assertLiveWithoutTerminals("ws-a")
         assertEquals("ws-a", manager.activeWorkspaceId.value)
     }
 
@@ -301,9 +325,11 @@ class RuntimeLifecycleManagerTest {
         val first = manager.startupSweep()
         val second = manager.startupSweep()
 
-        assertEquals("first sweep releases the stale scopes", 2, first.releasedScopes)
+        assertEquals("the non-destructive sweep must not release any scope", 0, first.releasedScopes)
+        assertEquals("both unverified scopes must be reported as retained", 2, first.retainedScopes)
         assertEquals(0, first.failures)
         assertEquals("second sweep is a no-op (once per process)", 0, second.releasedScopes)
+        assertEquals(0, second.retainedScopes)
         assertEquals(0, second.staleSocketsCleaned)
     }
 
@@ -316,7 +342,7 @@ class RuntimeLifecycleManagerTest {
                 throw IllegalStateException("sweep exploded")
             }
         }
-        val failingTerminals = WorkspaceTerminalManager(failingRuntime, runtimeTrace)
+        val failingTerminals = WorkspaceTerminalManager(failingRuntime, runtimeTrace, FakeSettingsRepository())
         val failingManager = RuntimeLifecycleManager(sessionManager, failingTerminals, fileManager, runtimeTrace, healthRegistry, wakeLockManager)
 
         val report = failingManager.startupSweep()
@@ -324,7 +350,7 @@ class RuntimeLifecycleManagerTest {
         assertEquals("failure must be represented deterministically", 1, report.failures)
         val a = failingManager.requestStart("ws-a", rootfs())
         assertTrue("a failed sweep must not block a start", a is StartOutcome.Started)
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertTrue(failingTerminals.isWorkspaceSessionLive("ws-a"))
         assertEquals("ws-a", failingManager.activeWorkspaceId.value)
     }
 
@@ -333,14 +359,16 @@ class RuntimeLifecycleManagerTest {
         // Once a workspace is up, the sweep is already done (it ran before the
         // start) — a later sweep call is a no-op that cannot touch the active
         // workspace's live terminal or its fresh PROOT_TMP_DIR scope.
-        val a = start("ws-a") as StartOutcome.Started
+        assertTrue(start("ws-a") is StartOutcome.Started)
+        val terminalId = openTerminal("ws-a")
+        val pid = harness.runtime.getTerminal("ws-a", terminalId)?.pid
 
         val report = manager.startupSweep()
 
         assertEquals(0, report.releasedScopes)
-        assertTrue("active workspace terminal must survive", harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
-        assertTrue("fresh scope must survive the no-op sweep", File(harness.bootstrapManager.prootTmpDir, "ws-a/T0").exists())
-        assertEquals(a.pty.pid, harness.runtime.getTerminal("ws-a", DEFAULT_TERMINAL_ID)?.pid)
+        assertTrue("active workspace terminal must survive", harness.runtime.isTerminalAlive("ws-a", terminalId))
+        assertTrue("fresh scope must survive the no-op sweep", File(harness.bootstrapManager.prootTmpDir, "ws-a/$terminalId").exists())
+        assertEquals(pid, harness.runtime.getTerminal("ws-a", terminalId)?.pid)
     }
 
     @Test
@@ -354,13 +382,14 @@ class RuntimeLifecycleManagerTest {
         val b = startJob.await()
 
         assertTrue("concurrent START must succeed", b is StartOutcome.Started)
-        assertTrue("stale scope must be swept", File(harness.bootstrapManager.prootTmpDir, "ws-stale/T0").exists().not())
-        assertEquals(1, report.releasedScopes)
-        assertTrue(harness.runtime.isTerminalAlive("ws-b", DEFAULT_TERMINAL_ID))
+        assertTrue("stale scope must be retained (never destroyed unverified)", File(harness.bootstrapManager.prootTmpDir, "ws-stale/T0").exists())
+        assertEquals(0, report.releasedScopes)
+        assertEquals(1, report.retainedScopes)
+        assertLiveWithoutTerminals("ws-b")
         assertEquals("ws-b", manager.activeWorkspaceId.value)
     }
 
-    // ── §1.142: the wake lock cannot outlive the workspace ──────────────────
+    // the wake lock cannot outlive the workspace ──────────────────
 
     @Test
     fun stoppingAWorkspaceReleasesItsWakeLock() = runBlocking {
@@ -379,7 +408,7 @@ class RuntimeLifecycleManagerTest {
         start("ws-a")
         wakeLockManager.toggle("ws-a")
 
-        // The eviction path (§1.97's backstop) is a stop the user never asked
+        // The eviction path ('s backstop) is a stop the user never asked
         // for, so it is the easiest one to forget — A's hold must go with A.
         assertTrue(start("ws-b") is StartOutcome.Started)
 
@@ -427,7 +456,7 @@ class RuntimeLifecycleManagerTest {
                     hang.await()
                 }
             }
-            val hangingTerminals = WorkspaceTerminalManager(hangingRuntime, runtimeTrace)
+            val hangingTerminals = WorkspaceTerminalManager(hangingRuntime, runtimeTrace, FakeSettingsRepository())
             val blockingManager = RuntimeLifecycleManager(
                 sessionManager,
                 hangingTerminals,
@@ -444,6 +473,45 @@ class RuntimeLifecycleManagerTest {
 
             assertFalse("a wedged teardown must still release the lock", wakeLock.isHeld())
             hang.complete(Unit)
+        }
+    }
+
+    @Test
+    fun aStopWhoseBudgetFiresDuringACancellationInsulatedTeardownStillSucceeds() {
+        runBlocking {
+            // The real runtime's workspace teardown is cancellation-insulated:
+            // when the lifecycle budget fires mid-teardown, the cleanup still
+            // runs to completion. The stop must report success in that case —
+            // reporting Error would leave a fully cleaned workspace unusable and
+            // block WorkspaceDeleter. A genuinely wedged teardown (previous
+            // test) still fails because it never reaches completion.
+            val slowRuntime = object : ContainerRuntime by harness.runtime {
+                override suspend fun closeWorkspaceSessions(workspaceId: String) {
+                    withContext(NonCancellable) { delay(400) }
+                }
+            }
+            val slowTerminals = WorkspaceTerminalManager(slowRuntime, runtimeTrace, FakeSettingsRepository())
+            val slowManager = RuntimeLifecycleManager(
+                sessionManager,
+                slowTerminals,
+                fileManager,
+                runtimeTrace,
+                healthRegistry,
+                wakeLockManager,
+                teardownTimeoutMs = 100L
+            )
+            assertTrue(slowManager.requestStart("ws-a", rootfs()) is StartOutcome.Started)
+
+            assertTrue(
+                "cleanup that completes after the budget fired must still be a successful stop",
+                slowManager.requestStop("ws-a")
+            )
+            assertEquals(
+                "the workspace must be Stopped, not Error",
+                RuntimeState.Stopped,
+                sessionManager.getState("ws-a")
+            )
+            assertNull("the gate must be released", slowManager.activeWorkspaceId.value)
         }
     }
 
@@ -485,54 +553,30 @@ class RuntimeLifecycleManagerTest {
         assertNull(wakeLockManager.hold.value)
     }
 
-    // ── §1.165: requestStart re-entrancy (phantom second terminal / SIGKILL) ──
+    // ── / Part 16.1: requestStart re-entrancy, with no terminal as evidence ──
 
     /**
-     * The reported race, driven at this layer: two rapid starts for the SAME
-     * workspace. The transition mutex always made them sequential, so the second
-     * one ran the entire start body against a workspace that already had a live
-     * session — allocating a fresh id (correctly! the allocator must not reuse a
-     * live one) and opening a *second* terminal beside the healthy first. That
-     * extra terminal is the phantom.
+     * Two rapid starts for the SAME workspace. The transition mutex makes them
+     * sequential; the second must be recognised as re-entrant from *runtime*
+     * state alone — there is no terminal whose PTY could prove the workspace is
+     * running, because starting opens none.
      */
     @Test
-    fun twoConcurrentStartsOfTheSameWorkspaceOpenExactlyOneTerminal() = runBlocking {
+    fun twoConcurrentStartsOfTheSameWorkspaceBeginExactlyOneSession() = runBlocking {
         val first = async { start("ws-a") }
         val second = async { start("ws-a") }
-        val a = first.await()
-        val b = second.await()
+        val outcomes = listOf(first.await(), second.await())
 
-        val outcomes = listOf(a, b)
-        assertEquals(
-            "exactly one of the two concurrent starts may actually start: $outcomes",
-            1,
-            outcomes.count { it is StartOutcome.Started }
-        )
-        assertEquals(
-            "the other must be recognised as re-entrant: $outcomes",
-            1,
-            outcomes.count { it is StartOutcome.AlreadyStarted }
-        )
-        assertEquals(
-            "no phantom second terminal: the workspace must have exactly one",
-            1,
-            terminals.terminalStates.value["ws-a"]?.size
-        )
-        assertTrue("the one terminal must be T0", terminals.terminalStates.value["ws-a"]?.containsKey(DEFAULT_TERMINAL_ID) == true)
-        assertFalse("T1 must never have been opened", harness.runtime.isTerminalAlive("ws-a", "T1"))
-        assertTrue("the live terminal must be T0", harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertEquals("exactly one real start: $outcomes", 1, outcomes.count { it is StartOutcome.Started })
+        assertEquals("the other is re-entrant: $outcomes", 1, outcomes.count { it is StartOutcome.AlreadyStarted })
+        assertLiveWithoutTerminals("ws-a")
+        assertEquals("a re-entrant start must not mint a second epoch", 1L, terminals.sessionEpoch("ws-a"))
+        assertEquals("no pty at all", 0, harness.createCalls.size)
     }
 
-    /**
-     * The duplicate must hand back the *incumbent's* pty and the *incumbent's*
-     * generation. Both matter: the pty so a caller can still resolve the session
-     * it asked for, and the generation so the duplicate's own unwind cannot pass
-     * the §P0 `isCurrentSession` guard on behalf of a session it did not start
-     * (that pass is what let a duplicate call `closeWorkspace` on a live process
-     * group — the SIGKILL).
-     */
+    /** The duplicate must carry the *incumbent's* generation and not bump it. */
     @Test
-    fun aReEntrantStartReturnsTheIncumbentPtyAndGenerationWithoutBumpingIt() = runBlocking {
+    fun aReEntrantStartReturnsTheIncumbentGenerationWithoutBumpingIt() = runBlocking {
         val started = start("ws-a") as StartOutcome.Started
         val generationAfterFirst = manager.currentGeneration("ws-a")
 
@@ -540,50 +584,39 @@ class RuntimeLifecycleManagerTest {
 
         assertTrue("a duplicate start must be AlreadyStarted, was $duplicate", duplicate is StartOutcome.AlreadyStarted)
         duplicate as StartOutcome.AlreadyStarted
-        assertEquals("the duplicate must resolve the incumbent's pty", started.pty.id, duplicate.pty.id)
         assertEquals("the duplicate must carry the incumbent's generation", started.generation, duplicate.generation)
         assertEquals(
             "a duplicate must NOT bump the generation — that would invalidate the live session's own unwind",
             generationAfterFirst,
             manager.currentGeneration("ws-a")
         )
-        assertTrue(
-            "the incumbent must still own the generation guard",
-            manager.isCurrentSession("ws-a", started.generation)
-        )
+        assertTrue("the incumbent must still own the generation guard", manager.isCurrentSession("ws-a", started.generation))
     }
 
-    /** A duplicate start must not disturb the session it duplicates in any way. */
+    /** A duplicate start must not disturb the session — or any terminal — in any way. */
     @Test
-    fun aReEntrantStartLeavesTheLiveSessionUntouched() = runBlocking {
-        val started = start("ws-a") as StartOutcome.Started
-        // Promote to Running like the supervisor does, so the guard is exercised
-        // in the state a double-tap actually hits.
-        sessionManager.updateState("ws-a", RuntimeState.Running(started.pty.pid, java.time.Instant.now()))
+    fun aReEntrantStartLeavesTheLiveSessionUntouchedAndCreatesNoTerminal() = runBlocking {
+        start("ws-a")
+        // Promote to Running like the supervisor does (no workspace pid any more).
+        sessionManager.updateState("ws-a", RuntimeState.Running(RuntimeState.Running.NO_PROCESS, java.time.Instant.now()))
         val sessionBefore = sessionManager.getSession("ws-a")
 
         assertTrue(start("ws-a") is StartOutcome.AlreadyStarted)
-
-        assertTrue("the live pty must survive a duplicate start", harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
-        assertEquals("the pty must be the same object", started.pty.pid, harness.runtime.getTerminal("ws-a", DEFAULT_TERMINAL_ID)?.pid)
+        assertTrue("re-entering a running workspace must not create a terminal", terminals.terminalStates.value["ws-a"].isNullOrEmpty())
+        assertEquals(0, harness.createCalls.size)
         assertTrue(
             "a duplicate must not reset Running back to Starting",
             sessionManager.getState("ws-a") is RuntimeState.Running
         )
         assertEquals("the session record must not be re-created", sessionBefore, sessionManager.getSession("ws-a"))
         assertEquals("the gate must be unchanged", "ws-a", manager.activeWorkspaceId.value)
-        assertEquals(
-            "the allocator must not have been consumed by the duplicate",
-            "T1",
-            terminals.nextTerminalId("ws-a")
-        )
+        assertEquals("the allocator must not have been consumed", "T0", terminals.nextTerminalId("ws-a"))
     }
 
     /**
      * The guard must not become a lock-out. Every state a start legitimately
-     * recovers from — Stopped, Error, and a session whose pty died — must still
-     * start. This is the difference between guarding a duplicate and breaking
-     * restart.
+     * recovers from — Stopped, Error and a session that was torn down — must
+     * still start.
      */
     @Test
     fun aStoppedWorkspaceStillStarts() = runBlocking {
@@ -593,7 +626,8 @@ class RuntimeLifecycleManagerTest {
         val restarted = start("ws-a")
 
         assertTrue("a stopped workspace must be startable again, was $restarted", restarted is StartOutcome.Started)
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-a")
+        assertEquals("a new session has a new epoch", 2L, terminals.sessionEpoch("ws-a"))
     }
 
     @Test
@@ -606,29 +640,30 @@ class RuntimeLifecycleManagerTest {
         assertTrue("an errored workspace must be startable again, was $restarted", restarted is StartOutcome.Started)
     }
 
+    /**
+     * Replaces "a workspace whose guest died still starts": with no persistent
+     * guest process, the runtime-level equivalent of a dead session is one whose
+     * end signal fired (intentional teardown) while the state record lingers.
+     */
     @Test
-    fun aWorkspaceWhoseGuestDiedStillStarts() = runBlocking {
+    fun aWorkspaceWhoseRuntimeSessionEndedStillStarts() = runBlocking {
         val started = start("ws-a") as StartOutcome.Started
-        sessionManager.updateState("ws-a", RuntimeState.Running(started.pty.pid, java.time.Instant.now()))
-        // The state still says Running, the session record still exists, but the
-        // guest is gone. Treating that as "already started" would make one dead
-        // guest a permanently unstartable workspace.
-        (started.pty as ControllableStubPtySession).completeExit(137)
+        sessionManager.updateState("ws-a", RuntimeState.Running(RuntimeState.Running.NO_PROCESS, java.time.Instant.now()))
+        // The state still says Running and the session record exists, but the
+        // runtime session was closed underneath it. That is not "already started".
+        terminals.closeWorkspace("ws-a")
 
         val restarted = start("ws-a")
 
-        assertTrue("a dead guest must not lock the workspace out, was $restarted", restarted is StartOutcome.Started)
+        assertTrue("an ended session must not lock the workspace out, was $restarted", restarted is StartOutcome.Started)
         assertTrue(
             "the restart must mint a NEW generation",
             restarted is StartOutcome.Started && restarted.generation > started.generation
         )
+        assertLiveWithoutTerminals("ws-a")
     }
 
-    /**
-     * The guard is per-workspace, so it cannot leak across workspaces: starting B
-     * while A is live is the legitimate eviction path (§1.97/W4), not a duplicate,
-     * and must keep working exactly as before.
-     */
+    /** The guard is per-workspace: starting B while A is live is eviction, not a duplicate. */
     @Test
     fun theReEntrancyGuardDoesNotAffectADifferentWorkspace() = runBlocking {
         assertTrue(start("ws-a") is StartOutcome.Started)
@@ -638,73 +673,335 @@ class RuntimeLifecycleManagerTest {
         assertTrue("starting a DIFFERENT workspace is never re-entrant, was $b", b is StartOutcome.Started)
         assertStopped("ws-a")
         assertEquals("ws-b", manager.activeWorkspaceId.value)
-        assertTrue(harness.runtime.isTerminalAlive("ws-b", DEFAULT_TERMINAL_ID))
+        assertLiveWithoutTerminals("ws-b")
     }
 
-    /**
-     * The legitimate multi-terminal case is untouched: the guard sits on the
-     * workspace-*start* path only, so opening extra terminals through the normal
-     * allocator + [WorkspaceTerminalManager.openTerminal] route (what the UI's
-     * "new terminal" does through [RuntimeBinder]) still works after a duplicate
-     * start was refused.
-     */
+    /** Explicit terminals open after a re-entrant start was refused, up to the limit. */
     @Test
-    fun explicitExtraTerminalsStillOpenAfterAReEntrantStartIsRefused() = runBlocking {
+    fun explicitTerminalsStillOpenAfterAReEntrantStartIsRefused() = runBlocking {
         assertTrue(start("ws-a") is StartOutcome.Started)
         assertTrue(start("ws-a") is StartOutcome.AlreadyStarted)
 
-        val root = rootfs()
-        val t1 = terminals.nextTerminalId("ws-a")
-        terminals.openTerminal("ws-a", root, t1, asRoot = false)
-        val t2 = terminals.nextTerminalId("ws-a")
-        terminals.openTerminal("ws-a", root, t2, asRoot = false)
+        val ids = (1..3).map { openTerminal("ws-a") }
 
-        assertEquals("the user's own terminals must still open", listOf("T1", "T2"), listOf(t1, t2))
+        assertEquals("the user's own terminals open from T0", listOf("T0", "T1", "T2"), ids)
         assertEquals(3, terminals.terminalStates.value["ws-a"]?.size)
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", DEFAULT_TERMINAL_ID))
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", "T1"))
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", "T2"))
+        ids.forEach { assertTrue(harness.runtime.isTerminalAlive("ws-a", it)) }
     }
 
     /**
-     * A workspace whose T0 was closed and replaced (§1.106 never-zero-terminals)
-     * is still *started* — the guard resolves the last-active terminal, not a
-     * hardcoded T0, so a replacement session is not mistaken for a dead one.
+     * Part 16.1 / 19.5: closing EVERY terminal must not look like "the
+     * workspace is gone". A re-entrant start still recognises the session, no
+     * duplicate start happens and generation tracking is untouched.
      */
     @Test
-    fun aWorkspaceWhoseT0WasReplacedIsStillRecognisedAsStarted() = runBlocking {
+    fun closingEveryTerminalDoesNotAffectRecognitionOfARunningWorkspace() = runBlocking {
         val started = start("ws-a") as StartOutcome.Started
-        sessionManager.updateState("ws-a", RuntimeState.Running(started.pty.pid, java.time.Instant.now()))
-        val replacementId = terminals.closeTerminal("ws-a", DEFAULT_TERMINAL_ID)
-        assertEquals("closing the only terminal must open a replacement", "T1", replacementId)
+        sessionManager.updateState("ws-a", RuntimeState.Running(RuntimeState.Running.NO_PROCESS, java.time.Instant.now()))
+        val t0 = openTerminal("ws-a")
+        val t1 = openTerminal("ws-a")
+        terminals.closeTerminal("ws-a", t0)
+        terminals.closeTerminal("ws-a", t1)
+        assertEquals(0, terminals.terminalCount("ws-a"))
 
         val duplicate = start("ws-a")
 
-        assertTrue("the replaced session is still a session, was $duplicate", duplicate is StartOutcome.AlreadyStarted)
-        assertEquals(
-            "still exactly one terminal — no phantom",
-            1,
-            terminals.terminalStates.value["ws-a"]?.size
-        )
-        assertTrue(harness.runtime.isTerminalAlive("ws-a", "T1"))
+        assertTrue("zero terminals is still a running workspace, was $duplicate", duplicate is StartOutcome.AlreadyStarted)
+        assertEquals("ws-a", manager.activeWorkspaceId.value)
+        assertEquals("generation tracking is untouched", started.generation, manager.currentGeneration("ws-a"))
+        assertTrue(manager.isCurrentSession("ws-a", started.generation))
+        assertTrue(sessionManager.getState("ws-a") is RuntimeState.Running)
+        assertTrue("no terminal was conjured", terminals.terminalStates.value["ws-a"].isNullOrEmpty())
+        assertTrue(terminals.isWorkspaceSessionLive("ws-a"))
+    }
+
+    /** Stopping a workspace that has zero terminals performs the complete teardown. */
+    @Test
+    fun stoppingAWorkspaceWithZeroTerminalsTearsItDownCompletely() = runBlocking {
+        start("ws-a")
+        assertLiveWithoutTerminals("ws-a")
+
+        assertTrue(manager.requestStop("ws-a"))
+
+        assertNull(manager.activeWorkspaceId.value)
+        assertStopped("ws-a")
     }
 
     /** Many simultaneous starts collapse to one session, not N. */
     @Test
-    fun tenConcurrentStartsOfTheSameWorkspaceOpenOneTerminal() = runBlocking {
+    fun tenConcurrentStartsOfTheSameWorkspaceBeginOneSession() = runBlocking {
         val outcomes = (1..10).map { async { start("ws-a") } }.map { it.await() }
 
-        assertEquals(
-            "exactly one real start out of ten: $outcomes",
-            1,
-            outcomes.count { it is StartOutcome.Started }
-        )
+        assertEquals("exactly one real start out of ten: $outcomes", 1, outcomes.count { it is StartOutcome.Started })
         assertEquals(9, outcomes.count { it is StartOutcome.AlreadyStarted })
-        assertEquals(1, terminals.terminalStates.value["ws-a"]?.size)
+        assertLiveWithoutTerminals("ws-a")
         assertEquals(
             "all duplicates must report the one real generation",
             setOf(manager.currentGeneration("ws-a")),
             outcomes.map { it.generation }.toSet()
         )
+    }
+
+    /**
+     * 2026-12-07 (workspace stop lifecycle) — the stop budget must exceed the
+     * bounded teardown, so a healthy stop is never reported as a failure.
+     *
+     * The old 3 s budget was smaller than the teardown's own per-phase bounds
+     * (daemon grace + hard limit alone is 5 s), so a workspace with a desktop
+     * daemon deterministically ended in `RuntimeState.Error` even though the
+     * stop was healthy. That also made `WorkspaceDeleter` refuse a perfectly
+     * safe delete.
+     */
+    @Test
+    fun aHealthyStopThatOutlivesTheOldThreeSecondBoundStillSucceeds() = runBlocking {
+        val slowRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeWorkspaceSessions(workspaceId: String) {
+                delay(3_200)
+            }
+        }
+        val slowTerminals = WorkspaceTerminalManager(slowRuntime, runtimeTrace, FakeSettingsRepository())
+        val slowManager = RuntimeLifecycleManager(
+            sessionManager,
+            slowTerminals,
+            fileManager,
+            runtimeTrace,
+            healthRegistry,
+            wakeLockManager
+        )
+
+        assertTrue(slowManager.requestStart("ws-a", rootfs()) is StartOutcome.Started)
+
+        assertTrue(
+            "a healthy 3.2 s teardown must not be treated as a failed stop",
+            slowManager.requestStop("ws-a")
+        )
+        assertEquals("a completed teardown must report Stopped", RuntimeState.Stopped, sessionManager.getState("ws-a"))
+        assertNull("the gate must be released", slowManager.activeWorkspaceId.value)
+    }
+
+
+    /**
+     * an unconfirmed stop must fail closed — retain Stopping, session,
+     * terminal records, marker and active gate, isolate the workspace and
+     * refuse later starts until an explicit retry confirms teardown.
+     */
+    @Test
+    fun aFailedStopRetainsStoppingSessionMarkerAndGateUntilAConfirmedRetry() = runBlocking {
+        var failTeardown = true
+        val toggleRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeWorkspaceSessions(workspaceId: String) {
+                if (failTeardown) {
+                    throw com.fem.linexa.service.runtime.container.ShutdownIncompleteException(
+                        "simulated unconfirmed teardown for $workspaceId"
+                    )
+                }
+                harness.runtime.closeWorkspaceSessions(workspaceId)
+            }
+        }
+        val terminals = WorkspaceTerminalManager(toggleRuntime, runtimeTrace, FakeSettingsRepository())
+        val manager = RuntimeLifecycleManager(
+            sessionManager, terminals, fileManager, runtimeTrace, healthRegistry, wakeLockManager
+        )
+        assertTrue(manager.requestStart("ws-a", rootfs()) is StartOutcome.Started)
+        val terminalId = terminals.openNewTerminal("ws-a", rootfs())
+        File(fileManager.getWorkspaceBasePath("ws-a"), RuntimeLifecycleManager.SHUTDOWN_MARKER).writeText("ws-a pending")
+
+        assertFalse("an unconfirmed stop must report failure", manager.requestStop("ws-a"))
+
+        assertEquals("an unconfirmed stop must keep Stopping", RuntimeState.Stopping, sessionManager.getState("ws-a"))
+        assertNotNull("the session record must be retained", sessionManager.getSession("ws-a"))
+        assertTrue("the session must remain live", terminals.isWorkspaceSessionLive("ws-a"))
+        assertEquals("the terminal record must be retained", 1, terminals.terminalCount("ws-a"))
+        assertTrue(
+            "the marker must be retained until teardown is confirmed",
+            File(fileManager.getWorkspaceBasePath("ws-a"), RuntimeLifecycleManager.SHUTDOWN_MARKER).exists()
+        )
+        assertEquals("the active gate must be retained", "ws-a", manager.activeWorkspaceId.value)
+
+        // A start for an unrelated workspace is blocked because the active
+        // workspace's teardown could not be confirmed (and is isolated).
+        val blocked = manager.requestStart("ws-b", rootfs())
+        assertTrue("start must be blocked by the unconfirmed teardown, was $blocked", blocked is StartOutcome.Blocked)
+        assertFalse("ws-b must not have started", terminals.isWorkspaceSessionLive("ws-b"))
+
+        // A confirmed retry completes the teardown and releases all state.
+        failTeardown = false
+        assertTrue("a confirmed retry must succeed", manager.requestStop("ws-a"))
+        assertEquals(RuntimeState.Stopped, sessionManager.getState("ws-a"))
+        assertNull("the session must be removed after confirmation", sessionManager.getSession("ws-a"))
+        assertFalse("the session must not stay live", terminals.isWorkspaceSessionLive("ws-a"))
+        assertEquals("the terminal slot must be released", 0, terminals.terminalCount("ws-a"))
+        assertFalse(
+            "a confirmed stop must clear the marker",
+            File(fileManager.getWorkspaceBasePath("ws-a"), RuntimeLifecycleManager.SHUTDOWN_MARKER).exists()
+        )
+        assertNull("the gate must clear", manager.activeWorkspaceId.value)
+        assertTrue("the isolated workspace must be startable again", manager.requestStart("ws-a", rootfs()) is StartOutcome.Started)
+        assertTrue("the fresh terminal slot is available", terminals.terminalCount("ws-a") == 0)
+        assertEquals("cleanup for terminal $terminalId", 0, terminals.terminalCount("ws-a"))
+    }
+
+    /**
+     * shutdown must propagate unconfirmed workspace teardown rather than
+     * reporting a clean service stop; the gate is retained for retry and the
+     * wake lock is still released in `finally`.
+     */
+    @Test
+    fun shutdownPropagatesUnconfirmedTeardownAndRetainsGateButReleasesWakeLock() = runBlocking {
+        val failingRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeWorkspaceSessions(workspaceId: String) {
+                throw com.fem.linexa.service.runtime.container.ShutdownIncompleteException(
+                    "simulated unconfirmed service teardown for $workspaceId"
+                )
+            }
+        }
+        val terminals = WorkspaceTerminalManager(failingRuntime, runtimeTrace, FakeSettingsRepository())
+        val manager = RuntimeLifecycleManager(
+            sessionManager, terminals, fileManager, runtimeTrace, healthRegistry, wakeLockManager
+        )
+        assertTrue(manager.requestStart("ws-a", rootfs()) is StartOutcome.Started)
+        wakeLockManager.toggle("ws-a")
+        assertTrue(wakeLock.isHeld())
+
+        val failure = runCatching { manager.shutdown() }.exceptionOrNull()
+
+        assertTrue(
+            "shutdown must propagate ShutdownIncompleteException, got $failure",
+            failure is com.fem.linexa.service.runtime.container.ShutdownIncompleteException
+        )
+        assertEquals("the unconfirmed workspace must stay Stopping", RuntimeState.Stopping, sessionManager.getState("ws-a"))
+        assertNotNull("its session record must be retained", sessionManager.getSession("ws-a"))
+        assertEquals("the active gate must be retained for a retry", "ws-a", manager.activeWorkspaceId.value)
+        assertFalse("shutdown must still release the wake lock in finally", wakeLock.isHeld())
+    }
+
+    /**
+     * an unconfirmed startup marker isolates only the marked workspace;
+     * an unrelated workspace remains startable and a failed stop of the active
+     * workspace retains its gate.
+     */
+    @Test
+    fun aPendingMarkerWorkspaceIsIsolatedWhileAnUnrelatedWorkspaceStarts() = runBlocking {
+        // Complete the once-per-process sweep before seeding a marker so the
+        // marker represents a previous process's crash (discovered at startup).
+        manager.startupSweep()
+        val markedDir = fileManager.getWorkspaceBasePath("ws-marked")
+        markedDir.mkdirs()
+        File(markedDir, RuntimeLifecycleManager.SHUTDOWN_MARKER).writeText("ws-marked pending")
+
+        // A fresh manager over the same files discovers/isolates the marker.
+        val fresh = RuntimeLifecycleManager(
+            sessionManager, terminals, fileManager, runtimeTrace, healthRegistry, wakeLockManager
+        )
+        fresh.startupSweep()
+
+        val blocked = fresh.requestStart("ws-marked", rootfs())
+        assertTrue("the unresolved marked workspace must be blocked, was $blocked", blocked is StartOutcome.Blocked)
+        assertNull("it must not take the gate", fresh.activeWorkspaceId.value)
+        assertTrue(
+            "its marker must be preserved",
+            File(fileManager.getWorkspaceBasePath("ws-marked"), RuntimeLifecycleManager.SHUTDOWN_MARKER).exists()
+        )
+
+        val started = fresh.requestStart("ws-b", rootfs())
+        assertTrue("an unrelated workspace must remain startable, was $started", started is StartOutcome.Started)
+        assertEquals("ws-b", fresh.activeWorkspaceId.value)
+
+        // Explicit confirmed stop of the marked workspace clears it and allows a
+        // later start; ws-b stays alive because it is the active workspace.
+        assertTrue("stopping the marked workspace must confirm its teardown", fresh.requestStop("ws-marked"))
+        assertFalse(
+            "the confirmed stop must clear the marker",
+            File(fileManager.getWorkspaceBasePath("ws-marked"), RuntimeLifecycleManager.SHUTDOWN_MARKER).exists()
+        )
+        assertEquals("the unrelated active workspace must be untouched", "ws-b", fresh.activeWorkspaceId.value)
+        assertTrue("ws-b must still be live", terminals.isWorkspaceSessionLive("ws-b"))
+    }
+
+    private fun addFakeProcProcess(
+        procRoot: File,
+        pid: Int,
+        ppid: Int = 1,
+        pgrp: Int = pid,
+        startTimeTicks: Long = 100L
+    ) {
+        val dir = File(procRoot, pid.toString())
+        require(dir.mkdirs()) { "could not create fake /proc row $dir" }
+        val stat = listOf(
+            pid, "(proot)", 'S', ppid, pgrp, pid, 0, 4194304, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            20, 0, 1, 0, startTimeTicks, 0
+        ).joinToString(" ")
+        File(dir, "stat").writeText(stat)
+        File(dir, "status").writeText("Name:\tproot\nUid:\t1000\t1000\t1000\t1000\nTracerPid:\t0\n")
+    }
+
+    /**
+     *  validation gap: service teardown against a REAL unresolved runtime
+     * cleanup (an unkillable fake `/proc` tree) must retain `Stopping`, the
+     * session, terminal slot, scratch scope and active gate; it must never
+     * report `Stopped` until a retry confirms teardown.
+     */
+    @Test
+    fun shutdownWithRealUnresolvedRuntimeCleanupRetainsStoppingUntilConfirmedRetry() = runBlocking {
+        val procRoot = tmp.newFolder("proc-shutdown")
+        addFakeProcProcess(procRoot, 4000)
+        harness.ptyFactory.identityForPid = {
+            ProcessIdentity(pid = 4000, startTimeTicks = 100, processGroupId = 4000)
+        }
+        var nowMs = 0L
+        harness.runtime.processTerminatorForTest = ProcessTreeTerminator(
+            expectedUid = null,
+            sender = ProcessSignalSender { _, _ -> true },
+            procRoot = procRoot,
+            clockMs = { nowMs },
+            sleep = { nowMs += 100 },
+            selfPid = 999_999
+        )
+        val rootfs = rootfs()
+        assertTrue(manager.requestStart("ws-a", rootfs) is StartOutcome.Started)
+        val terminalId = terminals.openNewTerminal("ws-a", rootfs)
+        val scratch = File(harness.bootstrapManager.prootTmpDir, "ws-a/$terminalId")
+        val sentinel = File(scratch, "shutdown-sentinel")
+        sentinel.writeText("retained")
+        wakeLockManager.toggle("ws-a")
+        assertTrue(wakeLock.isHeld())
+
+        val failure = runCatching { manager.shutdown() }.exceptionOrNull()
+
+        assertTrue(
+            "shutdown must propagate the unresolved runtime cleanup, got $failure",
+            failure is ShutdownIncompleteException
+        )
+        assertEquals(
+            "an unconfirmed service shutdown must not report Stopped",
+            RuntimeState.Stopping,
+            sessionManager.getState("ws-a")
+        )
+        assertNotNull("the session record must be retained", sessionManager.getSession("ws-a"))
+        assertTrue("the workspace session must stay live", terminals.isWorkspaceSessionLive("ws-a"))
+        assertEquals("the terminal slot must be retained", 1, terminals.terminalCount("ws-a"))
+        assertTrue(
+            "the runtime PTY must remain alive",
+            harness.runtime.isTerminalAlive("ws-a", terminalId)
+        )
+        assertEquals("the active gate must be retained", "ws-a", manager.activeWorkspaceId.value)
+        assertTrue("the scratch scope must be retained", scratch.exists())
+        assertTrue("the scratch sentinel must be retained", sentinel.exists())
+        assertFalse("shutdown must still release the wake lock in finally", wakeLock.isHeld())
+
+        // Confirm the tree is gone and retry the same service shutdown.
+        File(procRoot, "4000").deleteRecursively()
+        runCatching { manager.shutdown() }.getOrThrow()
+
+        assertEquals(RuntimeState.Stopped, sessionManager.getState("ws-a"))
+        assertNull("the session must be removed after confirmation", sessionManager.getSession("ws-a"))
+        assertFalse("the workspace session must not stay live", terminals.isWorkspaceSessionLive("ws-a"))
+        assertEquals("the terminal slot must be released", 0, terminals.terminalCount("ws-a"))
+        assertFalse(
+            "the runtime PTY must be destroyed after confirmation",
+            harness.runtime.isTerminalAlive("ws-a", terminalId)
+        )
+        assertNull("the gate must clear", manager.activeWorkspaceId.value)
+        assertFalse("the confirmed retry must release the scratch scope", scratch.exists())
     }
 }

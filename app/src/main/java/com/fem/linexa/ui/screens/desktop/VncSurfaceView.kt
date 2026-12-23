@@ -19,19 +19,19 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * §1.125 — the `View` that gives the Android IME somewhere to send text, and
+ * the `View` that gives the Android IME somewhere to send text, and
  * draws the remote framebuffer.
  *
  * This exists because a Compose `Box` cannot receive soft-keyboard input. The
- * pre-§1.125 viewer was `focusable()` with an `onKeyEvent` modifier, which handles
+ * pre- viewer was `focusable` with an `onKeyEvent` modifier, which handles
  * *hardware* key events only: an IME needs a `View` that returns true from
  * [onCheckIsTextEditor] and supplies an [InputConnection] from
  * [onCreateInputConnection]. Without one, `showSoftInput` is a no-op and every
  * character an on-screen keyboard commits is dropped by the platform before any
- * Compose code runs. The same reason `TerminalView` (§1.20) is an `AndroidView`
+ * Compose code runs. The same reason `TerminalView` is an `AndroidView`
  * rather than a Compose surface.
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.125):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Text arrives as text; keys arrive as keys.** [InputConnection.commitText]
  *   routes through [VncTextInput]/[XKeysyms.unicodeKeysym] (the character's own
@@ -44,7 +44,7 @@ import java.util.concurrent.Executors
  *
  * - **A press/release pair is always emitted, per keysym.** A VNC server treats a
  *   missing release as a key held down, so a dropped release wedges the remote
- *   session on that key — the same defect §1.79 fixed for hardware keys, which is
+ *  session on that key — the same defect fixed for hardware keys, which is
  *   trivially reintroducible on a new input path.
  *
  * - **The `InputType` is deliberately plain and unlearning.** `TYPE_NULL` would
@@ -58,7 +58,7 @@ import java.util.concurrent.Executors
  * - **Drawing stays here rather than in Compose.** Once the view exists for input,
  *   having Compose draw the framebuffer and this view own focus would mean two
  *   components with two coordinate systems for one surface — the exact drift
- *   §1.114 removed between the screen's hardcoded port and the ViewModel's. The
+ *  removed between the screen's hardcoded port and the ViewModel's. The
  *   contain-scale maths is shared with pointer translation by construction here,
  *   so a tap lands where it was drawn.
  */
@@ -79,10 +79,10 @@ internal class VncSurfaceView(
     private var bitmap: Bitmap? = null
 
     /**
-     * §1.150 — the off-screen bitmap the pixel copy writes into.
+     * the off-screen bitmap the pixel copy writes into.
      *
      * The copy ([Bitmap.setPixels], up to 8.3 MB on a 1920×1080 desktop) is the
-     * cost §1.147 identified and left on Main. Moving it off Main is only safe if
+     * cost identified and left on Main. Moving it off Main is only safe if
      * the bitmap being written is *not* the one the draw is reading, hence two
      * buffers: the upload thread owns this one exclusively from the moment a frame
      * is dispatched until the swap that promotes it, and the promotion happens on
@@ -92,6 +92,7 @@ internal class VncSurfaceView(
 
     private var frameWidth = 0
     private var frameHeight = 0
+    private var bufferedRgb565 = false
     private var uploadedGeneration = -1L
 
     private val destRect = Rect()
@@ -100,7 +101,7 @@ internal class VncSurfaceView(
         isFocusable = true
         isFocusableInTouchMode = true
         // The desktop is the reason the screen is open; letting it sleep mid-session
-        // is the same call TerminalView makes (§1.20).
+        // is the same call TerminalView makes.
         keepScreenOn = true
         setBackgroundColor(android.graphics.Color.BLACK)
     }
@@ -189,7 +190,7 @@ internal class VncSurfaceView(
 
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
                 if (text == null) return true
-                // §1.138: diffed against the composing region rather than typed
+                // diffed against the composing region rather than typed
                 // outright. An IME commits the region it has been showing, so
                 // typing it again duplicated the whole word.
                 emit(composing.commit(text))
@@ -197,8 +198,8 @@ internal class VncSurfaceView(
             }
 
             /**
-             * §1.138 — a composing update is the **entire** current region, not the
-             * new characters. Typing it verbatim (the §1.125 behaviour) sent
+             * a composing update is the **entire** current region, not the
+             * new characters. Typing it verbatim (the behaviour) sent
              * `hhehelhellhello` for `hello` on every predictive or CJK keyboard.
              * [VncComposingText] converts it to the minimal BackSpace/type
              * sequence that leaves the remote buffer holding [text].
@@ -220,7 +221,7 @@ internal class VncSurfaceView(
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                // §1.138: `beforeLength` is in UTF-16 chars, and one BackSpace
+                // `beforeLength` is in UTF-16 chars, and one BackSpace
                 // deletes a whole character — so deleting an emoji asked for 2 and
                 // would have eaten the character before it as well.
                 repeat(composing.retract(beforeLength)) { onKeysym(XKeysyms.BACKSPACE) }
@@ -259,7 +260,7 @@ internal class VncSurfaceView(
         }
     }
 
-    /** §1.138 — tracks the composing region so an update types only its delta. */
+    /** tracks the composing region so an update types only its delta. */
     private val composing = VncComposingText()
 
     /** Retract-then-type, in that order: typing first would delete what was sent. */
@@ -272,7 +273,7 @@ internal class VncSurfaceView(
     /**
      * Opens the soft keyboard on this view, or closes it if it is already up.
      *
-     * §1.138: the fullscreen desktop hides the app bar, so the only pre-Phase-8
+     * the fullscreen desktop hides the app bar, so the only pre-Phase-8
      * way to raise the IME was to tap the surface — which also left-clicks the
      * remote desktop, and there was no way to *dismiss* the keyboard without one
      * either. The overlay control calls this instead.
@@ -311,7 +312,7 @@ internal class VncSurfaceView(
     /**
      * Hardware key press/release are forwarded separately (not as a pair) so a
      * held-down key repeats and a held modifier actually modifies — which is the
-     * §1.79 behaviour. Set by [VncViewer].
+     *  behaviour. Set by [VncViewer].
      */
     var onKeyDownKeysym: (Int) -> Unit = {}
     var onKeyUpKeysym: (Int) -> Unit = {}
@@ -322,24 +323,24 @@ internal class VncSurfaceView(
      * The newest frame not yet handed to the upload thread, or null when the view
      * is up to date.
      *
-     * §1.147 introduced this slot to *coalesce*: `VncClient` publishes one frame per
+     *  introduced this slot to *coalesce*: `VncClient` publishes one frame per
      * RFB FramebufferUpdate, which an X server emits as fast as the socket drains,
-     * and pre-§1.147 every one of them paid for a full-framebuffer upload plus an
+     * and pre- every one of them paid for a full-framebuffer upload plus an
      * `invalidate()` on Main. Keeping only the newest is what collapses a burst into
      * one upload. Nothing is dropped visually — every frame shares the same live
      * `pixels` array ([VncFrame]), so the newest frame's upload already carries the
      * older ones' pixels, and the dirty region they contributed stays in the union
      * until it is acknowledged ([VncDirtyRegion]).
      *
-     * §1.152 — the coalescing is now done by [uploadInFlight] alone, and the
-     * `Choreographer` frame callback §1.147 added has been **removed**. It was
+     * the coalescing is now done by [uploadInFlight] alone, and the
+     * `Choreographer` frame callback added has been **removed**. It was
      * costing a whole extra display frame of latency on every update, for a
-     * coalescing guarantee §1.150 had already made redundant:
+     * coalescing guarantee had already made redundant:
      *
      * - `postFrameCallback` runs in the ANIMATION phase of a vsync, *before* that
-     *   vsync's traversal. While §1.147 copied inline, that ordering was the point:
+     *  vsync's traversal. While copied inline, that ordering was the point:
      *   copy, `invalidate()`, and the traversal later in the same frame drew the
-     *   result. §1.150 then moved the copy to a worker thread, so the callback only
+     *  result. then moved the copy to a worker thread, so the callback only
      *   *dispatches* it — the copy finishes after that vsync's traversal has already
      *   run, [promoteUploadedFrame] lands as a later message, and its `invalidate()`
      *   can only be served by the **next** vsync. Every frame therefore waited for
@@ -361,7 +362,7 @@ internal class VncSurfaceView(
     private var pendingFrame: VncFrame? = null
 
     /**
-     * §1.150 — whether a background pixel copy is running against [backBitmap].
+     * whether a background pixel copy is running against [backBitmap].
      *
      * Dispatching a second copy while one is in flight would write the very bitmap
      * the pending swap is about to hand to [onDraw]. A frame arriving in that
@@ -371,7 +372,7 @@ internal class VncSurfaceView(
     private var uploadInFlight = false
 
     /**
-     * §1.150 — the region of the front/back bitmap that is behind the framebuffer.
+     * the region of the front/back bitmap that is behind the framebuffer.
      *
      * Double buffering makes a *scoped* upload subtler than it looks: a rectangle
      * copied into one buffer is missing from the other, so uploading only
@@ -383,11 +384,11 @@ internal class VncSurfaceView(
      */
     private var frontStale: VncRect = VncRect.EMPTY
     private var backStale: VncRect = VncRect.EMPTY
-    // Phase 2C instrumentation: one-shot flag for the T5 first-promote log line.
+    //  instrumentation: one-shot flag for the T5 first-promote log line.
     private var firstPromoteLogged = false
 
     /**
-     * §1.150 — bumped whenever the bitmaps stop being valid targets (a geometry
+     * bumped whenever the bitmaps stop being valid targets (a geometry
      * change, [clearFrame]). A copy dispatched before the bump must not install its
      * result afterwards: the promotion checks the epoch it captured and drops.
      */
@@ -396,7 +397,7 @@ internal class VncSurfaceView(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
-     * §1.150 — the one thread the pixel copy runs on.
+     * the one thread the pixel copy runs on.
      *
      * Single-threaded on purpose: it serialises copies so two of them can never
      * write one bitmap, which is half of what makes the swap safe (the other half
@@ -426,7 +427,7 @@ internal class VncSurfaceView(
     var onFrameUploaded: (Long) -> Unit = {}
 
     /**
-     * §1.153 — reports the size of a completed copy: pixels copied, framebuffer
+     * reports the size of a completed copy: pixels copied, framebuffer
      * total.
      *
      * Separate from [onFrameUploaded] because it answers a different question and
@@ -434,7 +435,7 @@ internal class VncSurfaceView(
      * dirty region never clears) while this is measurement, off unless debug capture
      * is on. Reported from here rather than measured in [VncClient] because the
      * region copied is not the region published — it is that union'd with the back
-     * buffer's outstanding debt (§1.150) — and the cost worth knowing is the copy
+     * buffer's outstanding debt — and the cost worth knowing is the copy
      * that actually happened.
      *
      * A no-op default, like [onFrameUploaded], so the view stays constructible
@@ -447,11 +448,11 @@ internal class VncSurfaceView(
      *
      * Allocates only when the geometry changes; uploads only when
      * [VncFrame.generation] advances, so an unrelated invalidate does not re-copy
-     * megabytes of pixels (§1.114's rule, preserved). The upload is scoped to the
-     * frame's dirty region (§1.147) and runs on a worker thread (§1.150) — see
+     * megabytes of pixels ('s rule, preserved). The upload is scoped to the
+     * frame's dirty region and runs on a worker thread — see
      * [uploadPendingFrame].
      *
-     * §1.152: no longer defers to a `Choreographer` callback. See [pendingFrame] for
+     * no longer defers to a `Choreographer` callback. See [pendingFrame] for
      * why that hop cost a display frame of latency without buying any coalescing
      * that [uploadInFlight] does not already provide.
      */
@@ -471,36 +472,37 @@ internal class VncSurfaceView(
      * On a 1920×1080 desktop a full `setPixels` moves 2 073 600 ints (8.3 MB) per
      * frame; a typical update — a blinking cursor, a scrolling terminal line, a
      * repainted menu — is a few thousand. `VncPixels.copyRect`/`decodeArgbInto`
-     * already knew those rectangles and §1.147 stopped throwing them away.
+     * already knew those rectangles and stopped throwing them away.
      *
      * [VncRect.EMPTY] means the producer did not describe its change, and the only
      * safe reading of an unknown change is *all of it* — so an undescribed frame
-     * falls back to exactly the pre-§1.147 full upload rather than to no upload.
+     * falls back to exactly the pre- full upload rather than to no upload.
      *
-     * §1.150 — the copy itself no longer runs here. `setPixels` was the one
-     * genuinely expensive step on Main (§1.147 measured it and explicitly left it),
+     * the copy itself no longer runs here. `setPixels` was the one
+     * genuinely expensive step on Main (measured it and explicitly left it),
      * so it is handed to [uploadExecutor] writing [backBitmap], and only the buffer
      * swap ([promoteUploadedFrame]) happens on Main. This method therefore does
      * three cheap things — decide the region, mark the copy in flight, post the
      * work — and returns.
      *
-     * §1.152 — and it runs on frame *arrival* rather than on the next vsync, so the
+     * and it runs on frame *arrival* rather than on the next vsync, so the
      * dispatch is no longer delayed by up to one display frame. [uploadInFlight] is
      * what coalesces a burst; see [pendingFrame].
      */
     private fun uploadPendingFrame() {
         val frame = pendingFrame ?: return
-        // §1.150: a copy in flight owns the back buffer exclusively. Dispatching a
+        // a copy in flight owns the back buffer exclusively. Dispatching a
         // second one would write the bitmap the pending swap is about to show. The
-        // frame stays queued and the promotion picks it up — and since §1.152 this
+        // frame stays queued and the promotion picks it up — and since this
         // is also the *only* thing coalescing a burst of updates into one copy.
         if (uploadInFlight) return
         pendingFrame = null
 
         if (frame.width != frameWidth || frame.height != frameHeight ||
+            frame.rgb565 != bufferedRgb565 ||
             bitmap == null || backBitmap == null
         ) {
-            allocateBuffers(frame.width, frame.height)
+            allocateBuffers(frame.width, frame.height, frame.rgb565)
         }
         cursor.resize(frameWidth, frameHeight)
         // The BACK buffer is the target: the front one is what onDraw reads, and
@@ -509,7 +511,7 @@ internal class VncSurfaceView(
         if (frame.generation == uploadedGeneration) return
         if (frame.pixels.size < frame.width * frame.height) return
 
-        // §1.150: the frame's own dirty region is not sufficient for a *double*
+        // the frame's own dirty region is not sufficient for a *double*
         // buffer. The back buffer last held the frame before the one now on screen,
         // so everything its twin received while it was off screen is missing from it
         // — see [backStale]. Copying only the new rectangle would leave the rest of
@@ -523,7 +525,7 @@ internal class VncSurfaceView(
         val epoch = uploadEpoch
         // A detached view draws nothing and has no thread worth spinning up (nor one
         // it could reliably shut down); it does the copy inline, which is exactly the
-        // pre-§1.150 behaviour on a path with no reader to tear against.
+        // pre- behaviour on a path with no reader to tear against.
         if (!isAttachedToWindow) {
             copyRegionIntoBuffer(target, frame, region)
             promoteUploadedFrame(frame, changed, epoch)
@@ -536,7 +538,7 @@ internal class VncSurfaceView(
     }
 
     /**
-     * §1.150 — the pixel copy, on the upload thread.
+     * the pixel copy, on the upload thread.
      *
      * Runs against [target] only, which the caller guarantees is the *back* buffer:
      * no other copy can be writing it ([uploadInFlight]) and [onDraw] does not read
@@ -548,7 +550,7 @@ internal class VncSurfaceView(
      * The reader that has to be argued about is not [onDraw] but hwui's
      * RenderThread, which uploads a mutable `Bitmap`'s pixels during the *sync*
      * phase of the traversal that recorded it — after `onDraw` returned. The
-     * ordering that makes this safe is the looper's, and §1.152 does not weaken it:
+     * ordering that makes this safe is the looper's, and does not weaken it:
      *
      * - A traversal runs to completion as a single Main message, with the UI thread
      *   blocked for the duration of the hwui sync. So when any *other* Main message
@@ -561,12 +563,12 @@ internal class VncSurfaceView(
      * - After the swap, no future traversal can record the demoted buffer either:
      *   [onDraw] reads [bitmap], which is now its twin.
      *
-     * §1.147's `Choreographer` hop was therefore not what made this safe — the
-     * message ordering was, which is why removing the hop in §1.152 changes the
+     * 's `Choreographer` hop was therefore not what made this safe — the
+     * message ordering was, which is why removing the hop in changes the
      * latency and not the race. A single buffer written off Main would have no such
      * gap: `onDraw` returning would not mean the pixels had been read.
      *
-     * §1.153 — the copy reports its own size through [onFrameUploadedArea], from this
+     * the copy reports its own size through [onFrameUploadedArea], from this
      * thread. Measured here, at the copy, rather than at the dispatch: a copy against
      * a buffer the view has since abandoned is discarded by the promotion's epoch
      * check but its pixels were still moved, and a measurement that missed those
@@ -588,7 +590,7 @@ internal class VncSurfaceView(
             region.width,
             region.height
         )
-        // §1.153: the copy's own size, for the audit's "is the scoped upload actually
+        // the copy's own size, for the audit's "is the scoped upload actually
         // scoped?" question. Two multiplications and a call that returns immediately
         // unless debug capture is on.
         onFrameUploadedArea(
@@ -598,7 +600,7 @@ internal class VncSurfaceView(
     }
 
     /**
-     * §1.150 — installs a completed copy, on Main.
+     * installs a completed copy, on Main.
      *
      * The swap is a reference assignment between two draws, so [onDraw] sees either
      * the whole previous frame or the whole new one and never a half-written
@@ -625,7 +627,7 @@ internal class VncSurfaceView(
         val shown = backBitmap
         backBitmap = bitmap
         bitmap = shown
-        // Phase 2C instrumentation: T5 = first frame promoted to the front buffer. One-shot, no behavior change.
+        //  instrumentation: T5 = first frame promoted to the front buffer. One-shot, no behavior change.
         // android.util.Log used directly (fully qualified): this view is deliberately framework-only
         // and must not gain a dependency on the app's logging facade.
         if (!firstPromoteLogged) {
@@ -645,7 +647,7 @@ internal class VncSurfaceView(
         onFrameUploaded(frame.generation)
         requestRedraw()
         // A frame that arrived while the copy was running was deliberately held
-        // back rather than dropped. Dispatched here rather than on a vsync (§1.152),
+        // back rather than dropped. Dispatched here rather than on a vsync,
         // so a burst is limited by how fast the worker can copy and not by the
         // display — which is what keeps the last update of a burst from waiting a
         // frame longer than it has to.
@@ -653,22 +655,27 @@ internal class VncSurfaceView(
     }
 
     /**
-     * §1.150 — allocates both buffers for a new geometry and invalidates every copy
+     * allocates both buffers for a new geometry and invalidates every copy
      * in flight against the old ones.
      *
      * The newly-allocated front buffer is blank until the first copy is promoted, so
      * a geometry change shows one frame of the view's black background instead of
-     * the pre-§1.150 behaviour where the first copy landed synchronously before the
+     * the pre- behaviour where the first copy landed synchronously before the
      * next draw. Accepted deliberately: it costs a single vsync, only on a resize or
      * a reconnect, and the alternative is either drawing the previous geometry's
      * bitmap stretched to the new aspect ratio (visibly wrong, for the same one
      * frame) or copying on Main again, which is the cost being removed.
      */
-    private fun allocateBuffers(width: Int, height: Int) {
+    private fun allocateBuffers(width: Int, height: Int, rgb565: Boolean = false) {
         frameWidth = width
         frameHeight = height
-        bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        backBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bufferedRgb565 = rgb565
+        // Smooth mode's 16-bit option halves the bitmap memory as well as the
+        // wire payload; the pixel decode still publishes opaque ARGB ints and
+        // setPixels converts into the smaller buffer.
+        val config = if (rgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        bitmap = Bitmap.createBitmap(width, height, config)
+        backBitmap = Bitmap.createBitmap(width, height, config)
         // Both buffers hold nothing, so both owe a full copy — the same reason
         // `uploadRegion` forces a full upload on `uploadedGeneration == -1L`.
         val full = VncRect(0, 0, width, height)
@@ -706,7 +713,7 @@ internal class VncSurfaceView(
     }
 
     /**
-     * §1.150 — the bounding box covering both rectangles.
+     * the bounding box covering both rectangles.
      *
      * A bounding box rather than a rectangle list for the same reason
      * [VncDirtyRegion] uses one: `setPixels` is a single call per region, and two
@@ -726,7 +733,7 @@ internal class VncSurfaceView(
     /**
      * Requests a redraw after an upload.
      *
-     * §1.147 deliberately does **not** use the region-scoped
+     *  deliberately does **not** use the region-scoped
      * `invalidate(left, top, right, bottom)` overload here, despite having the
      * region to hand. That overload is deprecated, and the reason it is deprecated
      * is that since API 21 the platform **ignores the rectangle entirely** and
@@ -735,7 +742,7 @@ internal class VncSurfaceView(
      * would buy nothing and cost a deprecation warning plus a scale/offset
      * calculation whose result is discarded.
      *
-     * This is not a gap in the change: the per-frame cost §1.147 removes is the
+     * This is not a gap in the change: the per-frame cost removes is the
      * **upload** (`Bitmap.setPixels` moving up to 8.3 MB on Main), not the draw.
      * [onDraw] is a single hardware-accelerated `drawBitmap`, and the redraw was
      * never the expensive half. Recorded explicitly so a future reader does not
@@ -745,17 +752,19 @@ internal class VncSurfaceView(
 
     /** Drops the framebuffer on disconnect so a stale desktop isn't left on screen. */
     fun clearFrame() {
-        // §1.147: the queued frame points at the disconnected client's array; keeping
+        // the queued frame points at the disconnected client's array; keeping
         // it would repaint the desktop after it was cleared.
         pendingFrame = null
         bitmap = null
-        // §1.150: and the back buffer with it — plus an epoch bump, so a copy still
+        // and the back buffer with it — plus an epoch bump, so a copy still
         // running against the old buffer cannot promote the cleared desktop back
         // onto the screen when it finishes.
         backBitmap = null
         frontStale = VncRect.EMPTY
         backStale = VncRect.EMPTY
-        // Phase 2C instrumentation: per-session flag reset — clearFrame() is the session boundary.
+        // a cleared view has no bitmap; the next frame reallocates in its own mode.
+        bufferedRgb565 = false
+        //  instrumentation: per-session flag reset — clearFrame is the session boundary.
         firstPromoteLogged = false
         uploadEpoch++
         frameWidth = 0
@@ -809,7 +818,7 @@ internal class VncSurfaceView(
     // this only translates `MotionEvent`s into [VncTouch] and performs the
     // [VncPointerAction]s it returns.
     //
-    // §1.138: the pre-Phase-8 code carried the state machine inline here (six
+    // the pre-Phase-8 code carried the state machine inline here (six
     // fields and a `when` over `actionMasked`), so the interaction could only be
     // verified by hand. Two of its rules were wrong in ways no test existed to
     // catch: any movement pressed the left button (there was no way to move the
@@ -886,7 +895,7 @@ internal class VncSurfaceView(
 
     override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
         // Focus is what makes the IME target this view at all — and it was never
-        // requested before §1.125, so the keyboard had no destination.
+        // requested before, so the keyboard had no destination.
         if (!isFocused) requestFocus()
 
         // The pinch recognizer runs alongside the gesture machine: it consumes
@@ -976,7 +985,7 @@ internal class VncSurfaceView(
             VncTouchKind.Other -> return super.onTouchEvent(event)
         }
 
-        // §1.138: no tap-to-show-keyboard. A tap is a left click on the remote
+        // no tap-to-show-keyboard. A tap is a left click on the remote
         // desktop, so raising the IME on it threw a keyboard over the window the
         // user had just clicked into, on every click — and it was still the only
         // way to *dismiss* the keyboard. The explicit toggle
@@ -1048,7 +1057,7 @@ internal class VncSurfaceView(
      * Performs one action list.
      *
      * For the relative machine, pointer messages carry the *cursor's* position:
-     * it emits no coordinates at all (§1.139), and pending finger movement is
+     * it emits no coordinates at all, and pending finger movement is
      * integrated into [cursor] here, at the one point where a message is
      * actually sent, so the client's cursor and the server's stay in step. The
      * direct machine's [VncPointerAction.PointerAt] supplies the finger's view
@@ -1117,13 +1126,13 @@ internal class VncSurfaceView(
         removeCallbacks(holdRunnable)
         perform(currentMachine().reset())
         activeGesture = null
-        // §1.152: there is no armed vsync callback to remove any more — the frame
-        // callback §1.147 posted (and this method had to unpost, because the
+        // there is no armed vsync callback to remove any more — the frame
+        // callback posted (and this method had to unpost, because the
         // Choreographer holds it strongly and it holds the view and the
         // multi-megabyte frame it points at) is gone with the hop. The queued frame is
         // still dropped, for the same reachability reason.
         pendingFrame = null
-        // §1.150: the upload thread and any promotion it has already posted must not
+        // the upload thread and any promotion it has already posted must not
         // outlive the view either. The epoch bump makes an in-flight copy's
         // promotion a no-op, the posted callbacks are dropped, and `shutdown()`
         // (not `shutdownNow()`) lets a copy already writing a bitmap finish rather

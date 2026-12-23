@@ -50,5 +50,8 @@ class ChecksumResolver @Inject constructor(
 
     companion object {
         private val SHA256_HEX_PATTERN = Regex("[a-fA-F0-9]{64}")
+
+        /** One place decides what a usable SHA-256 looks like, for sidecars and inline catalog digests alike. */
+        fun isSha256Hex(value: String): Boolean = SHA256_HEX_PATTERN.matches(value)
     }
 }

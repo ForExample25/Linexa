@@ -1,10 +1,10 @@
-# §1.146 — Alpine Linux built-in RootFS profile.
+# Alpine Linux built-in RootFS profile.
 #
 # Verified against the real test image
 # `alpine-minirootfs-3.24.1-aarch64.tar.gz`:
 #
 #   * ALL 515 entries carry a leading "./" — this is the packing convention
-#     that made Alpine undetectable before §1.146, because the scan compared
+#  that made Alpine undetectable before, because the scan compared
 #     raw entry names against bare literals. Detection now normalizes first
 #     (see ArchiveEntryPath), so the paths below are written bare and match
 #     either convention.
@@ -64,7 +64,7 @@ layout:
 install:
   - ensure_tmp
   - ensure_dev_shm
-  # R-5/R-6 runtime parity: Alpine's own /run is a boot-time tmpfs and its
+  # / runtime parity: Alpine's own /run is a boot-time tmpfs and its
   # /proc is the restricted Android one, so both must be prepared exactly as
   # on Debian. Idempotent when the image already ships them.
   - ensure_run

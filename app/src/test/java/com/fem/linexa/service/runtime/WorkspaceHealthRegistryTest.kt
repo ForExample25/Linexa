@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Transformation spec §6 — the component-health registry backing the
+ * Transformation spec — the component-health registry backing the
  * observable DEGRADED lifecycle: reports, recovery, teardown clearing, and
  * the aggregate → RuntimeState.Running.health mapping.
  */

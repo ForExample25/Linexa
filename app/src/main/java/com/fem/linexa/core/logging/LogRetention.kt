@@ -4,12 +4,12 @@ import java.io.File
 import java.io.RandomAccessFile
 
 /**
- * F-033 / R-40: bounded retention for the per-workspace diagnostic logs.
+ * bounded retention for the per-workspace diagnostic logs.
  *
  * [DiagnosticLogManager] appends to files such as `runtime.log`,
  * `extraction.log` and `latest-error.log` for the whole life of a workspace
  * and never removed anything. A long-lived workspace therefore accumulated
- * logs without a ceiling — and the extraction log, before F-004 gated proot's
+ * logs without a ceiling — and the extraction log, before gated proot's
  * trace, could grow by hundreds of megabytes in a single install.
  *
  * The policy is deliberately simple and lossless where it matters:

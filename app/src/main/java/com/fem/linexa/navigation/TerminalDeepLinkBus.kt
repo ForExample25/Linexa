@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Phase 6b bug-fix — in-app re-delivery channel for the runtime
+ *  bug-fix — in-app re-delivery channel for the runtime
  * notification's Open deep link, so the workspace screen does not have to be
  * destroyed and recreated to retarget its terminal overlay.
  *

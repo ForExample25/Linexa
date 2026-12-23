@@ -16,7 +16,7 @@ import org.junit.Test
  *     (`22.04.5` tries `22.04.5`, `22.04`, `22`).
  *  2. **The SHIPPED files are valid** — the test-suite byte source points at
  *     the real `app/src/main/assets/rootfs/metadata/` files, so a bundled
- *     profile that fails the §1.118 schema fails a TEST, not a user's
+ *  profile that fails the schema fails a TEST, not a user's
  *     install (the same contract RootFsProfileCatalogTest pins for profiles).
  */
 class BundledRootfsMetadataProviderVersionTest {

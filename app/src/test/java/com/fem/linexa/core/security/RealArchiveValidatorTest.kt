@@ -14,7 +14,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Unit tests for [RealArchiveValidator] file-based and streaming validation
- * (Phase 9 §1.35 follow-up — archive-validation coverage audit).
+ * (follow-up — archive-validation coverage audit).
  *
  * Covers:
  * - File-based validate(): non-existent, empty, unsupported format, truncated
@@ -121,7 +121,7 @@ class RealArchiveValidatorTest {
     @Test
     fun `streaming validation rejects zip bomb`() {
         // A single STORED entry declaring 3 GB uncompressed — should trip the
-        // size limit. §1.57: this was previously built with ZipOutputStream
+        // size limit.: this was previously built with ZipOutputStream
         // and a declared size, but ZipOutputStream.closeEntry() itself throws
         // ZipException ("invalid entry size (expected 3221225472 but got 1024
         // bytes)") on the size mismatch, so the helper never produced a byte
@@ -142,7 +142,7 @@ class RealArchiveValidatorTest {
     @Test
     fun `streaming validation rejects truncated zip`() {
         val zipBytes = createMinimalZip("ok.txt" to "data".toByteArray())
-        // §1.57: cut INSIDE the DEFLATED payload (2 bytes past the 30-byte
+        // cut INSIDE the DEFLATED payload (2 bytes past the 30-byte
         // local header + entry name). The previous cut `zipBytes.size / 2`
         // landed after the payload, so ZipInputStream reported a clean
         // end-of-archive and the validator returned Valid — the corruption was
@@ -158,7 +158,7 @@ class RealArchiveValidatorTest {
 
     @Test
     fun `checkEntry rejects backslash-delimited name with no forward slash`() {
-        // §1.147: this is the genuine Windows-relative-path shape — '\' is used
+        // this is the genuine Windows-relative-path shape — '\' is used
         // *instead of* '/', so the name has zero forward slashes. That
         // structural property (not the number of backslashes) is why it is
         // rejected; a normal '/'-delimited path containing '\' inside a leaf
@@ -214,7 +214,7 @@ class RealArchiveValidatorTest {
 
     @Test
     fun `checkEntry allows the systemd unit name with two escapes`() {
-        // §1.147 regression test for the Fedora/Arch install failure. This is
+        //  regression test for the Fedora/Arch install failure. This is
         // the exact entry that aborted the install: ONE path segment, TWO
         // literal backslashes, ZERO separator semantics. The Kotlin literal
         // needs "\\" per backslash; the string under test contains exactly 2.
@@ -226,7 +226,7 @@ class RealArchiveValidatorTest {
 
     @Test
     fun `checkEntry allows escaped unit names regardless of escape count`() {
-        // §1.147: generality guard. The rule must be structural, so no future
+        // generality guard. The rule must be structural, so no future
         // backslash *count* threshold can creep back in. Real siblings from
         // the Debian/Fedora/Arch samples plus synthetic 3- and 4-escape names.
         val names = listOf(
@@ -243,7 +243,7 @@ class RealArchiveValidatorTest {
 
     @Test
     fun `checkEntry still rejects traversal expressed with backslashes`() {
-        // §1.147: proves the widened acceptance above is not a relaxation of
+        // proves the widened acceptance above is not a relaxation of
         // traversal coverage. Each of these must still be rejected.
         val attacks = listOf(
             "a\\..\\..\\etc\\passwd",
@@ -259,7 +259,7 @@ class RealArchiveValidatorTest {
 
     @Test
     fun `checkEntry distinguishes dot-dot segment from dot-dot substring`() {
-        // §1.147 (audit §6.4): ".." is a traversal construct only as a whole
+        //  (audit): ".." is a traversal construct only as a whole
         // path segment. A filename that merely contains two dots is ordinary.
         assertNull("libfoo..so is a filename, not traversal", validator.checkEntry("usr/lib/libfoo..so"))
         assertNull("foo..bar is a filename, not traversal", validator.checkEntry("etc/foo..bar"))
@@ -268,7 +268,7 @@ class RealArchiveValidatorTest {
 
     @Test
     fun `checkEntry accepts a name mixing backslashes and forward slashes`() {
-        // §1.147 (audit §15): the pathological mix needs a *decided* verdict
+        //  (audit): the pathological mix needs a *decided* verdict
         // rather than an accidental one, so it is pinned here.
         //
         // Verdict: accepted. "usr\bin/sh\x2dfoo" has real '/' separators, so
@@ -326,7 +326,7 @@ class RealArchiveValidatorTest {
     }
 
     /**
-     * §1.57: hand-crafted STORED zip whose local file header, central
+     * hand-crafted STORED zip whose local file header, central
      * directory and EOCD all declare [declaredSize] uncompressed bytes, while
      * the actual payload is tiny. ZipOutputStream cannot produce this (it
      * validates actual-vs-declared size on closeEntry); ZipInputStream reads

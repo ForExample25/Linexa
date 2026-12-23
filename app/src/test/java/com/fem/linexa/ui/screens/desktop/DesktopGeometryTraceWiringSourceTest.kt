@@ -8,22 +8,22 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.166 structural guard for the **§16.5 geometry diagnostics**.
+ *  structural guard for the ** geometry diagnostics**.
  *
  * ## Why a source test
  *
- * The two values §16.5 needs are produced in the two places this repo cannot
+ * The two values needs are produced in the two places this repo cannot
  * instantiate on the JVM: `DesktopViewModel.xServerCommand` needs a real
  * `Application` for its `displayMetrics`, and `VncClient`'s framebuffer size comes
  * from a socket handshake. There is no Robolectric or Compose harness in this module
- * (§1.124(a)), so the alternative to a source test is no coverage of the wiring —
+ * ((a)), so the alternative to a source test is no coverage of the wiring
  * which is precisely where this class of defect lives. `DesktopGeometry` itself is
  * pure and covered by [DesktopGeometryTest]; what is asserted here is that the
  * numbers reach a surface a user can read, and that adding that reach changed
  * nothing else.
  *
- * Same technique and rationale as [DesktopRenderWiringSourceTest] (§1.147/§1.165),
- * [DesktopInputWiringSourceTest] (§1.138) and `DebugInfoWiringSourceTest` (§1.137).
+ * Same technique and rationale as [DesktopRenderWiringSourceTest],
+ * [DesktopInputWiringSourceTest] and `DebugInfoWiringSourceTest`.
  *
  * ## What is asserted, and why each property is the one that would silently regress
  *
@@ -68,11 +68,11 @@ class DesktopGeometryTraceWiringSourceTest {
             .substringAfter("private fun xServerCommand(")
             .substringBefore("fun stopDesktop(")
 
-    // ── both halves of the §16.5 comparison are recorded ──
+    // ── both halves of the comparison are recorded ──
 
     @Test
     fun theRequestedGeometryReachesTheDebugTrace() {
-        // The number Xvnc is started with. Logged since §1.125, but only through
+        // The number Xvnc is started with. Logged since, but only through
         // Logger — logcat is UID-restricted and the app log file is app-private, so on
         // an unrooted device without adb this value did not exist for the reader.
         assertTrue(
@@ -113,7 +113,7 @@ class DesktopGeometryTraceWiringSourceTest {
 
     @Test
     fun theTraceCarriesTheDensityThatDistinguishesAnInsetReducedMeasurement() {
-        // §16.5's surviving hypothesis is that the metrics may report an
+        // 's surviving hypothesis is that the metrics may report an
         // inset-reduced window rather than the full display. Pixels alone cannot
         // settle that on an unknown device; density is what makes the reading
         // comparable to a dp-denominated window size.
@@ -186,11 +186,11 @@ class DesktopGeometryTraceWiringSourceTest {
     @Test
     fun theMetricsSourceAndTheXvncArgumentsAreUnchanged() {
         // Desktop Zoom work (2026-08) — UPDATED deliberately, and this is the
-        // §16.5 fix the original pin deferred ("§16.5's *fix* would change
+        //  fix the original pin deferred ("'s *fix* would change
         // exactly these two things"): the framebuffer geometry is now derived
         // from the display's REAL bounds (maximumWindowMetrics on API 30+,
         // getRealMetrics below), which are a property of the panel rather than
-        // of the window's transient configuration. The forensic audit's §4.2
+        // of the window's transient configuration. The forensic audit's
         // proved the old displayMetrics source is read before the window
         // enters fullscreen-landscape, so any inset/orientation difference
         // reappeared as a permanent letterbox. The old source is still read —
@@ -282,7 +282,7 @@ class DesktopGeometryTraceWiringSourceTest {
     fun theVncClientWasNotGivenADependency() {
         // VncClient is constructed with `remember { VncClient() }` and owns nothing but
         // its socket and frame state. Injecting a trace into it would mean making the
-        // render path Hilt-managed — an architectural change §16.5 does not justify.
+        // render path Hilt-managed — an architectural change does not justify.
         // The framebuffer size is already published as a StateFlow, so nothing had to
         // change in there at all.
         assertFalse(
@@ -298,7 +298,7 @@ class DesktopGeometryTraceWiringSourceTest {
 
     @Test
     fun theDiagnosticsAddNoWorkToTheFramePath() {
-        // Same rule §1.165 followed: the trace is written once per desktop start and
+        // Same rule followed: the trace is written once per desktop start and
         // once per framebuffer geometry, never per frame. The receive loop and the
         // upload report must not mention it.
         val readBody = client

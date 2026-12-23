@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.network
 
 /**
- * The Android host's live DNS servers (transformation spec §19/§20).
+ * The Android host's live DNS servers (transformation spec).
  *
  * ## Why this exists — the end of hardcoded DNS
  *

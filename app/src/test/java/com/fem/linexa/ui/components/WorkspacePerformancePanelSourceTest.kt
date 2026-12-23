@@ -7,12 +7,12 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 5B structural guard for the performance panel's wiring.
+ * UI/UX structural guard for the performance panel's wiring.
  *
  * Why a source test: the two rules below are the ones that make the panel *honest*
  * and *cheap*, and neither is observable from a screenshot or reachable from a JVM
  * unit test — verifying them behaviourally needs Compose UI testing or Robolectric,
- * neither of which exists in this repo (§1.124(a)). Same technique and rationale as
+ * neither of which exists in this repo ((a)). Same technique and rationale as
  * `HomeTerminalOverlaySourceTest` and `LifecycleConformanceSourceTest`.
  *
  * The two rules:
@@ -129,18 +129,33 @@ class WorkspacePerformancePanelSourceTest {
     /**
      * Storage is a directory walk that can cover a multi-GB rootfs on a cache miss.
      * Reading it on the sampling tick would make it the most expensive thing in the
-     * app, so it must be refreshed per-start rather than per-tick.
+     * app, so it must be refreshed per-start rather than per-tick. Since the
+     * tick itself lives in `WorkspaceProcessSampler`; the ViewModel only maps the
+     * emitted snapshot, and the sampler must stay a pure `/proc` reader.
      */
     @Test
     fun theRootfsWalkIsNotOnTheSamplingTick() {
-        val loop = Regex("while \\(true\\) \\{.*?\\n            \\}", RegexOption.DOT_MATCHES_ALL)
-            .find(viewModel)
-            ?.value
-            ?: ""
-        assertTrue("the poll loop must be present to check", loop.contains("resourceMonitor.snapshot("))
+        val launch = Regex(
+            "pollJob = viewModelScope\\.launch \\{.*?\\n        \\}",
+            RegexOption.DOT_MATCHES_ALL
+        ).find(viewModel)?.value ?: ""
+        assertTrue(
+            "the ViewModel must collect the shared sampler",
+            launch.contains("sampler.snapshots(")
+        )
         assertFalse(
             "the workspace size walk must not run on every tick",
-            loop.contains("getWorkspaceStorage") || loop.contains("refreshStorage")
+            launch.contains("getWorkspaceStorage") || launch.contains("refreshStorage")
+        )
+
+        val sampler = source("ui/misc/WorkspaceProcessSampler.kt")
+        assertTrue(
+            "the sampler must be the one place that reads /proc per tick",
+            sampler.contains("resourceMonitor.snapshot(") && sampler.contains("delay(intervalMs)")
+        )
+        assertFalse(
+            "the shared sampler must never walk a rootfs",
+            sampler.contains("getWorkspaceStorage") || sampler.contains("refreshStorage")
         )
     }
 
@@ -151,7 +166,9 @@ class WorkspacePerformancePanelSourceTest {
         assertTrue(
             "the panel must take its pid from RuntimeState.Running — that is what makes this " +
                 "a workspace metric rather than a device one",
-            panel.contains("(runtimeState as? RuntimeState.Running)?.pid")
+            // Part 15: a Running workspace may own no process (no terminal), so the
+            // panel reads the nullable `processId`, never a fabricated 0.
+            panel.contains("(runtimeState as? RuntimeState.Running)?.processId")
         )
     }
 
@@ -232,7 +249,7 @@ class WorkspacePerformancePanelSourceTest {
     /**
      * The plan forbids fabricated workspace metrics. A fallback that returns a
      * random walk is indistinguishable from a working sampler on screen, which is
-     * why Phase 5B deleted `DemoResourceMonitor` rather than keeping it for
+     * why deleted `DemoResourceMonitor` rather than keeping it for
      * previews.
      */
     @Test
@@ -247,10 +264,10 @@ class WorkspacePerformancePanelSourceTest {
         }
     }
 
-    // ── wiring: no sampler without a consumer (PERF-015) ──────────────────────
+    // ── wiring: no sampler without a consumer ──────────────────────
 
     /**
-     * PERF-015 (2026-11-25): the screen used to drive this sampler even though
+     *  (2026-11-25): the screen used to drive this sampler even though
      * nothing rendered its output — `WorkspacePerformancePanel` has no
      * production call site. That kept a `/proc` walk running every 2 s while a
      * workspace was running and a rootfs size read on every workspace entry,

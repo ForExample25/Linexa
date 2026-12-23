@@ -76,18 +76,22 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.fem.linexa.R
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.domain.runtime.TerminalErrorReport
+import com.fem.linexa.domain.runtime.TerminalLimitReachedException
+import com.fem.linexa.domain.runtime.TerminalExitKind
 import com.fem.linexa.domain.runtime.TerminalState
 import com.fem.linexa.domain.settings.RecentSessionsLayout
+import com.fem.linexa.domain.terminal.IdleTerminalCandidate
 import com.fem.linexa.domain.terminal.TerminalChromePolicy
 import com.fem.linexa.domain.terminal.TerminalWindow
 import com.fem.linexa.domain.terminal.TerminalWindowUiState
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.ui.components.LinexaAlertDialog
+import com.fem.linexa.ui.components.ScreenEffect
+import com.fem.linexa.ui.components.rememberScreenActive
 import com.fem.linexa.ui.components.haven.HButton
 import com.fem.linexa.ui.components.haven.HCard
 import com.fem.linexa.ui.components.haven.HDialog
-import com.fem.linexa.ui.components.haven.HDot
 import com.fem.linexa.ui.components.haven.HIconGhost
 import com.fem.linexa.ui.components.haven.HSpinner
 import com.fem.linexa.ui.components.haven.HavenButtonSize
@@ -95,15 +99,19 @@ import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import com.fem.linexa.ui.components.haven.HavenExtraKeys
 import com.fem.linexa.ui.components.haven.HavenTerminalModifiers
 import com.fem.linexa.ui.components.haven.LocalHavenMotions
+import com.fem.linexa.ui.components.haven.TerminalWindowBar
+import com.fem.linexa.ui.components.haven.TerminalImeControl
 import com.fem.linexa.ui.theme.haven.HavenDim
 import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.settings.AppSettingsState
+import com.fem.linexa.ui.settings.rememberAppSettingsState
 import com.fem.linexa.ui.theme.haven.HavenType
 
 /**
  * The workspace terminal as a small desktop window manager.
  *
- * Every open terminal is one window: its own title bar (identity icon, title,
- * live-process dot, close/minimize/recents), its own pty-backed
+ * Every open terminal is one window: the shared terminal window bar
+ * (minimize, compact identity, Recent Sessions, close), its own pty-backed
  * [RealTerminalView], and its own entry in the Recent Sessions overview. The
  * desktop itself owns only presentation ([com.fem.linexa.domain.terminal.TerminalWindowManager]);
  * the pty/process lifetime stays with the runtime, so minimizing or switching
@@ -127,11 +135,14 @@ fun WorkspaceTerminalPanel(
     binder: RuntimeBinder?,
     onDismiss: () -> Unit,
     onGoHome: () -> Unit = onDismiss,
+    onRootShell: () -> Unit = {},
+    rootShellError: String? = null,
+    onDismissRootShellError: () -> Unit = {},
     modifier: Modifier = Modifier,
     runtimeTraceText: String = "",
     viewModel: TerminalViewModel = hiltViewModel(),
     terminalsViewModel: TerminalsViewModel = hiltViewModel(),
-    uiSettingsViewModel: TerminalUiSettingsViewModel = hiltViewModel()
+    appSettings: AppSettingsState = rememberAppSettingsState()
 ) {
     val h = HavenTheme.colors
     val ptySession by viewModel.ptySession.collectAsState()
@@ -143,15 +154,25 @@ fun WorkspaceTerminalPanel(
     val isCreating by terminalsViewModel.isCreating.collectAsState()
     val createdTerminalId by terminalsViewModel.createdTerminal.collectAsState()
     val restartFailure by terminalsViewModel.restartFailure.collectAsState()
-    val recentSessionsLayout by uiSettingsViewModel.recentSessionsLayout.collectAsState()
-    val toolbarSettings by uiSettingsViewModel.toolbarSettings.collectAsState()
+    val createFailure by terminalsViewModel.createFailure.collectAsState()
+    val idleTerminals by terminalsViewModel.idleTerminals.collectAsState()
+    val probingIdleTerminals by terminalsViewModel.probingIdleTerminals.collectAsState()
+    val terminalItems by terminalsViewModel.items.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    // Part 17.5: slots in use (starting + running + closing + errored — exactly
+    // what the runtime counts) against the runtime's cap.
+    val slotsUsed = terminalItems.size
+    val slotsMax by terminalsViewModel.maxTerminalsFlow.collectAsState()
+    val recentSessionsLayout by appSettings.recentSessionsLayout.collectAsState()
+    val toolbarSettings by appSettings.terminalToolbar.collectAsState()
 
     // Both overview positions survive leaving/re-entering the layer while the
     // terminal desktop stays mounted — and the pager is hoisted here so
     // switching the layout mode can never recreate the sessions it presents.
     val overviewGridState = rememberLazyGridState()
     val overviewPagerState = rememberPagerState(pageCount = { desktop.windows.size + 1 })
-    var pendingCloseTerminalId by remember { mutableStateOf<String?>(null) }
+    val closePrompt by terminalsViewModel.closePrompt.collectAsState()
+    val closedWindow by terminalsViewModel.closedWindow.collectAsState()
 
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -211,6 +232,15 @@ fun WorkspaceTerminalPanel(
         }
     }
 
+    // the ViewModel owns the last-window rule; the panel only reacts
+    // to its completion event. This keeps the async foreground probe from
+    // forcing a second navigation predicate into Compose.
+    LaunchedEffect(closedWindow) {
+        val closed = closedWindow ?: return@LaunchedEffect
+        if (closed.lastOpenWindow) onGoHome()
+        terminalsViewModel.consumeClosedWindow()
+    }
+
     // ONE-WAY save mirror: the window the panel is actually rendering is
     // written back to the hoisted id so notification deep links and
     // process-death restore point at it. This effect never calls back into the
@@ -258,6 +288,18 @@ fun WorkspaceTerminalPanel(
     LaunchedEffect(showOverview, workspaceId, binder) {
         terminalsViewModel.setOverviewVisible(showOverview && binder != null)
     }
+    // visibility alone is not a lifecycle gate. `AnimatedVisibility`
+    // keeps this panel composed while the app is backgrounded, so an open
+    // overview used to keep reading every PTY every 900 ms with the screen
+    // off. The effects below feed the real activation signal (STARTED + this
+    // surface actually on top) into the ViewModel. Stopping the loop never
+    // touches a session or its process.
+    val screenActive by rememberScreenActive()
+    ScreenEffect(
+        active = screenActive,
+        onStart = { terminalsViewModel.setScreenActive(true) },
+        onStop = { terminalsViewModel.setScreenActive(false) }
+    )
     // Leaving the terminal input context for Sessions must not leave the IME
     // over the grid. Hide it immediately (no artificial wait before the
     // transition) and clear the terminal's own focus so the overview opens at
@@ -273,24 +315,10 @@ fun WorkspaceTerminalPanel(
         onDispose { terminalsViewModel.setOverviewVisible(false) }
     }
 
-    // Closing ends that terminal only. If it was the last window the user goes
-    // back to the workspace home (the runtime still opens its never-zero
-    // replacement shell in the background, so reopening shows a fresh one).
-    val performClose: (String) -> Unit = { terminalId ->
-        val goHome = TerminalChromePolicy.returnsHomeAfterClose(
-            openWindowCount = desktop.windows.count { !it.isClosing },
-            closingIsOpen = desktop.windows.any { it.terminalId == terminalId && !it.isClosing }
-        )
-        terminalsViewModel.closeTerminal(terminalId)
-        if (goHome) onGoHome()
-    }
-    val requestClose: (String) -> Unit = { terminalId ->
-        if (terminalsViewModel.requiresCloseConfirmation(terminalId)) {
-            pendingCloseTerminalId = terminalId
-        } else {
-            performClose(terminalId)
-        }
-    }
+    // both the window X and the overview card X enter the same
+    // ViewModel decision path. The panel no longer holds a local pending id,
+    // reads process state, or computes the "last window" rule.
+    val requestClose: (String) -> Unit = terminalsViewModel::requestClose
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -327,7 +355,7 @@ fun WorkspaceTerminalPanel(
             TerminalWindowTopBar(
                 window = renderedWindow,
                 workspaceName = workspaceName,
-                windowCount = desktop.windows.size,
+                windowCount = desktop.windows.count { !it.isClosing },
                 // Minimize = go home. The window is deliberately left ACTIVE in
                 // the desktop state, so reopening the terminal restores exactly
                 // this window; the pty is never touched.
@@ -340,6 +368,10 @@ fun WorkspaceTerminalPanel(
                     keyboard?.hide()
                     onShowOverviewChange(true)
                 },
+                // Same terminal-mark IME control as the main terminal: the
+                // workspace desktop no longer relies only on tapping the view.
+                onShowKeyboard = { terminalHandleRef.value?.focusAndShowKeyboard() },
+                imeControlEnabled = renderedWindow != null,
                 onClose = { renderedWindow?.let { requestClose(it.terminalId) } }
             )
 
@@ -417,6 +449,8 @@ fun WorkspaceTerminalPanel(
                     TerminalDesktopIdle(
                         minimizedWindows = desktop.minimizedWindows,
                         isCreating = isCreating,
+                        slotsUsed = slotsUsed,
+                        slotsMax = slotsMax,
                         onCreateTerminal = terminalsViewModel::createTerminal,
                         onOpenOverview = { onShowOverviewChange(true) }
                     )
@@ -449,6 +483,8 @@ fun WorkspaceTerminalPanel(
             windows = desktop.windows,
             activeTerminalId = renderedWindow?.terminalId,
             isCreating = isCreating,
+            slotsUsed = slotsUsed,
+            slotsMax = slotsMax,
             layout = recentSessionsLayout,
             gridState = overviewGridState,
             pagerState = overviewPagerState,
@@ -462,12 +498,68 @@ fun WorkspaceTerminalPanel(
                 }
             },
             onCreateTerminal = terminalsViewModel::createTerminal,
+            onCreateRootShell = onRootShell,
             onCloseWindow = requestClose,
-            onDismiss = { onShowOverviewChange(false) }
+            onCloseIdleWindows = terminalsViewModel::closeIdleWindows,
+            onDismiss = {
+                if (terminalItems.isEmpty()) {
+                    // No terminal is underneath to return to: backing out of
+                    // the empty Recent Sessions page must leave the terminal
+                    // surface, never reveal the idle "No terminals running"
+                    // desktop page.
+                    onGoHome()
+                } else {
+                    onShowOverviewChange(false)
+                }
+            }
         )
     }
 
-    val pendingClose = pendingCloseTerminalId?.let { desktop.window(it) }
+    when (val failure = createFailure) {
+        is TerminalLimitReachedException -> {
+            // the cap is not a dead end. Show the live idle shells as
+            // directly closable suggestions; the actual close still runs the
+            // shared close policy again.
+            TerminalLimitDialog(
+                limit = failure.limit,
+                used = terminalItems.size,
+                idleTerminals = idleTerminals,
+                probing = probingIdleTerminals,
+                onCloseIdle = terminalsViewModel::closeIdleTerminal,
+                onCheckAgain = terminalsViewModel::refreshIdleTerminals,
+                onDismiss = terminalsViewModel::clearCreateFailure
+            )
+        }
+        null -> Unit
+        else -> {
+            // Part 18: a failed/refused create leaves every existing session as
+            // it was. The terminal surface is already open (the Terminal action
+            // no longer detours through Recent Sessions), so the failure is
+            // recoverable in place: Retry runs the same guarded create again.
+            HDialog(
+                title = stringResource(R.string.terminal_create_failed_title),
+                onDismiss = terminalsViewModel::clearCreateFailure,
+                body = context.terminalCreateFailureMessage(failure),
+                actions = {
+                    HButton(
+                        label = stringResource(R.string.common_dismiss),
+                        onClick = terminalsViewModel::clearCreateFailure,
+                        variant = HavenButtonVariant.SECONDARY,
+                        size = HavenButtonSize.SMALL
+                    )
+                    HButton(
+                        label = stringResource(R.string.common_retry),
+                        onClick = {
+                            terminalsViewModel.clearCreateFailure()
+                            terminalsViewModel.createTerminal()
+                        },
+                        variant = HavenButtonVariant.PRIMARY,
+                        size = HavenButtonSize.SMALL
+                    )
+                }
+            )
+        }
+    }
     if (restartFailure != null) {
         LinexaAlertDialog(
             title = stringResource(R.string.sessions_restart),
@@ -477,18 +569,41 @@ fun WorkspaceTerminalPanel(
             onDismiss = terminalsViewModel::clearRestartFailure
         )
     }
-    if (pendingCloseTerminalId != null && pendingClose != null) {
+    if (rootShellError != null) {
+        // The old Apps button reported a failed root launch inline. The entry
+        // moved into this terminal menu, so its failure is reported
+        // here instead of disappearing with the removed button.
+        LinexaAlertDialog(
+            title = stringResource(R.string.haven_root_shell),
+            message = rootShellError,
+            confirmLabel = stringResource(R.string.common_dismiss),
+            onConfirm = onDismissRootShellError,
+            onDismiss = onDismissRootShellError
+        )
+    }
+    closePrompt?.let { prompt ->
+        // the ViewModel already applied the shared policy and captured
+        // this process name at request time. keeps its package-manager
+        // boundary wording; the title and process name are localized here only.
         LinexaAlertDialog(
             title = stringResource(R.string.terminal_window_close_title),
-            message = stringResource(R.string.terminal_window_close_message, pendingClose.title),
+            message = if (prompt.isPackageManager) {
+                stringResource(
+                    R.string.terminal_window_close_message_package_manager,
+                    prompt.title,
+                    prompt.foregroundProcess
+                )
+            } else {
+                stringResource(
+                    R.string.terminal_window_close_message,
+                    prompt.title,
+                    prompt.foregroundProcess
+                )
+            },
             confirmLabel = stringResource(R.string.terminal_window_close),
             destructive = true,
-            onConfirm = {
-                val terminalId = pendingCloseTerminalId
-                pendingCloseTerminalId = null
-                if (terminalId != null) performClose(terminalId)
-            },
-            onDismiss = { pendingCloseTerminalId = null }
+            onConfirm = terminalsViewModel::confirmClose,
+            onDismiss = terminalsViewModel::dismissClosePrompt
         )
     }
 
@@ -548,12 +663,16 @@ private fun TerminalOverviewLayer(
     windows: List<TerminalWindow>,
     activeTerminalId: String?,
     isCreating: Boolean,
+    slotsUsed: Int,
+    slotsMax: Int,
     layout: RecentSessionsLayout,
     gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     pagerState: PagerState,
     onSelectWindow: (String) -> Unit,
     onCreateTerminal: () -> Unit,
+    onCreateRootShell: () -> Unit,
     onCloseWindow: (String) -> Unit,
+    onCloseIdleWindows: (List<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     val motions = LocalHavenMotions.current
@@ -579,22 +698,32 @@ private fun TerminalOverviewLayer(
             windows = windows,
             activeTerminalId = activeTerminalId,
             isCreating = isCreating,
+            slotsUsed = slotsUsed,
+            slotsMax = slotsMax,
             gridState = gridState,
             pagerState = pagerState,
             layout = layout,
             onSelectWindow = onSelectWindow,
             onCreateTerminal = onCreateTerminal,
             onCloseWindow = onCloseWindow,
-            onDismiss = onDismiss
+            onCloseIdleWindows = onCloseIdleWindows,
+            onDismiss = onDismiss,
+            onCreateRootShell = onCreateRootShell
         )
     }
 }
 
 /**
- * The desktop's thin top bar: workspace identity on the left, Recent Terminals
- * (with the live window count) and New Terminal on the right. No overflow menu,
- * no session-chip strip and no keyboard icon — those belonged to the old
- * single-session chrome.
+ * The desktop's merged top bar, rendered as the shared screenshot-style
+ * terminal window bar: neutral circular Minimize on the left, the window
+ * identity centred in mono, then Recent Sessions (with the live count) and
+ * Close on the right.
+ *
+ * The title is the window's compact label plus the workspace name
+ * (`T1 · ubuntu-22-04`), matching the rest of the session identity. There is no
+ * overflow menu or session-chip strip in the workspace desktop; the bar carries
+ * the shared terminal-mark IME toggle, the extra-keys row below the terminal
+ * owns input, and Recent Sessions owns switching.
  */
 @Composable
 private fun TerminalWindowTopBar(
@@ -603,82 +732,32 @@ private fun TerminalWindowTopBar(
     windowCount: Int,
     onMinimize: () -> Unit,
     onOpenOverview: () -> Unit,
+    onShowKeyboard: () -> Unit,
+    imeControlEnabled: Boolean,
     onClose: () -> Unit
 ) {
-    val h = HavenTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(h.surface)
-            .height(HavenDim.tbarH)
-            .padding(start = 12.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (window != null) {
-            TerminalWindowIdentityIcon(window = window, size = 32.dp, iconSize = 18.dp)
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = window?.title ?: workspaceName,
-                style = HavenType.small.copy(fontWeight = FontWeight.SemiBold),
-                color = h.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (window != null) {
-                val windowStatus = terminalWindowStatusText(window)
-                // The window title above is the identity; repeating the
-                // workspace name here was pure chrome. State stays the dot
-                // (its accessible name carries the word), and the only second
-                // line is a real foreground process when there is one.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    HDot(
-                        color = terminalWindowStatusColor(window),
-                        size = 6f,
-                        modifier = Modifier.semantics {
-                            contentDescription = windowStatus
-                        }
-                    )
-                    val detail = window.foregroundProcess?.takeIf { it.isNotBlank() }
-                    if (detail != null) {
-                        Text(
-                            text = detail,
-                            style = HavenType.desc.copy(fontFamily = HavenType.mono),
-                            color = h.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-        // Minimize = back to the workspace home; the shell keeps running.
-        TerminalWindowControl(
-            iconRes = R.drawable.ic_haven_minus,
-            contentDescription = stringResource(R.string.terminal_window_minimize),
-            onClick = onMinimize
-        )
-        // The square opens Recent Terminals (it is not maximize/restore); the
-        // badge is the open-window count.
-        TerminalWindowControl(
-            iconRes = R.drawable.ic_haven_maximize,
-            contentDescription = stringResource(R.string.terminals_recent_title),
-            onClick = onOpenOverview,
-            badge = windowCount
-        )
-        if (window != null) {
-            TerminalWindowControl(
-                iconRes = R.drawable.ic_haven_close,
-                contentDescription = stringResource(R.string.terminal_window_close),
-                onClick = onClose,
-                danger = true
+    val title = listOfNotNull(
+        window?.displayLabel?.takeIf { it.isNotBlank() },
+        workspaceName.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
+    TerminalWindowBar(
+        title = title,
+        onMinimize = onMinimize,
+        // The screenshot-style bar has no status dot; the state stays in
+        // TalkBack as the title's state description instead of disappearing.
+        titleStateDescription = window?.let { terminalWindowStatusText(it) },
+        onOverview = onOpenOverview,
+        overviewCount = windowCount,
+        // An idle desktop (every window minimized/closed) has no window to
+        // close; Minimize still leaves the surface and Recents still restores.
+        onClose = if (window != null) onClose else null,
+        actions = {
+            TerminalImeControl(
+                onShowKeyboard = onShowKeyboard,
+                enabled = imeControlEnabled
             )
         }
-    }
+    )
 }
 
 /**
@@ -757,87 +836,14 @@ private fun TerminalWindowSurface(
                     // Finding 027: the exit-code hint. Suppressed for SIGKILL,
                     // where TerminalKilledNotice already carries the same
                     // guidance plus the battery action.
-                    hint = errorState?.takeUnless { it.killedBySigkill }?.hint,
+                    hint = errorState?.takeUnless { it.killedBySigkill }
+                        ?.let { localizedExitHint(it) },
                     // Finding 011: Restart / Diagnostics / Copy. Rendered for
                     // every Error, including SIGKILL, where it sits above the
                     // retained battery notice.
                     actions = errorActions,
                     showProgress = terminalState is TerminalState.Starting ||
                         terminalState is TerminalState.Running
-                )
-            }
-        }
-    }
-}
-
-/**
- * One title-bar window control. Hover (mouse / stylus) and pressed (touch)
- * both get an animated background; Close turns red so the destructive action
- * is unmistakable. The 40dp target keeps it touch-friendly on a phone.
- */
-@Composable
-private fun TerminalWindowControl(
-    iconRes: Int,
-    contentDescription: String,
-    onClick: () -> Unit,
-    danger: Boolean = false,
-    badge: Int? = null
-) {
-    val h = HavenTheme.colors
-    val motions = LocalHavenMotions.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
-    val highlighted = pressed || hovered
-    val background by animateColorAsState(
-        targetValue = when {
-            danger && highlighted -> h.red
-            highlighted -> h.text2.copy(alpha = if (pressed) 0.22f else 0.12f)
-            else -> Color.Transparent
-        },
-        animationSpec = motions.quickSpec(),
-        label = "window-control-background"
-    )
-    val tint by animateColorAsState(
-        targetValue = if (danger && highlighted) Color.White else h.text2,
-        animationSpec = motions.quickSpec(),
-        label = "window-control-tint"
-    )
-    Box(
-        modifier = Modifier
-            .size(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(background)
-            .hoverable(interaction)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(18.dp)
-        )
-        if (badge != null && badge > 0) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 3.dp, end = 3.dp)
-                    .defaultMinSize(minWidth = 15.dp, minHeight = 15.dp)
-                    .clip(CircleShape)
-                    .background(h.primary),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = badge.toString(),
-                    style = HavenType.desc.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 3.dp)
                 )
             }
         }
@@ -853,10 +859,14 @@ private fun TerminalWindowControl(
 private fun TerminalDesktopIdle(
     minimizedWindows: List<TerminalWindow>,
     isCreating: Boolean,
+    slotsUsed: Int,
+    slotsMax: Int,
     onCreateTerminal: () -> Unit,
     onOpenOverview: () -> Unit
 ) {
     val h = HavenTheme.colors
+    val noTerminals = slotsUsed == 0
+    val atCapacity = slotsUsed >= slotsMax
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -868,7 +878,7 @@ private fun TerminalDesktopIdle(
         Box(
             modifier = Modifier
                 .size(64.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(HavenDim.rTileSm))
                 .background(h.surface2),
             contentAlignment = Alignment.Center
         ) {
@@ -879,18 +889,24 @@ private fun TerminalDesktopIdle(
                 modifier = Modifier.size(28.dp)
             )
         }
+        // Part 16.4: zero terminals is a normal state, not an error and not a
+        // loading state — say what is true and offer the explicit action.
         Text(
-            text = if (minimizedWindows.isEmpty()) {
-                stringResource(R.string.terminal_desktop_idle_empty)
-            } else {
-                stringResource(R.string.terminal_desktop_idle_minimized, minimizedWindows.size)
+            text = when {
+                noTerminals -> stringResource(R.string.terminal_empty_title)
+                minimizedWindows.isEmpty() -> stringResource(R.string.terminal_desktop_idle_empty)
+                else -> stringResource(R.string.terminal_desktop_idle_minimized, minimizedWindows.size)
             },
             style = HavenType.h2.copy(fontSize = 20.sp),
             color = h.text,
             modifier = Modifier.padding(top = 18.dp)
         )
         Text(
-            text = stringResource(R.string.terminal_desktop_idle_body),
+            text = if (noTerminals) {
+                stringResource(R.string.terminal_empty_body)
+            } else {
+                stringResource(R.string.terminal_desktop_idle_body)
+            },
             style = HavenType.desc,
             color = h.text2,
             modifier = Modifier.padding(top = 6.dp)
@@ -907,10 +923,12 @@ private fun TerminalDesktopIdle(
                     variant = HavenButtonVariant.SECONDARY
                 )
             }
+            // At capacity the action stays visible but disabled, with the
+            // reason printed under it — never silently hidden (Part 17.5).
             HButton(
                 label = stringResource(R.string.terminals_new),
                 onClick = onCreateTerminal,
-                enabled = !isCreating,
+                enabled = !isCreating && !atCapacity,
                 variant = HavenButtonVariant.PRIMARY,
                 icon = {
                     if (isCreating) {
@@ -924,6 +942,20 @@ private fun TerminalDesktopIdle(
                         )
                     }
                 }
+            )
+        }
+        Text(
+            text = stringResource(R.string.terminal_count_of_max, slotsUsed, slotsMax),
+            style = HavenType.desc,
+            color = if (atCapacity) h.amber else h.muted,
+            modifier = Modifier.padding(top = 14.dp)
+        )
+        if (atCapacity) {
+            Text(
+                text = stringResource(R.string.terminal_at_capacity_hint),
+                style = HavenType.desc,
+                color = h.text2,
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
     }
@@ -988,12 +1020,86 @@ internal fun terminalWindowStatusColor(window: TerminalWindow): Color {
 
 @Composable
 private fun placeholderMessage(terminalState: TerminalState?): String = when (terminalState) {
-    is TerminalState.Error -> stringResource(R.string.terminal_session_error, terminalState.reason)
+    is TerminalState.Error -> stringResource(
+        R.string.terminal_session_error,
+        localizedExitSummary(terminalState)
+    )
     is TerminalState.Stopped -> stringResource(R.string.terminal_state_stopped)
     is TerminalState.Stopping -> stringResource(R.string.terminal_state_stopping)
     is TerminalState.Starting -> stringResource(R.string.terminal_state_starting)
     is TerminalState.Running -> stringResource(R.string.terminal_state_running)
     null -> stringResource(R.string.terminal_unavailable)
+}
+
+/**
+ * Finding 027 localization: the domain keeps one English table for logs and as
+ * a fallback, but the screen renders the same diagnosis in the selected app
+ * language. [TerminalState.Error.reason] embeds a terminal id and English
+ * prose, which is correct for the session log and wrong for a Persian UI.
+ */
+@Composable
+private fun localizedExitSummary(error: TerminalState.Error): String {
+    val kind = error.exitKind
+    if (kind == null) return stringResource(R.string.terminal_exit_summary_unavailable)
+    return when (kind) {
+        TerminalExitKind.CLOSED -> stringResource(
+            R.string.terminal_exit_summary_closed,
+            error.exitCode ?: 0
+        )
+        TerminalExitKind.COMMAND_NOT_EXECUTABLE -> stringResource(
+            R.string.terminal_exit_summary_not_executable,
+            error.exitCode ?: 126
+        )
+        TerminalExitKind.COMMAND_NOT_FOUND -> stringResource(
+            R.string.terminal_exit_summary_not_found,
+            error.exitCode ?: 127
+        )
+        TerminalExitKind.EXITED_AS_SIGKILL -> stringResource(
+            R.string.terminal_exit_summary_sigkill_shape,
+            error.exitCode ?: 137
+        )
+        TerminalExitKind.EXITED_AS_SIGSEGV -> stringResource(
+            R.string.terminal_exit_summary_sigsegv_shape,
+            error.exitCode ?: 139
+        )
+        TerminalExitKind.EXITED_UNEXPECTEDLY -> stringResource(
+            R.string.terminal_exit_summary_unexpected,
+            error.exitCode ?: 0
+        )
+        TerminalExitKind.KILLED_BY_SIGKILL ->
+            stringResource(R.string.terminal_exit_summary_killed_sigkill)
+        TerminalExitKind.KILLED_BY_SIGSEGV ->
+            stringResource(R.string.terminal_exit_summary_killed_sigsegv)
+        TerminalExitKind.KILLED_BY_SIGTERM ->
+            stringResource(R.string.terminal_exit_summary_killed_sigterm)
+        TerminalExitKind.KILLED_BY_OTHER_SIGNAL -> stringResource(
+            R.string.terminal_exit_summary_killed_signal,
+            error.signalNumber ?: error.exitCode?.let { -it } ?: 0
+        )
+    }
+}
+
+@Composable
+private fun localizedExitHint(error: TerminalState.Error): String? = when (error.exitKind) {
+    TerminalExitKind.COMMAND_NOT_EXECUTABLE ->
+        stringResource(R.string.terminal_exit_hint_not_executable)
+    TerminalExitKind.COMMAND_NOT_FOUND ->
+        stringResource(R.string.terminal_exit_hint_not_found)
+    TerminalExitKind.EXITED_AS_SIGKILL ->
+        stringResource(R.string.terminal_exit_hint_sigkill_shape)
+    TerminalExitKind.EXITED_AS_SIGSEGV ->
+        stringResource(R.string.terminal_exit_hint_sigsegv_shape)
+    TerminalExitKind.EXITED_UNEXPECTEDLY ->
+        stringResource(R.string.terminal_exit_hint_unexpected)
+    TerminalExitKind.KILLED_BY_SIGKILL ->
+        stringResource(R.string.terminal_exit_hint_killed_sigkill)
+    TerminalExitKind.KILLED_BY_SIGSEGV ->
+        stringResource(R.string.terminal_exit_hint_killed_sigsegv)
+    TerminalExitKind.KILLED_BY_SIGTERM ->
+        stringResource(R.string.terminal_exit_hint_killed_sigterm)
+    TerminalExitKind.CLOSED,
+    TerminalExitKind.KILLED_BY_OTHER_SIGNAL,
+    null -> null
 }
 
 /**
@@ -1114,6 +1220,116 @@ private fun TerminalNoOutputBanner(
             }
         }
     }
+}
+
+/**
+ * the cap is explained together with a way out.
+ *
+ * The list contains only shells that are currently sitting at a prompt; every
+ * entry was classified by the same `TerminalClosePolicy` used for confirmation.
+ * Closing one calls back into the ViewModel, which re-probes before actually
+ * closing, so a terminal that became busy between this list and the tap still
+ * gets the normal confirmation. No terminal is ever closed automatically.
+ */
+@Composable
+private fun TerminalLimitDialog(
+    limit: Int,
+    used: Int,
+    idleTerminals: List<IdleTerminalCandidate>,
+    probing: Boolean,
+    onCloseIdle: (String) -> Unit,
+    onCheckAgain: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val h = HavenTheme.colors
+    HDialog(
+        title = stringResource(R.string.terminal_limit_title),
+        onDismiss = onDismiss,
+        body = stringResource(R.string.terminal_limit_cap_message, used, limit),
+        actions = {
+            HButton(
+                label = stringResource(R.string.terminal_limit_check_again),
+                onClick = onCheckAgain,
+                variant = HavenButtonVariant.GHOST,
+                size = HavenButtonSize.SMALL,
+                enabled = !probing
+            )
+            HButton(
+                label = stringResource(R.string.common_dismiss),
+                onClick = onDismiss,
+                variant = HavenButtonVariant.SECONDARY,
+                size = HavenButtonSize.SMALL
+            )
+        },
+        content = {
+            when {
+                probing && idleTerminals.isEmpty() -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 18.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HSpinner(small = true)
+                        Text(
+                            text = stringResource(R.string.terminal_limit_checking),
+                            style = HavenType.desc,
+                            color = h.muted
+                        )
+                    }
+                }
+                idleTerminals.isEmpty() -> {
+                    Text(
+                        text = stringResource(R.string.terminal_limit_none_idle),
+                        style = HavenType.desc,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 18.dp)
+                    )
+                }
+                else -> {
+                    Text(
+                        text = stringResource(R.string.terminal_limit_idle_hint),
+                        style = HavenType.desc,
+                        color = h.text2,
+                        modifier = Modifier.padding(top = 14.dp)
+                    )
+                    idleTerminals.forEach { candidate ->
+                        val closeDescription = stringResource(
+                            R.string.terminal_limit_close_idle_description,
+                            candidate.title
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 10.dp)
+                                .heightIn(min = 44.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = candidate.title,
+                                style = HavenType.desc.copy(fontWeight = FontWeight.SemiBold),
+                                color = h.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            HButton(
+                                label = stringResource(R.string.terminal_limit_close_idle),
+                                onClick = { onCloseIdle(candidate.terminalId) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = closeDescription
+                                },
+                                variant = HavenButtonVariant.GHOST,
+                                size = HavenButtonSize.SMALL
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    )
 }
 
 /**

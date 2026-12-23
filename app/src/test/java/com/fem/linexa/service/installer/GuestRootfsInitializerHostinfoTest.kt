@@ -18,7 +18,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * Phase 15 (2026-08-27 host-bridge expansion): the guest-side
+ * the guest-side
  * `linexa-hostinfo` installer contract. THE point of this surface is the
  * PERMISSIONS — the previously observed on-device artifact existed as
  * `-rw------- root root`, present but unexecutable. The writer must place

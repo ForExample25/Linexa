@@ -1,9 +1,9 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Pure parsers for dnf command output (JVM-testable).
+ * Pure parsers for dnf command output (JVM-testable).
  *
- * §1.146: reworked against real dnf5 output (Fedora 44, dnf5 5.4.2.1) after
+ * reworked against real dnf5 output (Fedora 44, dnf5 5.4.2.1) after
  * the dnf4-era assumptions were found to produce **zero** rows:
  * - `dnf list installed --quiet` (positional `installed`) exits 1 with
  *   "No matching packages to list" on dnf5; the option form
@@ -27,7 +27,7 @@ internal object DnfOutputParser {
      * packages the user installed, and an opaque build-time id for packages
      * baked into the image. Both are honest; neither is fabricated.
      *
-     * §1.147: `group` is rpm's own category tag (`Development/Tools`,
+     * `group` is rpm's own category tag (`Development/Tools`,
      * `System Environment/Base`) and is what the card's category label shows.
      */
     const val INSTALLED_QUERYFORMAT = "%{name}|%{evr}|%{installsize}|%{from_repo}|%{group}\\n"
@@ -37,7 +37,7 @@ internal object DnfOutputParser {
      * `name|evr|downloadsize|installsize|repoid|url|group|summary`. Summary is
      * last because it is the only field that may itself contain `|`.
      *
-     * §1.147: `url` is the upstream project page behind the card's OPEN
+     * `url` is the upstream project page behind the card's OPEN
      * action; `group` is the category label.
      */
     const val AVAILABLE_QUERYFORMAT =
@@ -112,7 +112,7 @@ internal object DnfOutputParser {
         output.lines().mapNotNull { parseAvailableLine(it) }
 
     /**
-     * F-038 / R-27: page while parsing, so a broad query does not build the
+     * page while parsing, so a broad query does not build the
      * full row list before dropping most of it.
      */
     fun parseAvailablePage(output: String, offset: Int, limit: Int): SearchPage {
@@ -147,7 +147,7 @@ internal object DnfOutputParser {
         )
     }
 
-    /** One page of search results plus the full count (F-038). */
+    /** One page of search results plus the full count. */
     data class SearchPage(val total: Int, val packages: List<AvailablePkg>)
 
     /**
@@ -212,7 +212,7 @@ internal object DnfOutputParser {
     fun parseSearch(output: String): List<Pair<String, String>> =
         output.lines().mapNotNull { parseSearchLine(it) }
 
-    /** F-038 / R-27: paged variant of [parseSearch]. */
+    /** paged variant of [parseSearch]. */
     fun parseSearchPage(output: String, offset: Int, limit: Int): SearchPairPage {
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(0)
@@ -237,7 +237,7 @@ internal object DnfOutputParser {
         return if (name.isEmpty() || summary.isEmpty()) null else name to summary
     }
 
-    /** One page of name/summary rows plus the full count (F-038). */
+    /** One page of name/summary rows plus the full count. */
     data class SearchPairPage(val total: Int, val packages: List<Pair<String, String>>)
 
     /** dnf5 uses a tab; dnf4 uses ` : `. Tab wins because it cannot appear in a name. */

@@ -21,15 +21,15 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §16.3.4 structural + behavioural guard for `DesktopViewModel.waitForVncPort`.
+ *  structural + behavioural guard for `DesktopViewModel.waitForVncPort`.
  *
  * ## Why part of this is a source test
  *
  * `waitForVncPort` is a **private** member of an `AndroidViewModel` that needs a
  * real `Application`, a bound `RuntimeBinder` and Hilt; this module has no
- * Robolectric harness (§1.124(a)). The same constraint produced
- * [DesktopStartupProbeWiringSourceTest] (§16.3.1) and
- * [DesktopGeometryTraceWiringSourceTest] (§1.166), and the same idiom is used
+ * Robolectric harness ((a)). The same constraint produced
+ * [DesktopStartupProbeWiringSourceTest] and
+ * [DesktopGeometryTraceWiringSourceTest], and the same idiom is used
  * here: the *policy* is unit tested in [DesktopPortPollTest], the *loop
  * structure* is pinned by source assertion, and the loop's **semantics** are
  * verified against a real loopback socket by an exact structural replica below.
@@ -170,7 +170,7 @@ class DesktopPortPollWiringSourceTest {
 
     @Test
     fun theDaemonOrderingAroundThePollIsUnchanged() {
-        // §1.114 / Phase 7: Xvnc -> poll -> session. The poll must not have been
+        // Xvnc -> poll -> session. The poll must not have been
         // moved, weakened to a liveness check, or parallelized.
         val xvnc = viewModel.indexOf("DAEMON_XVNC,")
         val poll = viewModel.indexOf("waitForVncPort(")
@@ -302,7 +302,7 @@ class DesktopPortPollWiringSourceTest {
         assertFalse(ok)
         // The clamp's contract, asserted exactly and without a clock: no retry
         // may be SCHEDULED for an instant after the deadline. This is what the
-        // pre-§16.3.4 fixed 150 ms sleep violated (it slept past a deadline that
+        // pre- fixed 150 ms sleep violated (it slept past a deadline that
         // could be 1 ms away).
         //
         // Wall-clock is deliberately not the assertion: this device's test JVM
@@ -420,7 +420,7 @@ class DesktopPortPollWiringSourceTest {
     // ------------------------------------------- the cancellation question
 
     /**
-     * The pre-§16.3.4 loop, verbatim apart from the counter, so the cancellation
+     * The pre- loop, verbatim apart from the counter, so the cancellation
      * claim can be **measured** on both shapes rather than argued from the
      * exception hierarchy.
      */

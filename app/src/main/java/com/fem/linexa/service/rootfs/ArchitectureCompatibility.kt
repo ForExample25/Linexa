@@ -3,7 +3,7 @@ package com.fem.linexa.service.rootfs
 import com.fem.linexa.service.installer.RootFsProbe
 
 /**
- * §1.147 — rejects an archive whose detected CPU this device cannot execute
+ * rejects an archive whose detected CPU this device cannot execute
  * **before** extraction begins.
  *
  * The profile system already recorded a detected architecture, but only as a

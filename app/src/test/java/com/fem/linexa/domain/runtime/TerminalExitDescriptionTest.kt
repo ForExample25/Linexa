@@ -153,4 +153,30 @@ class TerminalExitDescriptionTest {
             TerminalExitDescription.of(-9).summary.contains("as if")
         )
     }
+
+    // ── deliberate `exit` (status of the last command) vs crash ─────────────
+
+    @Test
+    fun exitAfterAnInterruptedCommandIsDeliberate() {
+        // `exit` returns $? of the previous command; Ctrl+C leaves 130.
+        assertTrue(TerminalExitDescription.isDeliberateShellExit(130, uptimeMillis = 60_000))
+        assertTrue(TerminalExitDescription.isDeliberateShellExit(1, uptimeMillis = 60_000))
+        assertTrue(TerminalExitDescription.isDeliberateShellExit(125, uptimeMillis = 60_000))
+        assertTrue(TerminalExitDescription.isDeliberateShellExit(0, uptimeMillis = 0))
+    }
+
+    @Test
+    fun launchFailuresAndKillsAreNeverDeliberate() {
+        for (code in listOf(126, 127, 137, 139, 143, -9, -11, -15, -1)) {
+            assertFalse("code $code must stay an error", TerminalExitDescription.isDeliberateShellExit(code, 60_000))
+        }
+        assertFalse("an unobserved status is not a deliberate exit", TerminalExitDescription.isDeliberateShellExit(null, 60_000))
+    }
+
+    @Test
+    fun aShellThatDiesWithinSecondsOfLaunchFailedToStart() {
+        assertFalse(TerminalExitDescription.isDeliberateShellExit(1, uptimeMillis = 200))
+        assertFalse(TerminalExitDescription.isDeliberateShellExit(130, uptimeMillis = TerminalExitDescription.MIN_DELIBERATE_EXIT_UPTIME_MS - 1))
+        assertTrue(TerminalExitDescription.isDeliberateShellExit(130, uptimeMillis = TerminalExitDescription.MIN_DELIBERATE_EXIT_UPTIME_MS))
+    }
 }

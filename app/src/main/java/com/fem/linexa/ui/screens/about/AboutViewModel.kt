@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * §1.130 — state for the About / Open source licenses destination.
+ * state for the About / Open source licenses destination.
  *
  * The component list itself needs no state: [AboutContent] is derived from a compile-time
  * constant, so the screen builds it once in a `remember` and this ViewModel exists for

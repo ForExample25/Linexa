@@ -6,12 +6,12 @@ import com.fem.linexa.domain.runtime.RuntimeState
 
 /**
  * Everything the workspace performance panel *says*, as a pure function of the
- * runtime state and the latest sample (UI/UX Phase 5B).
+ * runtime state and the latest sample (UI/UX).
  *
  * The layout belongs to the composable; this type answers "what text, what bar
  * length, and is the value known at all". It exists as a type for the same reason
  * [WorkspaceCardContent] does — this repo has no Compose UI test harness and no
- * Robolectric (§1.124(a)), so a rule expressed as an `if` inside a `@Composable`
+ * Robolectric ((a)), so a rule expressed as an `if` inside a `@Composable`
  * is only ever verified by looking at a screenshot of whichever workspace the
  * developer happened to have running.
  *

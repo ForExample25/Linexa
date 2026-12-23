@@ -1,4 +1,4 @@
-# §1.146 — Fedora built-in RootFS profile.
+# Fedora built-in RootFS profile.
 #
 # Verified against the real test image
 # `Fedora-Container-Base-Generic-42-1.1.aarch64.oci.tar.xz`:
@@ -11,7 +11,7 @@
 #       blobs/sha256/cfc0be…             the rootfs LAYER (gzip tar)  <-- rootfs
 #       blobs/sha256/f8c61c…             the config (JSON)
 #
-#     The outer tar has no `etc/` at all, so before §1.146 it failed BOTH
+#  The outer tar has no `etc/` at all, so before it failed BOTH
 #     detection (no signals) and the post-extraction required-directories check
 #     ("Extracted rootfs is incomplete"). `archive_kind: oci_image_layout` plus
 #     the `unwrap_oci_layer` step tells the pipeline to resolve the layer blob

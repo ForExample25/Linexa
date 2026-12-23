@@ -4,6 +4,9 @@ import com.fem.linexa.data.resource.ProcessSignals
 import com.fem.linexa.domain.resource.ResourceMonitor
 import com.fem.linexa.domain.resource.WorkspaceProcessSample
 import com.fem.linexa.domain.resource.WorkspaceSnapshot
+import com.fem.linexa.ui.misc.ProcessPolling
+import com.fem.linexa.ui.misc.WorkspaceProcessSampler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -20,21 +23,28 @@ import org.mockito.ArgumentMatchers
 import org.mockito.Mockito
 
 /**
- * Phase 08 (audit OPT-PERF-004): the `stop()`-named poller contract, driven
+ * the `stop`-named poller contract, driven
  * through the test dispatcher ([DeviceInfoPollerLifecycleTest] carries the
  * `pause()`-named variant; the two cover the Part D criteria together).
  *
  * [SessionTaskManagerViewModel] is the cheapest `stop()` poller to drive: its
- * only sampling dependency is [ResourceMonitor], stubbed here as an unreadable
- * `/proc` (a real honest reading — nothing is fabricated, the state ends
- * `unavailable`) so the loop's side effects are exactly countable.
+ * only sampling dependency is the shared [WorkspaceProcessSampler], backed here
+ * by a [ResourceMonitor] stubbed as an unreadable `/proc` (a real honest
+ * reading — nothing is fabricated, the state ends `unavailable`) so the
+ * sampler's reads are exactly countable.
+ *
+ *  moved the cadence into the sampler. `stop` still cancels the
+ * ViewModel's collection immediately, but `WhileSubscribed(5_000)` allows the
+ * shared read to finish its grace window (so a fast screen recreation does not
+ * throw away the monitor's CPU baseline). The test therefore asserts that no
+ * read survives that grace, not that the next tick vanishes instantly.
  *
  * Asserted:
  *  - `start` samples immediately, then every [ProcessPolling.INTERVAL_MS];
- *  - `stop()` cancels the polling job — advancing the dispatcher afterwards
- *    produces NO new samples;
+ *  - `stop()` ends collection; after the five-second grace no further read
+ *    happens, ever;
  *  - a double `start()` does not create two jobs;
- *  - restarting after `stop()` resumes one series.
+ *  - restarting after `stop()` reuses the same shared series, not a second one.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionTaskManagerPollerLifecycleTest {
@@ -49,6 +59,7 @@ class SessionTaskManagerPollerLifecycleTest {
 
     private lateinit var dispatcher: TestDispatcher
     private lateinit var monitor: ResourceMonitor
+    private lateinit var sampler: WorkspaceProcessSampler
     private lateinit var processSignals: RecordingProcessSignals
     private lateinit var viewModel: SessionTaskManagerViewModel
 
@@ -61,8 +72,13 @@ class SessionTaskManagerPollerLifecycleTest {
         Dispatchers.setMain(dispatcher)
         snapshotCalls = 0
         monitor = Mockito.mock(ResourceMonitor::class.java)
+        sampler = WorkspaceProcessSampler(
+            resourceMonitor = monitor,
+            scope = CoroutineScope(dispatcher),
+            intervalMs = ProcessPolling.INTERVAL_MS
+        )
         processSignals = RecordingProcessSignals()
-        viewModel = SessionTaskManagerViewModel(monitor, processSignals)
+        viewModel = SessionTaskManagerViewModel(sampler, processSignals)
     }
 
     @After
@@ -99,15 +115,20 @@ class SessionTaskManagerPollerLifecycleTest {
     }
 
     @Test
-    fun stopCancelsThePollingJobAndLaterTimeProducesNoNewSamples() {
+    fun stopEndsCollectionAndNoReadSurvivesTheSharedGrace() {
         givenAnUnreadableProcSnapshot()
         viewModel.start(rootPid = 42)
         dispatcher.scheduler.advanceTimeBy(2_100)
         assertEquals(2, snapshotCalls)
 
         viewModel.stop()
+        // Ticks at 4 s and 6 s may still complete inside the 5 s grace; the
+        // sharing coroutine stops at 7.1 s and must never read again.
+        dispatcher.scheduler.advanceTimeBy(10_000)
+        assertEquals("the grace may finish the in-flight tick only", 4, snapshotCalls)
+
         dispatcher.scheduler.advanceTimeBy(60_000)
-        assertEquals("stop() must cancel the polling job", 2, snapshotCalls)
+        assertEquals("no read may survive the grace period", 4, snapshotCalls)
     }
 
     @Test
@@ -143,7 +164,7 @@ class SessionTaskManagerPollerLifecycleTest {
     }
 
     @Test
-    fun restartingAfterStopResumesOneSeries() {
+    fun restartingAfterStopReusesOneSharedSeries() {
         givenAnUnreadableProcSnapshot()
         viewModel.start(rootPid = 42)
         dispatcher.scheduler.advanceTimeBy(2_100)
@@ -151,9 +172,10 @@ class SessionTaskManagerPollerLifecycleTest {
 
         viewModel.stop()
         viewModel.start(rootPid = 42)
-        dispatcher.scheduler.advanceTimeBy(2_100)
-        // The resumed series runs alone: +2 samples, not +4 (a leftover first
-        // job would keep ticking alongside the new one).
+        // The sampler's stream is still inside its grace, so the restart
+        // re-attaches to the SAME series: ticks at 4 s and 6 s add two reads.
+        // A second series would add its own 2 s/4 s ticks and double this.
+        dispatcher.scheduler.advanceTimeBy(4_100)
         assertEquals(4, snapshotCalls)
     }
 }

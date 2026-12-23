@@ -1,6 +1,8 @@
 package com.fem.linexa.service.runtime
 
 import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -9,13 +11,13 @@ import org.junit.Test
  * 2026-08-30 — session construction MUST run on the app's main Looper thread.
  *
  * Why a source test: the defect is a thread-affinity contract, and the failing
- * operation is a library constructor — a JVM-only harness (§1.124(a)) can
+ * operation is a library constructor — a JVM-only harness ((a)) can
  * neither construct the Android types nor spawn the offending dispatcher.
  *
  * The device-proven failure: the vendored `TerminalSession` constructor
  * assigns `mMainThreadHandler = new MainThreadHandler()`, whose no-arg
  * `Handler()` super adopts `Looper.myLooper()` — null on any coroutines worker.
- * The never-zero-terminals replacement open after a natural exit ran from
+ * (Historically) the never-zero-terminals replacement open after a natural exit ran from
  * `WorkspaceTerminalManager`'s `Dispatchers.Default` scope, so the constructor
  * threw `RuntimeException("Can't create handler inside thread
  * Thread[DefaultDispatcher-worker-N,5,main] that has not called
@@ -26,7 +28,7 @@ import org.junit.Test
  * `ptySessionFactory.create`): the create call is wrapped in
  * `withContext(sessionCreationDispatcher)` — bound to
  * `Dispatchers.Main.immediate` in production — so EVERY caller (the service
- * start path, the UI's create path, the exit-driven replacement path) is
+ * start path, the UI's create path, a restart) is
  * correct by construction, and the emulator's single-threaded write/read model
  * (writer = the session Handler, reader = the UI thread) stays intact.
  */
@@ -101,7 +103,7 @@ class SessionConstructionThreadingSourceTest {
 
     @Test
     fun theCreateCallStaysInsideTheSessionRegistrationBlock() {
-        // The Main hop must not swallow the F-6 slot bookkeeping: the
+        // The Main hop must not swallow the slot bookkeeping: the
         // increment happens before, the decrement-on-throw after.
         val before = runtime.substringBefore("val session = try {")
         assertTrue(
@@ -116,18 +118,25 @@ class SessionConstructionThreadingSourceTest {
     }
 
     @Test
-    fun theExitDrivenReplacementFunnelStaysOnOpenTerminal() {
-        // Both never-zero entry points (explicit close + natural exit) must go
-        // through openTerminal — the choke point that now enforces the Main
-        // dispatch — rather than constructing sessions by other means.
-        assertTrue(
-            manager.contains("ensureTerminalPresence") &&
-                Regex("ensureTerminalPresence[\\s\\S]{0,900}?openTerminal\\(workspaceId, rootfsPath, replacementId\\)")
-                    .containsMatchIn(manager)
+    fun everyTerminalCreateFunnelsThroughTheOneRuntimeChokePoint() {
+        // Part 15: there is no exit-driven or close-driven replacement any more
+        // (the never-zero-terminals rule was removed), so the only way a pty is
+        // ever created from the manager is a caller's explicit open — and every
+        // such open (new create, trusted open, restart) shares ONE launch site,
+        // the choke point that enforces the Main-dispatched construction.
+        assertFalse(
+            "no replacement path may exist",
+            manager.contains("ensureTerminalPresence") || manager.contains("replacementId")
+        )
+        assertEquals(
+            "exactly one containerRuntime.openTerminal call site in the manager",
+            1,
+            Regex("containerRuntime\\.openTerminal\\(").findAll(manager).count()
         )
         assertTrue(
-            "the exit observer's replacement must reuse openTerminal (the Main-dispatched create)",
-            manager.contains("ensureTerminalPresence(workspaceId)")
+            "openNewTerminal and openTerminal must both use that launch site",
+            Regex("openNewTerminal[\\s\\S]*?launchClaimedTerminal\\(").containsMatchIn(manager) &&
+                Regex("suspend fun openTerminal[\\s\\S]*?launchClaimedTerminal\\(").containsMatchIn(manager)
         )
     }
 

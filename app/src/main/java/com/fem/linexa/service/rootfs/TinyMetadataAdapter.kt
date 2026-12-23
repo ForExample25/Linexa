@@ -3,30 +3,30 @@ package com.fem.linexa.service.rootfs
 import org.yaml.snakeyaml.Yaml
 
 /**
- * §1.119 — reads what Linexa can legitimately learn from a legacy Tiny
+ * reads what Linexa can legitimately learn from a legacy Tiny
  * Container `.tiny.yaml`, and nothing more.
  *
  * Linexa's native metadata ([RootFsMetadata]) and Tiny Container's container
  * descriptor answer different questions. `.tiny.yaml` is a *launcher* file:
  * its substance is `boot_command`, `export_command`, `quick_commands` and
  * `options` — shell strings and PRoot argv fragments meant to be executed by
- * Tiny Container. It does not state the two things §1.118 exists to state
+ * Tiny Container. It does not state the two things exists to state
  * (`distro.id`/`distro.name`, `architecture`), and it does state a great deal
  * that Linexa must never run.
  *
  * So this adapter is deliberately narrow. It extracts the keys a legacy file
  * can state *honestly* — the presentation keys `name`/`description`/`preview`
- * (§1.119/§1.121) — and stops:
+ * and stops:
  *
  *  - **No launcher commands, ever.** `boot_command`, `export_command`,
  *    `options[].args`, `pre_start_host_command`, … are ignored outright.
  *    Linexa's launch path is built from typed argv fragments it owns
- *    (§1.14/§1.73/§1.118); importing a foreign shell string there would hand an
+ * ; importing a foreign shell string there would hand an
  *    archive author arbitrary execution on the **host**, which is precisely the
- *    property §1.118's "metadata is data, never code" rule protects. This is
+ *  property 's "metadata is data, never code" rule protects. This is
  *    not a TODO — it is the design.
  *
- *    §1.122 **did not** weaken that, and the Quick Commands re-architecture
+ *  **did not** weaken that, and the Quick Commands re-architecture
  *    removed it outright: the legacy `quick_commands` flattener
  *    ([TinyQuickCommands], deleted) was replaced by the project's own
  *    distribution-aware catalog
@@ -36,7 +36,7 @@ import org.yaml.snakeyaml.Yaml
  *    runs; the file is presentation-only forever.
  *  - **No distro/architecture guess.** `code: "trixie"` and
  *    `name: "Debian Trixie"` are free-form label text, not an os-release `ID`.
- *    Inferring `debian`/`arm64` from prose is exactly the guessing §1.118
+ *  Inferring `debian`/`arm64` from prose is exactly the guessing
  *    replaced, and it would be *persisted* as the workspace's identity and
  *    shown to the user as fact. [RootFsProbe][com.fem.linexa.service.installer.RootFsProbe]
  *    already answers this correctly from `/etc/os-release` and the archive's
@@ -44,16 +44,16 @@ import org.yaml.snakeyaml.Yaml
  *    today's behaviour.
  *  - **No desktop declaration.** A `feature:` entry of type `avnc`/`x11`/
  *    `webview` says the *app* may show a graphical frontend, not which desktop
- *    (if any) the image ships, and §1.118 requires `desktop.type` whenever
+ *  (if any) the image ships, and requires `desktop.type` whenever
  *    `desktop.enabled` is true precisely to forbid that half-declaration.
  *    Absent stays absent, so the desktop layer probes as it does today.
  *  - **No package manager declaration.** `.tiny.yaml` has no such field.
  *
  * **Fail-open, unlike the native schema.** A malformed or surprising
  * `.tiny.yaml` returns [Result.Absent] rather than failing the import. The
- * fail-hard stance of §1.26/§1.118 is earned by a file whose schema Linexa
+ * fail-hard stance of is earned by a file whose schema Linexa
  * defines and whose author can be told to fix it; `.tiny.yaml` is a foreign
- * format that Linexa ignored entirely before §1.119, and Tiny Container
+ * format that Linexa ignored entirely before, and Tiny Container
  * images import successfully today. Turning an unparseable legacy file into a
  * newly-failing import would break working archives to gain nothing — the
  * only thing at stake here is a nicer pre-filled workspace name.
@@ -101,7 +101,7 @@ object TinyMetadataAdapter {
 
         val name = scalarText(root[KEY_NAME], MAX_NAME_CHARS)
         val description = scalarText(root[KEY_DESCRIPTION], MAX_DESCRIPTION_CHARS)
-        // §1.121: `.tiny.yaml` writes a container-absolute `/opt/tiny/preview.png`,
+        // `.tiny.yaml` writes a container-absolute `/opt/tiny/preview.png`,
         // which is the guest's view of the rootfs root — normalize() strips the
         // leading slash and rejects anything that could escape. A rejected path
         // is simply no preview (fail-open), never an import failure: the letter

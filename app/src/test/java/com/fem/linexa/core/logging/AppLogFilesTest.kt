@@ -9,11 +9,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * UI/UX Phase 4 — the app log's file-set identity and the read/clear half.
+ * UI/UX — the app log's file-set identity and the read/clear half.
  *
  * `FileLogSink` itself is not tested here: it writes to `android.util.Log`, which is
  * stubbed to throw in plain JVM unit tests, and there is no Robolectric in this repo
- * (§1.124(a)). That is exactly why the *names* and the *lock* were lifted into
+ * ((a)). That is exactly why the *names* and the *lock* were lifted into
  * [AppLogFiles] — the half that decides which files are "the app log" is now pure and
  * can be asserted, and [AppLogStore] takes a plain directory so it runs against a
  * temp folder.
@@ -107,7 +107,7 @@ class AppLogFilesTest {
 
     @Test
     fun clearNeverTouchesFilesItDoesNotOwn() {
-        // The safety property: a workspace's own install logs (§1.53) are diagnostic
+        // The safety property: a workspace's own install logs are diagnostic
         // evidence and are preserved on purpose. Enforced by construction — the
         // store only ever visits names AppLogFiles accepts — so this asserts the
         // construction, including the case where the two live side by side.

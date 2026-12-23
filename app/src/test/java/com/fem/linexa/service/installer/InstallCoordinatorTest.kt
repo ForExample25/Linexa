@@ -3,13 +3,27 @@ package com.fem.linexa.service.installer
 import android.app.Application
 import android.content.ContentResolver
 import android.net.Uri
+import com.fem.linexa.data.WorkspaceContent
+import com.fem.linexa.domain.distro.ChecksumFormat
+import com.fem.linexa.domain.distro.DistroCatalog
+import com.fem.linexa.domain.distro.DistroManifest
+import com.fem.linexa.domain.distro.DistroSource
+import com.fem.linexa.domain.process.OperationRegistry
+import com.fem.linexa.domain.workspace.WorkspaceCapabilities
 import com.fem.linexa.domain.workspace.WorkspaceMetadata
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.domain.workspace.WorkspaceStatus
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessPolicy
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessProfile
 import com.fem.linexa.service.distro.ChecksumResolver
 import com.fem.linexa.service.distro.DistroDownloader
 import com.fem.linexa.service.distro.DistroSourceResolverRegistry
 import com.fem.linexa.service.distro.DownloadService
+import com.fem.linexa.service.distro.RootFsArchiveDownloader
+import com.fem.linexa.service.distro.RootFsArchiveRequest
+import com.fem.linexa.service.distro.RootFsDownloadHub
+import com.fem.linexa.service.distro.RootFsDownloadStore
+import com.fem.linexa.service.importservice.ImportService
 import com.fem.linexa.service.rootfs.profile.RootFsProfileResolver
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.rootfs.DeclaredPresentation
@@ -18,6 +32,7 @@ import com.fem.linexa.service.rootfs.RootFsDescriptor
 import com.fem.linexa.service.rootfs.RootFsMetadataFile
 import com.fem.linexa.service.workspaceconfig.WorkspaceConfigParser
 import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -29,6 +44,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,7 +52,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.86 unit tests for the [InstallCoordinator] success contract: a success
+ *  unit tests for the [InstallCoordinator] success contract: a success
  * card ([InstallFlowState.Completed]) is emitted ONLY after the extracted
  * rootfs has been verified on disk AND its metadata persisted as `Ready`.
  * Any failure — extraction, verification, or persistence — must surface as
@@ -45,7 +61,7 @@ import org.mockito.Mockito
  *
  * Uses a real [WorkspaceFileManager] (Mockito `Application` + TemporaryFolder)
  * and a fake installer that materializes a valid rootfs on success, so the
- * §1.86 verification step genuinely runs against disk.
+ *  verification step genuinely runs against disk.
  */
 class InstallCoordinatorTest {
 
@@ -56,6 +72,11 @@ class InstallCoordinatorTest {
     private lateinit var repository: FakeWorkspaceRepository
     private lateinit var fileManager: WorkspaceFileManager
     private lateinit var installer: FakeRootFsInstaller
+    private lateinit var finalizer: FakeRootFsFinalizer
+    private lateinit var operations: OperationRegistry
+    private lateinit var app: Application
+    private lateinit var archiveStore: RootFsDownloadStore
+    private lateinit var archiveHub: RootFsDownloadHub
 
     private val selection = InstallSelection.File(
         uri = Mockito.mock(Uri::class.java),
@@ -63,26 +84,47 @@ class InstallCoordinatorTest {
         distroVersion = "1.0"
     )
 
-    private fun setUpCoordinator(materializeRootfs: Boolean = true) {
-        val filesDir = tmp.newFolder("files")
+    private fun setUpCoordinator(
+        materializeRootfs: Boolean = true,
+        registry: OperationRegistry = OperationRegistry(),
+        decorateFileManager: (WorkspaceFileManager) -> WorkspaceFileManager = { it }
+    ) {
+        operations = registry
+        val filesDir = tmp.newFolder()
         val app = Mockito.mock(Application::class.java)
         Mockito.`when`(app.filesDir).thenReturn(filesDir)
-        Mockito.`when`(app.cacheDir).thenReturn(tmp.newFolder("cache"))
+        Mockito.`when`(app.cacheDir).thenReturn(tmp.newFolder())
         Mockito.`when`(app.contentResolver).thenReturn(Mockito.mock(ContentResolver::class.java))
+        this.app = app
 
-        fileManager = WorkspaceFileManager(app)
+        fileManager = decorateFileManager(WorkspaceFileManager(app))
         repository = FakeWorkspaceRepository()
         installer = FakeRootFsInstaller(fileManager, materializeRootfs = materializeRootfs)
+        finalizer = FakeRootFsFinalizer(fileManager, repository)
+        archiveStore = RootFsDownloadStore(File(filesDir, RootFsDownloadStore.ROOT_DIR_NAME))
+        archiveHub = RootFsDownloadHub()
+        val archiveDownloader = RootFsArchiveDownloader(
+            store = archiveStore,
+            downloader = Mockito.mock(DistroDownloader::class.java),
+            checksumResolver = Mockito.mock(ChecksumResolver::class.java),
+            hub = archiveHub
+        )
         coordinator = InstallCoordinator(
             application = app,
             repository = repository,
             fileManager = fileManager,
             installer = installer,
-            downloader = Mockito.mock(DistroDownloader::class.java),
-            checksumResolver = Mockito.mock(ChecksumResolver::class.java),
             resolverRegistry = DistroSourceResolverRegistry(emptySet()),
-            configParser = WorkspaceConfigParser()
+            configParser = WorkspaceConfigParser(),
+            rootFsFinalizer = finalizer,
+            operationRegistry = registry,
+            archiveStore = archiveStore,
+            archiveHub = archiveHub,
+            archiveDownloader = archiveDownloader
         )
+        // Plain JVM tests: android.net.Uri.fromFile is a stub. A mocked URI is
+        // enough because the fake installer only records the source.
+        coordinator.fileUriFactory = { Mockito.mock(Uri::class.java) }
     }
 
     /** Drives the flow to [InstallFlowState.Ready] and returns the workspace id. */
@@ -105,6 +147,32 @@ class InstallCoordinatorTest {
     private suspend fun awaitTerminal(): InstallFlowState =
         awaitState { it is InstallFlowState.Completed || it is InstallFlowState.Failed }
 
+    /** Waits until a cancelled flow's asynchronous disk cleanup removed the row. */
+    private suspend fun awaitTerminalCleanup(workspaceId: String) {
+        withTimeout(5_000) {
+            while (repository.getByIdSync(workspaceId) != null) {
+                delay(10)
+            }
+        }
+    }
+
+    /**
+     * The commit job creates the workspace row on [Dispatchers.IO] after
+     * [InstallCoordinator.confirm] returns, so a conflicting request can be
+     * observed before that row exists. Wait for the row instead of racing the
+     * dispatcher; the assertion still proves the conflicting request did not
+     * delete a committed install.
+     */
+    private suspend fun awaitWorkspaceRow(workspaceId: String): WorkspaceMetadata? =
+        withTimeout(5_000) {
+            var row = repository.getByIdSync(workspaceId)
+            while (row == null) {
+                delay(10)
+                row = repository.getByIdSync(workspaceId)
+            }
+            row
+        }
+
     @Test
     fun successVerifiesAndPersistsReadyBeforeCompleted() {
         setUpCoordinator()
@@ -123,6 +191,82 @@ class InstallCoordinatorTest {
             persisted!!.status
         )
         assertEquals("sha256 must be recorded", "deadbeef", persisted.attributes["sha256"])
+    }
+
+    @Test
+    fun aDownloadCacheCleanupFailureDoesNotDowngradeAReadyWorkspace() {
+        setUpCoordinator(
+            decorateFileManager = { base ->
+                Mockito.spy(base).apply {
+                    Mockito.doThrow(IllegalStateException("cache is locked"))
+                        .`when`(this).deleteDownloadCache(Mockito.anyString())
+                }
+            }
+        )
+        val workspaceId = prepareToReady()
+
+        coordinator.confirm("TestDistro")
+        val terminal = runBlocking { awaitTerminal() }
+
+        assertTrue(
+            "a cleanup failure must not fail a verified install, was: $terminal",
+            terminal is InstallFlowState.Completed
+        )
+        assertEquals(
+            "the verified row must stay Ready, never Broken",
+            WorkspaceStatus.Ready,
+            repository.getByIdSync(workspaceId)?.status
+        )
+        Mockito.verify(fileManager).deleteDownloadCache(workspaceId)
+    }
+
+    @Test
+    fun finalizerReceivesTheAnalysisLayoutAndInstallerSmokeEvidence() {
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+
+        coordinator.confirm("TestDistro")
+        runBlocking { awaitTerminal() }
+
+        val plan = finalizer.plans.single()
+        assertEquals(workspaceId, plan.workspaceId)
+        assertEquals(
+            "the confirmed install already ran the pre-activation smoke test",
+            RootFsVerificationEvidence.InstallerSmokePassed,
+            plan.evidence
+        )
+        assertEquals(
+            "the plan must carry the analysis-resolved layout, not a fixed Debian shape",
+            installer.analyzeLast?.requiredDirectories,
+            plan.requiredDirectories
+        )
+        assertEquals(
+            "an undeclared archive has no declaration to run",
+            RootFsDeclaration.None,
+            plan.declaration
+        )
+    }
+
+    @Test
+    fun aFinalizerFailureIsReportedWithItsExactReason() {
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+        finalizer.forcedFailure = "Post-install health check failed (exit 7)"
+
+        coordinator.confirm("TestDistro")
+        val terminal = runBlocking { awaitTerminal() }
+
+        assertTrue("failure must be surfaced, was: $terminal", terminal is InstallFlowState.Failed)
+        assertEquals(
+            "the finalizer's diagnosis must reach the UI unchanged",
+            "Post-install health check failed (exit 7)",
+            (terminal as InstallFlowState.Failed).reason
+        )
+        assertEquals(
+            "the finalizer's Broken record must be the terminal status",
+            WorkspaceStatus.Broken("Post-install health check failed (exit 7)"),
+            repository.getByIdSync(workspaceId)?.status
+        )
     }
 
     @Test
@@ -207,7 +351,7 @@ class InstallCoordinatorTest {
         val analyzing = observed.filterIsInstance<InstallFlowState.Preparing>()
             .filter { it.step == InstallStep.ANALYZING }
         assertTrue("analysis progress must carry a percentage", analyzing.any { it.progress != null })
-        // §1.88: analysis is a fixed-height card, not a log — progress events
+        // analysis is a fixed-height card, not a log — progress events
         // no longer stream entry names, so the state must not carry one.
         assertTrue(
             "analysis progress must not carry entry names (clean fixed-height card)",
@@ -275,14 +419,176 @@ class InstallCoordinatorTest {
         val persisted = repository.getByIdSync(workspaceId)
         assertNotNull("workspace row must exist", persisted)
         assertEquals("edited container name must be persisted as displayName", "MyDebian", persisted!!.displayName)
-        // §1.88: the stored distro identity comes from the probe result
+        // the stored distro identity comes from the probe result
         // (Debian / 12 / arm64-v8a in the fake analysis), not a hardcoded guess.
         assertEquals("probe distro name must be persisted", "Debian", persisted.distro.name)
         assertEquals("probe version must be persisted", "12", persisted.distro.version)
         assertEquals("probe arch ABI must be persisted", "arm64-v8a", persisted.distro.arch)
     }
 
-    // ── §1.119: a legacy `.tiny.yaml` contributes presentation only ──────
+    @Test
+    fun cancellingBeforeConfirmLeavesNoWorkspaceOrAccessMetadata() {
+        // The profile is part of the row creation, and the row is created only
+        // by confirm. Cancelling the confirmation must therefore leave no
+        // workspace and no orphan access attributes behind.
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+
+        coordinator.cancel()
+        runBlocking { awaitTerminalCleanup(workspaceId) }
+
+        assertNull("a cancelled confirmation must not create a row", repository.getByIdSync(workspaceId))
+        assertTrue("the screen returns to Idle", coordinator.state.value is InstallFlowState.Idle)
+    }
+
+    // ── Workspace Permission Profiles, ───────────────────────────
+
+    /**
+     * Every offered profile is persisted by id in the SAME row insert as the
+     * rest of the install metadata, and a profiled workspace starts with an
+     * EMPTY `featureToggles` map: profile defaults are resolved at read time
+     * and are never seeded (ADR-40).
+     */
+    @Test
+    fun eachOfferedProfileIsPersistedWithNoSeededToggleDefaults() {
+        WorkspaceAccessProfile.entries
+            .filter { it.offeredForNewInstalls }
+            .forEach { profile ->
+                setUpCoordinator()
+                val workspaceId = prepareToReady()
+
+                coordinator.confirm("Profile-${profile.id}", profile)
+                val terminal = runBlocking { awaitTerminal() }
+
+                assertTrue("$profile install must complete, was: $terminal", terminal is InstallFlowState.Completed)
+                val persisted = repository.getByIdSync(workspaceId)
+                assertNotNull("$profile workspace row must exist", persisted)
+                assertEquals(
+                    "$profile schema must be written with the row",
+                    WorkspaceAccessPolicy.ACCESS_SCHEMA_VERSION.toString(),
+                    persisted!!.attributes[WorkspaceAccessPolicy.KEY_SCHEMA]
+                )
+                assertEquals(
+                    "$profile id must be written with the row",
+                    profile.id,
+                    persisted.attributes[WorkspaceAccessPolicy.KEY_PROFILE]
+                )
+                assertTrue(
+                    "$profile must not seed profile defaults into featureToggles",
+                    persisted.featureToggles.isEmpty()
+                )
+                assertTrue(
+                    "the unrelated install source attribute must survive the access write",
+                    persisted.attributes.containsKey(ImportService.ATTR_SOURCE_URI)
+                )
+                assertEquals(
+                    "the unrelated detected distro id must survive the access write",
+                    "debian",
+                    persisted.attributes[DownloadService.ATTR_DISTRO_ID]
+                )
+            }
+    }
+
+    /**
+     * A caller that does not know about profiles (the confirm overload's
+     * default) keeps the historical behavior exactly: an explicit Legacy
+     * profile plus the full defaults-merged toggle map.
+     */
+    @Test
+    fun aProfileUnawareConfirmPersistsLegacyWithTheHistoricalToggleMap() {
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+
+        coordinator.confirm("LegacyDistro")
+        runBlocking { awaitTerminal() }
+
+        val persisted = repository.getByIdSync(workspaceId)!!
+        assertEquals("legacy", persisted.attributes[WorkspaceAccessPolicy.KEY_PROFILE])
+        assertEquals(
+            WorkspaceAccessPolicy.ACCESS_SCHEMA_VERSION.toString(),
+            persisted.attributes[WorkspaceAccessPolicy.KEY_SCHEMA]
+        )
+        assertEquals(
+            "Legacy must keep the historical full defaults-merged map",
+            WorkspaceContent.builtinFeatureDefaults,
+            persisted.featureToggles
+        )
+    }
+
+    /**
+     * The profile replaces the image's `config.yaml` feature defaults. A
+     * profiled install still records an explicit desktop *choice* from the
+     * archive (it is capability-driven, not profile-driven), but stores no
+     * toggles.
+     */
+    @Test
+    fun anExplicitProfileReplacesTheArchivesDeclaredFeatureDefaults() {
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+        writeDeclaredFeatures(
+            workspaceId,
+            """
+            linexa:
+              features:
+                ssh: true
+                audio: false
+                desktop: true
+            """.trimIndent()
+        )
+
+        coordinator.confirm("Profiled", WorkspaceAccessProfile.RECOMMENDED)
+        runBlocking { awaitTerminal() }
+
+        val persisted = repository.getByIdSync(workspaceId)!!
+        assertTrue(
+            "the archive's features must not be copied into a profiled map",
+            persisted.featureToggles.isEmpty()
+        )
+        assertEquals(
+            "an explicit archive desktop choice is still recorded as intent",
+            "true",
+            persisted.attributes[WorkspaceCapabilities.ATTR_DESKTOP_INTENT]
+        )
+    }
+
+    /**
+     * The Legacy counterpart: the archive's declared features are the middle
+     * layer of the historical `built-in < config < persisted` merge, exactly
+     * as before.
+     */
+    @Test
+    fun aLegacyInstallStillMergesTheArchivesDeclaredFeatureDefaults() {
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+        writeDeclaredFeatures(
+            workspaceId,
+            """
+            linexa:
+              features:
+                ssh: true
+                audio: false
+            """.trimIndent()
+        )
+
+        coordinator.confirm("LegacyDeclared", WorkspaceAccessProfile.LEGACY)
+        runBlocking { awaitTerminal() }
+
+        val persisted = repository.getByIdSync(workspaceId)!!
+        assertEquals(
+            WorkspaceContent.builtinFeatureDefaults + mapOf("ssh" to true, "audio" to false),
+            persisted.featureToggles
+        )
+        assertEquals("legacy", persisted.attributes[WorkspaceAccessPolicy.KEY_PROFILE])
+    }
+
+    /** Writes `linexa.features` into the workspace's `config.yaml` before confirm. */
+    private fun writeDeclaredFeatures(workspaceId: String, yaml: String) {
+        val base = fileManager.getWorkspaceBasePath(workspaceId)
+        base.mkdirs()
+        File(base, "config.yaml").writeText(yaml)
+    }
+
+    // a legacy `.tiny.yaml` contributes presentation only ──────
 
     /** Drives preparation and returns the summary the confirmation screen renders. */
     private fun summaryFor(descriptor: RootFsDescriptor): InstallSummary {
@@ -300,7 +606,7 @@ class InstallCoordinatorTest {
     fun aLegacyImagesNameAndDescriptionReachTheConfirmationScreen() {
         // The regression this guards: reading `descriptor.metadata?.presentation`
         // instead of `descriptor.presentation` compiles, passes every native
-        // test, and silently makes §1.119's only user-visible benefit
+        // test, and silently makes 's only user-visible benefit
         // unreachable — a legacy image would fall back to the probe's
         // "Debian 12" label and show no description at all.
         val summary = summaryFor(
@@ -375,7 +681,7 @@ class InstallCoordinatorTest {
         assertEquals("MyOwnName", repository.getByIdSync(workspaceId)!!.displayName)
     }
 
-    // ── § distro identity persistence (installed entries keep the profile) ──
+    // ── identity persistence (installed entries keep the profile) ──
 
     @Test
     fun detectedDistroIdIsPersistedForFileImports() {
@@ -399,7 +705,7 @@ class InstallCoordinatorTest {
 
     @Test
     fun theGoverningProfileIdIsThePersistedReference() {
-        // §1.146: the resolved profile's own id is the stable identity — even
+        // the resolved profile's own id is the stable identity — even
         // when it is not a download-catalog id ("arch" vs catalog
         // "archlinux"); the UI's icon registry resolves both to the same logo.
         setUpCoordinator()
@@ -453,7 +759,7 @@ class InstallCoordinatorTest {
                 InstallFlowState.Idle,
                 coordinator.state.value
             )
-            // RF-011: the workspace tree and row are removed only after the
+            // the workspace tree and row are removed only after the
             // cancelled job has actually stopped.
             withTimeout(10_000) {
                 while (fileManager.getWorkspaceBasePath(workspaceId).exists() ||
@@ -472,9 +778,337 @@ class InstallCoordinatorTest {
             )
         }
     }
+
+    @Test
+    fun aSecondSelectionIsRejectedWhileTheFirstIsBeingAnalyzed() {
+        setUpCoordinator()
+        val gate = CompletableDeferred<Unit>()
+        installer.analyzeGate = gate
+
+        runBlocking {
+            val started = coordinator.prepare(selection)
+            assertTrue("first request must start", started is PrepareOutcome.Started)
+            // Let the flow actually enter the analysis stage.
+            withTimeout(5_000) {
+                while (coordinator.state.value.let {
+                        it !is InstallFlowState.Preparing || it.step != InstallStep.ANALYZING
+                    }
+                ) {
+                    delay(10)
+                }
+            }
+            val other = InstallSelection.File(
+                uri = Mockito.mock(Uri::class.java),
+                distroName = "Other",
+                distroVersion = "1.0"
+            )
+            val rejected = coordinator.prepare(other)
+            assertTrue("the second request must be rejected", rejected is PrepareOutcome.Busy)
+            assertTrue(
+                "the first analysis must remain the active state",
+                coordinator.state.value is InstallFlowState.Preparing
+            )
+            assertEquals(
+                "a rejected request must never create a second operation",
+                1,
+                operations.active.value.size
+            )
+            gate.complete(Unit)
+            // Let the first flow settle, then cancel it.
+            withTimeout(5_000) {
+                while (coordinator.state.value !is InstallFlowState.Ready) delay(10)
+            }
+            coordinator.cancel()
+            withTimeout(10_000) {
+                while (operations.active.value.isNotEmpty()) delay(10)
+            }
+        }
+    }
+
+    @Test
+    fun aStaleFlowIdCannotCancelTheActiveOperation() {
+        setUpCoordinator()
+        val gate = CompletableDeferred<Unit>()
+        installer.analyzeGate = gate
+        runBlocking {
+            coordinator.prepare(selection)
+            withTimeout(5_000) {
+                while (coordinator.state.value !is InstallFlowState.Preparing) delay(10)
+            }
+            val owned = coordinator.flowId()
+            assertNotNull(owned)
+            assertFalse(
+                "a foreign flow id must be refused",
+                coordinator.cancelOwned("some-older-flow")
+            )
+            assertTrue(
+                "the refused cancel must not touch the active flow",
+                coordinator.state.value is InstallFlowState.Preparing
+            )
+            gate.complete(Unit)
+            withTimeout(5_000) {
+                while (coordinator.state.value !is InstallFlowState.Ready) delay(10)
+            }
+            assertTrue("the real owner may cancel", coordinator.cancelOwned(owned))
+            withTimeout(10_000) {
+                while (operations.active.value.isNotEmpty()) delay(10)
+            }
+        }
+    }
+
+    @Test
+    fun aConflictingRequestNeverAbortsACommittedInstall() {
+        setUpCoordinator()
+        val workspaceId = prepareToReady()
+        val gate = CompletableDeferred<Unit>()
+        installer.installGate = gate
+
+        runBlocking {
+            coordinator.confirm("Committed")
+            withTimeout(5_000) {
+                while (coordinator.state.value !is InstallFlowState.Installing) delay(10)
+            }
+            val rejected = coordinator.prepare(
+                InstallSelection.File(
+                    uri = Mockito.mock(Uri::class.java),
+                    distroName = "Another",
+                    distroVersion = "1.0"
+                )
+            )
+            assertTrue(rejected is PrepareOutcome.Busy)
+            assertTrue(
+                "the committed install must remain untouched",
+                coordinator.state.value is InstallFlowState.Installing
+            )
+            assertNotNull("the workspace row must still exist", awaitWorkspaceRow(workspaceId))
+            coordinator.cancel()
+            withTimeout(10_000) {
+                while (operations.active.value.isNotEmpty()) delay(10)
+            }
+        }
+    }
+
+    @Test
+    fun anExistingValidatedArchiveIsOfferedForReuseAndKeptAfterCancellation() {
+        setUpCoordinator()
+        val manifest = DistroCatalog.findById("alpine")!!
+        val identity = seedCompletedArchive(manifest)
+
+        runBlocking {
+            coordinator.prepare(InstallSelection.Distro(manifest))
+            val reuse = awaitState { it is InstallFlowState.ReuseAvailable || it is InstallFlowState.Failed }
+            assertTrue("an existing archive must be offered for reuse, was: $reuse", reuse is InstallFlowState.ReuseAvailable)
+            val archive = (reuse as InstallFlowState.ReuseAvailable).archive
+            assertEquals("Alpine Linux 3.24.1", archive.distroLabel)
+            assertTrue(archive.verified)
+
+            assertTrue(coordinator.useExistingArchive())
+            val ready = awaitState { it is InstallFlowState.Ready || it is InstallFlowState.Failed }
+            assertTrue("reused archive must reach Ready, was: $ready", ready is InstallFlowState.Ready)
+            val summary = (ready as InstallFlowState.Ready).summary
+            assertTrue("the summary must say the archive was reused", summary.reusedArchive)
+            assertTrue("the verified checksum must be reported", summary.archiveVerified)
+
+            coordinator.cancel()
+            awaitState { it is InstallFlowState.Idle }
+            assertNotNull(
+                "cancelling the install flow must not delete the completed archive",
+                archiveStore.findReady(identity)
+            )
+        }
+    }
+
+    @Test
+    fun aSuccessfulInstallKeepsTheValidatedArchiveForFutureInstalls() {
+        setUpCoordinator()
+        val manifest = DistroCatalog.findById("alpine")!!
+        val identity = seedCompletedArchive(manifest)
+
+        runBlocking {
+            coordinator.prepare(InstallSelection.Distro(manifest))
+            awaitState { it is InstallFlowState.ReuseAvailable }
+            assertTrue(coordinator.useExistingArchive())
+            awaitState { it is InstallFlowState.Ready }
+
+            coordinator.confirm("Alpine")
+            val done = awaitTerminal()
+            assertTrue("the install must complete, was: $done", done is InstallFlowState.Completed)
+            assertNotNull(
+                "a successful install must not delete the archive: the next install of the " +
+                    "same distro can reuse it without a network transfer",
+                archiveStore.findReady(identity)
+            )
+        }
+    }
+
+    @Test
+    fun downloadAgainStartsAFreshTransferAndKeepsTheOldArchiveUntilReplaced() {
+        setUpCoordinator()
+        val manifest = DistroCatalog.findById("alpine")!!
+        val identity = seedCompletedArchive(manifest)
+
+        runBlocking {
+            coordinator.prepare(InstallSelection.Distro(manifest))
+            awaitState { it is InstallFlowState.ReuseAvailable }
+            assertTrue(coordinator.downloadAgain())
+            val downloading = awaitState {
+                it is InstallFlowState.Preparing && it.step == InstallStep.DOWNLOADING
+            }
+            assertEquals(InstallStep.DOWNLOADING, (downloading as InstallFlowState.Preparing).step)
+            coordinator.cancel()
+            awaitState { it is InstallFlowState.Idle }
+            assertNotNull(
+                "the previous validated archive must survive until a new one validates",
+                archiveStore.findReady(identity)
+            )
+        }
+    }
+
+    @Test
+    fun aChangedCatalogDigestDoesNotOfferTheStaleArchiveForReuse() {
+        setUpCoordinator()
+        val base = DistroCatalog.findById("alpine")!!
+        val url = "https://example.invalid/alpine-lrs.tar.xz"
+        val cachedBytes = "archive verified yesterday".toByteArray()
+        val republishedBytes = "archive republished today".toByteArray()
+        val manifest = base.copy(
+            source = DistroSource.LrsArtifact(
+                downloadUrl = url,
+                sha256 = sha256(republishedBytes),
+                sizeBytes = republishedBytes.size.toLong(),
+                artifactId = "alpine-test-arm64"
+            )
+        )
+        val identity = seedCompletedArchive(
+            manifest,
+            bytes = cachedBytes,
+            expectedDigest = sha256(cachedBytes)
+        )
+
+        runBlocking {
+            val seen = mutableListOf<InstallFlowState>()
+            val collector = launch(Dispatchers.Default) {
+                coordinator.state.collect { state -> synchronized(seen) { seen += state } }
+            }
+            try {
+                coordinator.prepare(InstallSelection.Distro(manifest))
+                awaitState {
+                    it is InstallFlowState.Failed ||
+                        (it is InstallFlowState.Preparing && it.step == InstallStep.DOWNLOADING)
+                }
+                assertFalse(
+                    "a catalog digest change must not offer yesterday's bytes for reuse",
+                    synchronized(seen) { seen.any { it is InstallFlowState.ReuseAvailable } }
+                )
+                assertNotNull(
+                    "the stale archive must survive until a replacement validates",
+                    archiveStore.findReady(identity)
+                )
+            } finally {
+                collector.cancel()
+                coordinator.cancel()
+            }
+        }
+    }
+
+    private fun sha256(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+
+    private fun seedCompletedArchive(
+        manifest: DistroManifest,
+        bytes: ByteArray = "validated existing archive".toByteArray(),
+        expectedDigest: String = sha256(bytes)
+    ): String {
+        val source = manifest.source
+        val url = when (source) {
+            is DistroSource.Direct -> source.downloadUrl
+            is DistroSource.LrsArtifact -> source.downloadUrl
+            else -> error("cannot seed an archive for ${source::class.simpleName}")
+        }
+        val request = RootFsArchiveRequest(
+            distroId = manifest.id,
+            displayName = manifest.displayName,
+            version = manifest.version,
+            downloadUrl = url,
+            checksumUrl = (source as? DistroSource.Direct)?.checksumUrl,
+            checksumFormat = (source as? DistroSource.Direct)?.checksumFormat ?: ChecksumFormat.NONE,
+            checksumLookupName = url.substringAfterLast('/'),
+            sha256 = (source as? DistroSource.LrsArtifact)?.sha256
+        )
+        val identity = archiveStore.identityFor(request)
+        archiveStore.begin(request)
+        val active = archiveStore.activeFile(identity)
+        active.writeBytes(bytes)
+        assertNotNull(
+            "test setup must publish a valid archive",
+            archiveStore.commit(identity, active, sha256(bytes), expectedDigest, bytes.size.toLong())
+        )
+        return identity
+    }
 }
 
 /** In-memory [WorkspaceRepository] for coordinator tests. */
+/**
+ * Deterministic [RootFsFinalizer] for coordinator wiring tests. Its structural
+ * check mirrors the real finalizer's "rootfs must exist" rule so the
+ * "unverified rootfs never completes" test still fails closed; the real
+ * verification matrix lives in `RootFsFinalizerTest`.
+ */
+private class FakeRootFsFinalizer(
+    private val fileManager: WorkspaceFileManager,
+    private val repository: FakeWorkspaceRepository
+) : RootFsFinalizer {
+
+    val plans = mutableListOf<RootFsVerificationPlan>()
+    var forcedFailure: String? = null
+
+    override suspend fun finalize(
+        plan: RootFsVerificationPlan,
+        metadata: (WorkspaceMetadata) -> WorkspaceMetadata
+    ): RootFsFinalizationResult {
+        plans += plan
+        val forced = forcedFailure
+        if (forced != null) {
+            writeBroken(plan.workspaceId, forced)
+            return RootFsFinalizationResult.Failed(forced)
+        }
+        if (!fileManager.hasValidRootfs(plan.workspaceId)) {
+            val reason = "Extracted rootfs is missing (fake finalizer)"
+            writeBroken(plan.workspaceId, reason)
+            return RootFsFinalizationResult.Failed(reason)
+        }
+        val persisted = try {
+            repository.mutate(plan.workspaceId) { row ->
+                if (row.status is WorkspaceStatus.Ready) {
+                    row
+                } else {
+                    metadata(row).copy(status = WorkspaceStatus.Ready)
+                }
+            }
+        } catch (e: Exception) {
+            val reason = "Workspace record could not be persisted"
+            writeBroken(plan.workspaceId, reason)
+            return RootFsFinalizationResult.Failed(reason)
+        } ?: return RootFsFinalizationResult.WorkspaceMissing
+        return if (persisted.status is WorkspaceStatus.Ready) {
+            RootFsFinalizationResult.Ready(plan.workspaceId)
+        } else {
+            RootFsFinalizationResult.StatusConflict(persisted.status)
+        }
+    }
+
+    private suspend fun writeBroken(workspaceId: String, reason: String) {
+        repository.mutate(workspaceId) { row ->
+            if (row.status is WorkspaceStatus.Importing || row.status is WorkspaceStatus.Installed) {
+                row.copy(status = WorkspaceStatus.Broken(reason))
+            } else {
+                row
+            }
+        }
+    }
+}
+
 private class FakeWorkspaceRepository : WorkspaceRepository {
     private val store = mutableMapOf<String, WorkspaceMetadata>()
     private val all = MutableStateFlow<List<WorkspaceMetadata>>(emptyList())
@@ -513,6 +1147,20 @@ private class FakeWorkspaceRepository : WorkspaceRepository {
         all.value = store.values.toList()
     }
 
+    override suspend fun mutate(
+        id: String,
+        transform: (WorkspaceMetadata) -> WorkspaceMetadata
+    ): WorkspaceMetadata? {
+        val current = store[id] ?: return null
+        val next = transform(current)
+        if (failOnReady && next.status is WorkspaceStatus.Ready) {
+            throw IllegalStateException("simulated persistence failure writing Ready")
+        }
+        store[id] = next
+        all.value = store.values.toList()
+        return next
+    }
+
     override suspend fun updateFeatureToggles(id: String, toggles: Map<String, Boolean>) {
         val current = store[id] ?: return
         store[id] = current.copy(featureToggles = toggles)
@@ -530,7 +1178,7 @@ private class FakeWorkspaceRepository : WorkspaceRepository {
 
 /**
  * Fake installer: reports real phases/entry names, and on success materializes
- * a valid rootfs (bin/etc/lib/usr/var + a file) so the coordinator's §1.86
+ * a valid rootfs (bin/etc/lib/usr/var + a file) so the coordinator's
  * verification step genuinely checks disk.
  */
 private class FakeRootFsInstaller(
@@ -541,21 +1189,24 @@ private class FakeRootFsInstaller(
     var failInstall: String? = null
     var analyzeGate: CompletableDeferred<Unit>? = null
 
+    /** The last successfully analyzed plan, for wiring assertions. */
+    var analyzeLast: AnalyzeResult.Success? = null
+
     /**
-     * RF-010/RF-011: suspends [install] so a test can cancel while the job is
+     * suspends [install] so a test can cancel while the job is
      * genuinely in flight. `await()` is a cancellation point, which is the
      * same cooperation point the real extractor now has.
      */
     var installGate: CompletableDeferred<Unit>? = null
 
     /**
-     * §1.118/§1.119: what the archive declared about itself. Defaults to
+     * what the archive declared about itself. Defaults to
      * `UNDECLARED`, the shape of every third-party rootfs tarball, so the
      * pre-existing tests keep exercising the probe path.
      */
     var descriptor: RootFsDescriptor = RootFsDescriptor.UNDECLARED
 
-    /** §1.146: the governing profile id the real installer reports. */
+    /** the governing profile id the real installer reports. */
     var profileId: String = RootFsProfileResolver.GENERIC_PROFILE.id
 
     /** The probed identity, overridable when a test needs another distro. */
@@ -574,7 +1225,7 @@ private class FakeRootFsInstaller(
         bundledMetadata: ByteArray?,
         onProgress: suspend (InstallProgress) -> Unit
     ): AnalyzeResult {
-        // §1.88: analysis progress is a clean percentage — no entry names.
+        // analysis progress is a clean percentage — no entry names.
         onProgress(InstallProgress(bytesRead = 100, totalBytes = 1000, currentEntryName = null, phase = InstallPhase.ANALYZING))
         onProgress(InstallProgress(bytesRead = 400, totalBytes = 1000, currentEntryName = null, phase = InstallPhase.ANALYZING))
         onProgress(InstallProgress(bytesRead = 1000, totalBytes = 1000, currentEntryName = null, phase = InstallPhase.ANALYZING))
@@ -589,7 +1240,7 @@ private class FakeRootFsInstaller(
             capturedConfig = null,
             descriptor = descriptor,
             profileId = profileId
-        )
+        ).also { analyzeLast = it }
     }
 
     override suspend fun install(
@@ -598,7 +1249,7 @@ private class FakeRootFsInstaller(
         onProgress: suspend (InstallProgress) -> Unit
     ): InstallResult {
         installGate?.await()
-        // §1.88: checkpoint-driven extraction fractions (0→1), then the
+        // checkpoint-driven extraction fractions (0→1), then the
         // byte-less phase transitions for the fixed final bands. Small delays
         // so a StateFlow collector observes each distinct value.
         onProgress(InstallProgress(0, null, null, InstallPhase.EXTRACTING)); delay(20)

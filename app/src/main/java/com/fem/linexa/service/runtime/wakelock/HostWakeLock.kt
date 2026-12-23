@@ -1,9 +1,9 @@
 package com.fem.linexa.service.runtime.wakelock
 
 /**
- * §1.142 — the Android seam the wake lock is actually taken through.
+ * the Android seam the wake lock is actually taken through.
  *
- * Separate from [WorkspaceWakeLockManager] for the same reason §1.113 split
+ * Separate from [WorkspaceWakeLockManager] for the same reason split
  * `AudioSink` off its supervisor: `PowerManager.WakeLock` cannot be constructed
  * on the JVM, and the *one* property this feature must guarantee — that nothing
  * is still held after every release path has run — is only assertable against a
@@ -31,7 +31,7 @@ interface HostWakeLock {
     /**
      * Take a partial wake lock, also handing [timeoutMs] to the platform as a
      * hard backstop. Returns false when the platform refused or is unavailable —
-     * a refusal is reported, never thrown (§1.142: the wake lock must never be
+     * a refusal is reported, never thrown (the wake lock must never be
      * able to cost a user their session).
      */
     fun acquire(timeoutMs: Long): Boolean

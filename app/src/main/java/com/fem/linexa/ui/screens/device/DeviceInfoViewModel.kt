@@ -27,7 +27,7 @@ import javax.inject.Inject
  *
  * Polling discipline follows the app's shared visible-lifetime law (written
  * as law after a real bug; the standalone Performance dashboard that first
- * codified it was removed in UI/UX Phase 3, the law stays):
+ * codified it was removed in UI/UX, the law stays):
  * - ONE timer runs ONLY while the screen is visible ([start]/[pause] are
  *   wired from composition effects at the destination);
  * - the loop is cancelled on [onCleared];
@@ -36,7 +36,7 @@ import javax.inject.Inject
  *   adds none of its own bookkeeping;
  * - while a forced refresh is in flight [refreshing]=true and the PREVIOUS
  *   content stays rendered with its original collectedAt stamp — stale values
- *   never silently pose as fresh ones (Phase 7).
+ *  never silently pose as fresh ones.
  */
 @HiltViewModel
 class DeviceInfoViewModel @Inject constructor(
@@ -119,7 +119,7 @@ class DeviceInfoViewModel @Inject constructor(
          * 2 s — identical cadence to the Performance dashboard: fast enough to
          * feel live for RAM/battery/thermal/uptime drift, slow enough that each
          * tick lands inside the provider's CPU delta floor (600 ms) + margin.
-         * Phase 08 (OPT-PERF-004): the one shared [ProcessPolling] constant.
+         * the one shared [ProcessPolling] constant.
          */
         const val POLL_INTERVAL_MS = ProcessPolling.INTERVAL_MS
     }

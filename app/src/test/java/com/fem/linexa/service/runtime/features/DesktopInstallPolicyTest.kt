@@ -11,7 +11,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * 2026-09-02 (guided desktop installer, Phase 3) — JVM tests for
+ * 2026-09-02 (guided desktop installer,) — JVM tests for
  * [DesktopInstallPolicy]: the Debian/Ubuntu + APT gate, the storage
  * decision, and the os-release parse. These are the decisions the user
  * sees, so the honest behaviors (unsupported stays unsupported; an

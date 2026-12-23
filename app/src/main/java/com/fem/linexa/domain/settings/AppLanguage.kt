@@ -5,7 +5,9 @@ package com.fem.linexa.domain.settings
  *
  * The default is [SYSTEM], not [ENGLISH], because the product contract is:
  *
- *  * a fresh install follows the device language when it is English or Persian;
+ *  * a fresh install follows the device language when it is English, Persian,
+ *    Chinese, Hindi, Russian, Arabic, German, French, Spanish, Portuguese or
+ *    Japanese;
  *  * an unsupported device language falls back to English;
  *  * only an explicit choice is persisted as an override, and once it is, later
  *    system-language changes must not silently replace it.
@@ -23,9 +25,28 @@ enum class AppLanguage(val key: String) {
 
     ENGLISH("en"),
 
-    PERSIAN("fa");
+    PERSIAN("fa"),
 
-    /** True when this value is one of the two concrete languages. */
+    /** Simplified Chinese (`values-zh`). */
+    CHINESE("zh"),
+
+    HINDI("hi"),
+
+    RUSSIAN("ru"),
+
+    ARABIC("ar"),
+
+    GERMAN("de"),
+
+    FRENCH("fr"),
+
+    SPANISH("es"),
+
+    PORTUGUESE("pt"),
+
+    JAPANESE("ja");
+
+    /** True when this value is one of the concrete languages. */
     val isExplicit: Boolean get() = this != SYSTEM
 
     companion object {

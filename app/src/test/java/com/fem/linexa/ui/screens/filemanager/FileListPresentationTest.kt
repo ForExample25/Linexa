@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * FM-1 — search and ordering rules for the File Manager browse list.
+ * search and ordering rules for the File Manager browse list.
  *
  * The two contracts this protects:
  *  1. [FileSortCriterion.NATIVE] never reorders a listing (Linux is the

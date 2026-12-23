@@ -19,15 +19,17 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import com.fem.linexa.R
 import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.ui.components.haven.HavenExtraKeys
-import com.fem.linexa.ui.components.haven.HavenTerminalBar
 import com.fem.linexa.ui.components.haven.HavenTerminalModifiers
 import com.fem.linexa.ui.components.haven.HavenTerminalSheet
-import com.fem.linexa.ui.components.haven.HavenSessionDot
 import com.fem.linexa.ui.components.haven.HavenTerminalSurface
+import com.fem.linexa.ui.components.haven.HIconGhost
+import com.fem.linexa.ui.components.haven.TerminalImeControl
+import com.fem.linexa.ui.components.haven.TerminalWindowBar
+import com.fem.linexa.ui.settings.AppSettingsState
+import com.fem.linexa.ui.settings.rememberAppSettingsState
 import com.fem.linexa.ui.components.haven.HSpinner
 import com.fem.linexa.ui.theme.haven.HavenTheme
 
@@ -35,45 +37,61 @@ import com.fem.linexa.ui.theme.haven.HavenTheme
  * The management (host) terminal — Haven chrome.
  *
  * Same terminal mechanism as before ([ManagementTerminalViewModel] + the real
- * `TerminalView`); the presentation is the Haven near-chromeless model: one
- * 46dp bar (name + ⋯), the floating extra-keys pill, and the ⋯ sheet with
- * Copy / Paste / Font size. There are no session dots — the management shell
- * is a single session (the bars' dot list shows only it, as a subtle live
- * indicator).
+ * `TerminalView`); the presentation is the shared screenshot-style terminal
+ * window bar: Minimize on the left, the host-shell identity centred in mono,
+ * then the keyboard/menu actions and Close. The square overview control is
+ * deliberately absent — the management shell is a single session, so there is
+ * no multi-session list to open. The ⋯ sheet still owns Copy / Paste / Font
+ * size.
  */
 @Composable
 fun HavenManagementTerminalPanel(
     session: PtySession?,
     onDismiss: () -> Unit,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    settingsViewModel: TerminalUiSettingsViewModel = hiltViewModel()
+    appSettings: AppSettingsState = rememberAppSettingsState()
 ) {
     val h = HavenTheme.colors
     val clipboard = LocalClipboardManager.current
     var showSheet by remember { mutableStateOf(false) }
+    val lastShown = remember { arrayOfNulls<PtySession>(1) }
+    if (session != null) lastShown[0] = session
     val terminalModifiers = remember { HavenTerminalModifiers() }
     val terminalHandleRef = remember { mutableStateOf<TerminalHandle?>(null) }
-    val toolbar by settingsViewModel.toolbarSettings.collectAsState()
+    val toolbar by appSettings.terminalToolbar.collectAsState()
 
     HavenTerminalSurface(modifier = modifier) {
         Box(modifier = Modifier.weight(1f)) {
             Column(modifier = Modifier.fillMaxSize()) {
-                HavenTerminalBar(
-                    workspaceName = stringResource(R.string.management_terminal_host_shell),
-                    sessions = listOf(
-                        HavenSessionDot(
-                            terminalId = "sh",
-                            active = true,
-                            alive = session?.isAlive == true
+                TerminalWindowBar(
+                    title = stringResource(R.string.management_terminal_host_shell),
+                    onMinimize = onDismiss,
+                    // Minimize hides the overlay and keeps the shell running;
+                    // Close ends it (see ManagementTerminalViewModel.close).
+                    onClose = onClose,
+                    applyStatusBarPadding = true,
+                    actions = {
+                        TerminalImeControl(
+                            onShowKeyboard = {
+                                terminalHandleRef.value?.focusAndShowKeyboard()
+                            },
+                            tint = h.termText
                         )
-                    ),
-                    // Single fixed host session — no overview to open; the
-                    // Keyboard control is still mandatory (Issue 8).
-                    onKeyboard = { terminalHandleRef.value?.focusAndShowKeyboard() },
-                    onSessionClick = {},
-                    onMore = { showSheet = true }
+                        // The three-dot overflow became a direct Terminal actions
+                        // control. Copy / Paste / Font size stay reachable in the
+                        // same sheet; only the overflow affordance is gone.
+                        HIconGhost(
+                            iconRes = R.drawable.ic_haven_sliders,
+                            contentDescription = stringResource(R.string.haven_terminal_tools),
+                            onClick = { showSheet = true },
+                            tint = h.termText
+                        )
+                    }
                 )
-                val live = session
+                // Close clears the session while the overlay is still sliding
+                // out; keep the last frame instead of flashing "connecting".
+                val live = session ?: lastShown[0]
                 if (live != null) {
                     RealTerminalView(
                         ptySession = live,

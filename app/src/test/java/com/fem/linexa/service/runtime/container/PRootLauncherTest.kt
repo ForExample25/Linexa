@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Golden-file tests for PRoot argv construction (P0-1 fix, ADR-0004, TDD-1).
+ * Golden-file tests for PRoot argv construction (fix, ADR-0004,).
  *
  * These encode the expected proot invocation for a workspace launch.
  * The argv order matters: PRoot processes flags sequentially, and the
@@ -24,47 +24,52 @@ class PRootLauncherTest {
      * changes its argv, this test must be updated to match — that is
      * the point of a golden-file test.
      *
-     * R-1..R-6 (2026-08-26 runtime parity audit): the argv gained new
+     * -6 (2026-08-26 runtime parity audit): the argv gained new
      * flags and binds. The dev/shm and /run binds are NOT mirrored here
      * because they are conditional on the rootfs state and the production
      * code's helper functions check filesystem state at runtime — the
      * golden file models only the always-present flags. The /proc
      * bind-overs are likewise conditional and omitted from the golden
      * argv; their tests live in [PRootLauncherProcBindOversTest].
+     *
+     * [policyBinds] models the already-validated binds carried by
+     * [com.fem.linexa.service.runtime.policy.WorkspaceLaunchPolicy]. The
+     * validator (not this mirror) is what rejects unsafe host paths; this
+     * file only pins their argv position.
      */
     private fun buildExpectedProotArgs(
         rootfsPath: String = "/data/user/0/com.fem.linexa/files/workspaces/test/rootfs",
         workingDirectory: String = "/root",
         command: List<String> = listOf("/bin/bash", "--login"),
         withSharedStorage: Boolean = false,
-        extraBindMounts: List<Pair<String, String>> = emptyList()
+        policyBinds: List<Pair<String, String>> = emptyList()
     ): List<String> = buildList {
         add("-r"); add(rootfsPath)
         add("-w"); add(workingDirectory)
-        // P0-1: -0 must be present for root emulation (uid 0 inside guest)
+        // -0 must be present for root emulation (uid 0 inside guest)
         add("-0")
         add("--link2symlink")
         add("--kill-on-exit")
-        // R-1: kernel-release spoof.
+        // kernel-release spoof.
         add("--kernel-release=6.1.0-linexa")
-        // R-2: --sysvipc for IPC compatibility.
+        // --sysvipc for IPC compatibility.
         add("--sysvipc")
         add("-b"); add("/dev")
-        // R-3: /dev/fd + /dev/stdin + /dev/stdout + /dev/stderr binds.
+        // /dev/fd + /dev/stdin + /dev/stdout + /dev/stderr binds.
         add("-b"); add("/proc/self/fd:/dev/fd")
         add("-b"); add("/proc/self/fd/0:/dev/stdin")
         add("-b"); add("/proc/self/fd/1:/dev/stdout")
         add("-b"); add("/proc/self/fd/2:/dev/stderr")
-        // R-4: /dev/urandom -> /dev/random.
+        // /dev/urandom -> /dev/random.
         add("-b"); add("/dev/urandom:/dev/random")
         add("-b"); add("/proc")
         add("-b"); add("/sys")
         if (withSharedStorage) {
             add("-b"); add("/storage/emulated/0/Android/data/com.fem.linexa/files/shared:/mnt/shared")
         }
-        // §1.73: extra per-workspace binds follow the defaults and precede
-        // the command.
-        extraBindMounts.forEach { (host, guest) ->
+        // extra per-workspace binds follow the defaults and precede
+        // the command.: only validated policy binds reach this point.
+        policyBinds.forEach { (host, guest) ->
             add("-b"); add("$host:$guest")
         }
         addAll(command)
@@ -160,7 +165,7 @@ class PRootLauncherTest {
     }
 
     @Test
-    fun extraBindMountsAppendAfterDefaultsAndBeforeCommand() {
+    fun policyBindsAppendAfterDefaultsAndBeforeCommand() {
         val expected = listOf(
             "-r", "/data/user/0/com.fem.linexa/files/workspaces/test/rootfs",
             "-w", "/root",
@@ -177,18 +182,21 @@ class PRootLauncherTest {
             "-b", "/dev/urandom:/dev/random",
             "-b", "/proc",
             "-b", "/sys",
-            "-b", "/sdcard/Downloads:/mnt/downloads",
-            "-b", "/sdcard/Projects:/mnt/projects",
+            "-b", "/storage/emulated/0/Android/data/com.fem.linexa/files/shared/downloads:/mnt/downloads",
+            "-b", "/storage/emulated/0/Android/data/com.fem.linexa/files/shared/projects:/mnt/projects",
             "/bin/bash", "--login"
         )
         val actual = buildExpectedProotArgs(
-            extraBindMounts = listOf("/sdcard/Downloads" to "/mnt/downloads", "/sdcard/Projects" to "/mnt/projects")
+            policyBinds = listOf(
+                "/storage/emulated/0/Android/data/com.fem.linexa/files/shared/downloads" to "/mnt/downloads",
+                "/storage/emulated/0/Android/data/com.fem.linexa/files/shared/projects" to "/mnt/projects"
+            )
         )
-        assertEquals("Extra binds must follow the default binds and precede the command (§1.73)", expected, actual)
+        assertEquals("Policy binds must follow the default binds and precede the command (§1.73)", expected, actual)
     }
 
     @Test
-    fun extraBindMountsCombineWithSharedStorage() {
+    fun policyBindsCombineWithSharedStorage() {
         val expected = listOf(
             "-r", "/data/user/0/com.fem.linexa/files/workspaces/test/rootfs",
             "-w", "/root",
@@ -206,20 +214,22 @@ class PRootLauncherTest {
             "-b", "/proc",
             "-b", "/sys",
             "-b", "/storage/emulated/0/Android/data/com.fem.linexa/files/shared:/mnt/shared",
-            "-b", "/sdcard/x:/mnt/x",
+            "-b", "/storage/emulated/0/Android/data/com.fem.linexa/files/shared/x:/mnt/x",
             "/bin/bash", "--login"
         )
         val actual = buildExpectedProotArgs(
             withSharedStorage = true,
-            extraBindMounts = listOf("/sdcard/x" to "/mnt/x")
+            policyBinds = listOf(
+                "/storage/emulated/0/Android/data/com.fem.linexa/files/shared/x" to "/mnt/x"
+            )
         )
-        assertEquals("Extra binds must come after the shared-storage bind (§1.73)", expected, actual)
+        assertEquals("Policy binds must come after the shared-storage bind (§1.73)", expected, actual)
     }
 
     @Test
     fun emptyExtraBindMountsKeepsLegacyArgv() {
         // Workspaces without overrides must keep byte-identical argv —
-        // the §1.73 must-not-break for the default launch path.
+        // the must-not-break for the default launch path.
         val expected = listOf(
             "-r", "/data/user/0/com.fem.linexa/files/workspaces/test/rootfs",
             "-w", "/root",
@@ -238,11 +248,11 @@ class PRootLauncherTest {
             "-b", "/sys",
             "/bin/bash", "--login"
         )
-        val actual = buildExpectedProotArgs(extraBindMounts = emptyList())
-        assertEquals("No extras must produce the pre-§1.73 golden argv", expected, actual)
+        val actual = buildExpectedProotArgs(policyBinds = emptyList())
+        assertEquals("No policy binds must produce the pre-§1.73 golden argv", expected, actual)
     }
 
-    // ── R-1..R-6 (2026-08-26 runtime parity audit) ───────────────────────
+    // ── -6 (2026-08-26 runtime parity audit) ───────────────────────
     //
     // New tests pinning the additions that the golden file describes but
     // cannot itself assert (the golden file only checks shape; these check
@@ -282,7 +292,7 @@ class PRootLauncherTest {
         assertTrue("/dev/stderr bind must be present (R-3)", args.contains("/proc/self/fd/2:/dev/stderr"))
         // Order: the /dev/fd directory bind must precede the /dev/stdin|out|err
         // binds because the per-fd binds resolve into the directory PRoot
-        // already bind-mounted — see PRootLauncher R-3 comment.
+        // already bind-mounted — see PRootLauncher comment.
         val fdIdx = args.indexOf("/proc/self/fd:/dev/fd")
         val stdinIdx = args.indexOf("/proc/self/fd/0:/dev/stdin")
         assertTrue("/dev/fd must come before /dev/stdin", fdIdx < stdinIdx)

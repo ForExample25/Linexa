@@ -13,7 +13,9 @@ import com.fem.linexa.domain.settings.AppLanguage
 import java.util.Locale
 
 /**
- * Central English/Persian locale resolver.
+ * Central locale resolver for the app's eleven languages (English, Persian,
+ * Chinese, Hindi, Russian, Arabic, German, French, Spanish, Portuguese and
+ * Japanese).
  *
  * This is deliberately a small, dependency-free object rather than an
  * `AppCompatDelegate` wrapper:
@@ -24,27 +26,66 @@ import java.util.Locale
  *    API 28–32 range this app supports. A persisted preference that both the
  *    composition and non-composition callers can read is uniform on all of them.
  *
- * The root composable provides the localized context (and a fixed LTR layout
- * direction) to the whole tree, so a language switch is immediate and does not
- * recreate the activity, interrupt a terminal, or touch any workspace state.
- * Non-composition callers — ViewModels producing messages, notifications, the
- * document provider — call [linexaString] / [localizedContext], which resolve
+ * The root composable provides the localized context (and a locale-derived
+ * layout direction) to the whole tree, so a language switch is immediate and
+ * does not recreate the activity, interrupt a terminal, or touch any workspace
+ * state. Non-composition callers — ViewModels producing messages, notifications,
+ * the document provider — call [linexaString] / [localizedContext], which resolve
  * the same persisted preference at the point of use.
  *
- * Language and layout direction are deliberately separate: the locale decides
- * which resources are read, while [localizedContext] always clears the RTL
- * layout bit. The app's interface is left-to-right in every language; Persian
- * text keeps RTL bidi rendering through the text pipeline (see
- * `docs/design/ACCESSIBILITY_AND_LOCALIZATION.md` §4.2.1).
+ * Language and layout direction are connected by locale, not by a per-screen
+ * flag: [localizedContext] applies the selected locale with
+ * `setLayoutDirection(locale)`, so the platform configuration (dialogs, platform
+ * views, `LocalConfiguration`) carries the locale's direction. The Compose root
+ * derives `LocalLayoutDirection` from [layoutDirectionFor] once. Persian and
+ * Arabic are the shipped right-to-left languages, so both get a genuinely
+ * mirrored UI.
+ *
+ * Embedded-Linux surfaces are the deliberate exception: terminal, root/host
+ * shell, command output, code editors, paths, VNC and remote-desktop pixels stay
+ * left-to-right through `EmbeddedLinuxSurface`, which re-provides
+ * `LocalLayoutDirection = Ltr` for its subtree only. They are LTR islands inside
+ * an RTL application shell, not a global opt-out.
  *
  * Technical identifiers are intentionally not translated: language tags are
- * `en`/`fa`, and the Persian system locale is matched by its ISO tag rather than
- * by a display name.
+ * `en`/`fa`/`zh`/`hi`/`ru`/`ar`/`de`/`fr`/`es`/`pt`/`ja`, and system locales are
+ * matched by their ISO language tag rather than by a display name.
  */
 object AppLocale {
 
     const val PERSIAN_TAG = "fa"
     const val ENGLISH_TAG = "en"
+    const val CHINESE_TAG = "zh"
+    const val HINDI_TAG = "hi"
+    const val RUSSIAN_TAG = "ru"
+    const val ARABIC_TAG = "ar"
+    const val GERMAN_TAG = "de"
+    const val FRENCH_TAG = "fr"
+    const val SPANISH_TAG = "es"
+    const val PORTUGUESE_TAG = "pt"
+    const val JAPANESE_TAG = "ja"
+
+    /**
+     * The single authoritative layout-direction mapping.
+     *
+     * [AppLanguage.SYSTEM] is resolved by [effectiveLanguage] before the root
+     * composable asks this question, so it falls through to LTR (the documented
+     * unsupported-device fallback) rather than guessing from a stale device
+     * locale. Add a tag here only when that language's script is right-to-left;
+     * screens and icons must never derive direction themselves.
+     */
+    fun layoutDirectionFor(language: AppLanguage): AppLayoutDirection =
+        if (language.key in RIGHT_TO_LEFT_LANGUAGE_TAGS) {
+            AppLayoutDirection.RTL
+        } else {
+            AppLayoutDirection.LTR
+        }
+
+    private val RIGHT_TO_LEFT_LANGUAGE_TAGS = setOf(PERSIAN_TAG, ARABIC_TAG)
+
+    /** True when [languageTag] is written in Arabic script (Persian and Arabic). */
+    fun usesArabicScript(languageTag: String): Boolean =
+        languageTag.lowercase(Locale.ROOT) in RIGHT_TO_LEFT_LANGUAGE_TAGS
 
     /** The settings file/key shared with `SettingsRepositoryImpl`. */
     const val PREFS_FILE = "linexa_settings"
@@ -65,7 +106,7 @@ object AppLocale {
     }
 
     /**
-     * Resolve [preference] to one of the two supported languages.
+     * Resolve [preference] to one of the supported languages.
      *
      * SYSTEM walks the device's locale list in priority order and takes the
      * first supported language. If none is supported the contract is English,
@@ -78,6 +119,15 @@ object AppLocale {
             when (systemLocales[index].language.lowercase(Locale.ROOT)) {
                 PERSIAN_TAG -> return AppLanguage.PERSIAN
                 ENGLISH_TAG -> return AppLanguage.ENGLISH
+                CHINESE_TAG -> return AppLanguage.CHINESE
+                HINDI_TAG -> return AppLanguage.HINDI
+                RUSSIAN_TAG -> return AppLanguage.RUSSIAN
+                ARABIC_TAG -> return AppLanguage.ARABIC
+                GERMAN_TAG -> return AppLanguage.GERMAN
+                FRENCH_TAG -> return AppLanguage.FRENCH
+                SPANISH_TAG -> return AppLanguage.SPANISH
+                PORTUGUESE_TAG -> return AppLanguage.PORTUGUESE
+                JAPANESE_TAG -> return AppLanguage.JAPANESE
             }
         }
         return AppLanguage.ENGLISH
@@ -89,6 +139,15 @@ object AppLocale {
 
     fun localeFor(language: AppLanguage): Locale = when (language) {
         AppLanguage.PERSIAN -> Locale(PERSIAN_TAG)
+        AppLanguage.CHINESE -> Locale(CHINESE_TAG)
+        AppLanguage.HINDI -> Locale(HINDI_TAG)
+        AppLanguage.RUSSIAN -> Locale(RUSSIAN_TAG)
+        AppLanguage.ARABIC -> Locale(ARABIC_TAG)
+        AppLanguage.GERMAN -> Locale(GERMAN_TAG)
+        AppLanguage.FRENCH -> Locale(FRENCH_TAG)
+        AppLanguage.SPANISH -> Locale(SPANISH_TAG)
+        AppLanguage.PORTUGUESE -> Locale(PORTUGUESE_TAG)
+        AppLanguage.JAPANESE -> Locale(JAPANESE_TAG)
         AppLanguage.ENGLISH, AppLanguage.SYSTEM -> Locale(ENGLISH_TAG)
     }
 
@@ -104,22 +163,23 @@ object AppLocale {
      * resolver, theme and activity token intact while still resolving strings
      * (and `LocalConfiguration`) in [preference]'s locale.
      *
-     * The layout-direction bit is forced to LTR even for Persian. This is the
-     * single place where a locale is turned into a `Configuration`, so every
-     * consumer of the result — `LocalConfiguration`, platform views created
-     * from this context, and non-composition callers — sees the same LTR
-     * policy. Text direction is not touched here: it is a property of each
-     * string and is resolved by the text renderer's bidi algorithm.
+     * The layout-direction bit follows the selected locale. This is the single
+     * place where a locale is turned into a `Configuration`, so every consumer
+     * of the result — `LocalConfiguration`, platform views created from this
+     * context, and non-composition callers — sees the same direction. Text
+     * direction is not forced here: each string keeps its bidi rendering, and
+     * the embedded-Linux surfaces opt out locally where LTR is technically
+     * required.
      */
     fun localizedContext(context: Context, preference: AppLanguage): Context {
         val language = effectiveLanguage(context, preference)
         val locale = localeFor(language)
         val configuration = Configuration(context.resources.configuration).apply {
             setLocales(LocaleList(locale))
-            // Global LTR layout policy: set the locale above, then clear the
-            // RTL layout bit. `Locale.ROOT` is direction-neutral, so this is a
-            // layout-only change; `locales` still resolves to `locale`.
-            setLayoutDirection(Locale.ROOT)
+            // Derive the configuration's layout direction from the locale.
+            // `Locale.ROOT` used to be passed here to force LTR; that global
+            // opt-out is gone. Persian and Arabic now report RTL to the platform.
+            setLayoutDirection(locale)
         }
         val localized = context.createConfigurationContext(configuration)
         return LocalizedResourcesContext(context, localized.resources)
@@ -142,7 +202,7 @@ object AppLocale {
     /**
      * Quantity-aware counterpart to [string].
      *
-     * Uses `getQuantityString`, not `getString`, so Persian's plural rules are
+     * Uses `getQuantityString`, not `getString`, so each language's plural rules (Russian has four forms, Chinese one) are
      * the resource system's job rather than a hardcoded `(s)` suffix.
      */
     fun quantityString(
@@ -153,6 +213,15 @@ object AppLocale {
     ): String = localizedContext(context).resources
         .getQuantityString(resId, quantity, *formatArgs)
 }
+
+/**
+ * The app-level layout direction for one supported language.
+ *
+ * Deliberately not Compose's `LayoutDirection`: `AppLocale` is also used by
+ * services, notifications and JVM tests, and the mapping must be testable without
+ * a Compose runtime. The composition root converts it once.
+ */
+enum class AppLayoutDirection { LTR, RTL }
 
 /**
  * A context that keeps [base]'s identity (services, theme, content resolver,

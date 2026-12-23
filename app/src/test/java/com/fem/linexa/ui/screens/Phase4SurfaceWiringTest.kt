@@ -7,8 +7,8 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 — source pins for the three surface wirings that the pure
- * helpers cannot prove: the Activity section is actually collapsed/lazy, the
+ * UI/UX — source pins for the three surface wirings that the pure
+ * helpers cannot prove: the Activity live card is actually tabbed/lazy, the
  * File Manager renders the filtered flow without changing the operation
  * source, and the Package Manager observes the existing coordinator queue.
  *
@@ -33,33 +33,42 @@ class Phase4SurfaceWiringTest {
     private fun src(p: String) = File(root, "src/main/java/com/fem/linexa/$p").readText()
 
     @Test
-    fun activityHostListIsCollapsedByDefaultAndSaveable() {
+    fun activityLiveCardDefersHostWorkToItsHostTab() {
         val screen = src("ui/screens/activity/ActivityScreen.kt")
-        assertTrue(screen.contains("var hostExpanded by rememberSaveable { mutableStateOf(false) }"))
-        assertTrue(screen.contains("HostProcessPresentation.visible(hostRows, hostExpanded)"))
-        assertTrue(screen.contains("HostProcessPresentation.key(hostVisible[it])"))
-        // The per-process rows are emitted only through the lazy items branch,
-        // never through a Column-based expandable panel.
-        assertTrue(screen.contains("} else if (hostVisible.isNotEmpty()) {"))
-        assertFalse(screen.contains("HExpandablePanel("))
-        // PERF-001 (phase 8): a collapsed section composes no rows, so it must
-        // not order the process table either. The sort sits behind the expand
-        // gate; the header count and empty state use the raw sample count so a
-        // collapsed section still reports the true number of processes.
-        assertTrue(screen.contains("val hostProcessCount = state.hostProcesses?.processes?.size ?: 0"))
+        // Task 3: the host process table is one tab of the bounded live card.
+        // The selection is saveable, the host tab gate is the only place rows
+        // are ordered, and PSS sampling follows that gate.
         assertTrue(
             screen.contains(
-                "if (hostExpanded) {\n            HostProcessPresentation.ordered("
+                "var liveTab by rememberSaveable { mutableIntStateOf(LIVE_TAB_OPERATIONS) }"
             )
         )
-        assertTrue(screen.contains("count = hostProcessCount"))
+        assertTrue(screen.contains("val hostTabSelected = liveTab == LIVE_TAB_HOST"))
+        assertTrue(screen.contains("HostProcessPresentation.visible(hostRows, hostTabSelected)"))
+        assertTrue(screen.contains("HostProcessPresentation.key(hostVisible[index])"))
+        assertTrue(
+            screen.contains(
+                "if (hostTabSelected) {\n            HostProcessPresentation.ordered("
+            )
+        )
+        assertTrue(screen.contains("LaunchedEffect(hostTabSelected) {"))
+        assertTrue(screen.contains("viewModel.setHostProcessesExpanded(hostTabSelected)"))
+        //  (phase 8): a hidden host tab composes no rows, so it must
+        // not order the process table either. The tab's count reads the raw
+        // sample so the badge is always true.
+        assertTrue(screen.contains("val hostProcessCount = state.hostProcesses?.processes?.size ?: 0"))
+        assertTrue(screen.contains("hostProcessCount = hostProcessCount"))
         assertFalse(screen.contains("count = hostRows.size"))
-        assertFalse(screen.contains("if (hostRows.isEmpty())"))
+        assertFalse(screen.contains("HExpandablePanel("))
+        // One bounded card with three always-visible tabs and internal scroll.
+        assertTrue(screen.contains("private fun LiveActivityCard("))
+        assertTrue(screen.contains("HSegmented("))
+        assertTrue(screen.contains("heightIn(min = 132.dp, max = maxHeight)"))
     }
 
     @Test
     fun activityScreenNeverStartsTheRuntimeService() {
-        // PERF-003: visiting the Activity tab must not create RuntimeService.
+        // visiting the Activity tab must not create RuntimeService.
         // The screen only attaches to a service the workspace start path owns,
         // and only while a session exists.
         val vm = src("ui/screens/activity/ActivityViewModel.kt")
@@ -83,7 +92,7 @@ class Phase4SurfaceWiringTest {
         assertTrue(vm.contains("private val hostScanner: HostProcessScanner"))
         assertTrue(vm.contains("fun start()"))
         assertTrue(vm.contains("fun pause()"))
-        // PERF-006: the engine is still wired; only the PSS walk is conditional
+        // the engine is still wired; only the PSS walk is conditional
         // on the section being expanded.
         assertTrue(vm.contains("hostScanner.snapshot(includePss = hostProcessesExpanded)"))
         // No low-level name filter was added to the monitor.
@@ -142,11 +151,14 @@ class Phase4SurfaceWiringTest {
         val vm = src("ui/screens/packagemanager/PackageManagerViewModel.kt")
         val screen = src("ui/screens/packagemanager/PackageManagerScreen.kt")
         assertTrue(vm.contains("private val packageOperationCoordinator: PackageOperationCoordinator"))
-        assertTrue(vm.contains("packageOperationCoordinator.snapshotOf(wsId).collect"))
+        assertTrue(vm.contains("packageOperationCoordinator.snapshotOf(scopeKey).collect"))
         assertTrue(vm.contains("queueJob?.cancel()"))
         assertTrue(screen.contains("val queue by viewModel.queue.collectAsState()"))
         assertTrue(screen.contains("queue.hasOtherActivity"))
-        assertTrue(screen.contains("queued = if (op.status == OperationStatus.RUNNING) queue.waiting else 0"))
+        assertTrue(screen.contains("queued = if (op.status.isActive) queue.waiting else 0"))
+        // the panel owns the explicit cancel action and never
+        // dismisses an active operation.
+        assertTrue(screen.contains("onCancel = viewModel::cancelOperation"))
     }
 
     @Test
@@ -155,7 +167,7 @@ class Phase4SurfaceWiringTest {
         val vm = src("ui/screens/packagemanager/PackageManagerViewModel.kt")
         // The domain still owns the one mutex and the one snapshot flow.
         assertTrue(coordinator.contains("suspend fun <T> runExclusive("))
-        assertTrue(coordinator.contains("fun snapshotOf(workspaceId: String)"))
+        assertTrue(coordinator.contains("fun snapshotOf(scopeKey: String)"))
         // The ViewModel must not create its own queue or scheduling primitive.
         assertFalse(vm.contains("Mutex("))
         assertFalse(vm.contains("runExclusive("))

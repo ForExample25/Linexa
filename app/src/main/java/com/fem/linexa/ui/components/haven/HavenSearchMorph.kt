@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
@@ -40,7 +41,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.fem.linexa.R
+import com.fem.linexa.ui.i18n.mirrorInRtl
 import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenStyle
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
 import kotlin.math.roundToInt
@@ -148,7 +151,20 @@ fun HSearchMorphBar(
                     layout(w, barPx) { placeable.placeRelative(0, 0) }
                 }
                 .clip(RoundedCornerShape(HavenDim.rField))
-                .background(h.surface2)
+                // Prompt Native `.sm`: transparent outlined field; the open
+                // state fills with surface and takes the primary border.
+                .background(
+                    if (HavenStyle.tokens.strokes.control.visible) {
+                        if (active) h.surface else Color.Transparent
+                    } else {
+                        h.surface2
+                    }
+                )
+                .havenStroke(
+                    HavenStyle.tokens.strokes.control,
+                    RoundedCornerShape(HavenDim.rField),
+                    if (active) h.primary else h.border
+                )
                 .then(
                     if (!active) {
                         Modifier
@@ -194,7 +210,10 @@ fun HSearchMorphBar(
                         ),
                         contentDescription = null,
                         tint = if (isActive) h.text2 else h.muted,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier
+                            .size(18.dp)
+                            // The back arrow mirrors in RTL; the magnifier does not.
+                            .then(if (isActive) Modifier.mirrorInRtl() else Modifier)
                     )
                 }
             }

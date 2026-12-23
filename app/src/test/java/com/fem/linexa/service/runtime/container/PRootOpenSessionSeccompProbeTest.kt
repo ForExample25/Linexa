@@ -17,8 +17,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.70 — Roadmap Item 1: JVM tests for [PRootContainerRuntime]'s
- * `resolveSeccompFallback` (the §1.50 one-time seccomp probe) exercised
+ * Roadmap Item 1: JVM tests for [PRootContainerRuntime]'s
+ * `resolveSeccompFallback` (the one-time seccomp probe) exercised
  * end-to-end through the REAL `openTerminal` launch path against the fake
  * PRoot stand-in.
  *
@@ -29,7 +29,7 @@ import org.junit.rules.TemporaryFolder
  *  - memoization → exactly ONE probe per process, and a later clean
  *    session still gets the fallback pre-applied.
  *
- * §1.193 note: the harness's minimal rootfs has no declared guest account,
+ *  note: the harness's minimal rootfs has no declared guest account,
  * so these sessions resolve to the root identity and therefore carry
  * PROOT_NO_SECCOMP=1 from launch construction. That is why the clean-probe
  * assertion is on the global memo, not on the spec's env.
@@ -40,7 +40,7 @@ import org.junit.rules.TemporaryFolder
  * launch. A memoized second openTerminal skips the probe → exactly 1 new
  * launch.
  *
- * **UI/UX Phase 7:** the guest-fs probe half of that accounting is a *diagnostic*
+ * **UI/UX:** the guest-fs probe half of that accounting is a *diagnostic*
  * and now only runs while "Enable debug info" is on, so [setUp] enables
  * [DebugCapture]. The seccomp probe is deliberately NOT gated — it decides whether
  * `PROOT_NO_SECCOMP=1` is applied, so it is part of launching correctly rather than
@@ -58,7 +58,7 @@ class PRootOpenSessionSeccompProbeTest {
     @Before
     fun setUp() {
         ProotRuntimeTestHarness.resetSeccompMemo()
-        // UI/UX Phase 7: keeps this test's launch accounting at the documented
+        // UI/UX: keeps this test's launch accounting at the documented
         // 2-per-open (seccomp probe + guest-fs probe).
         DebugCapture.setEnabled(true)
         val root = tmp.newFolder("fake-proot-root")
@@ -173,7 +173,7 @@ class PRootOpenSessionSeccompProbeTest {
 
     @Test
     fun theSeccompProbeStillRunsWithCaptureOff() {
-        // UI/UX Phase 7 boundary: the seccomp probe is not a diagnostic. Its result
+        // UI/UX boundary: the seccomp probe is not a diagnostic. Its result
         // decides whether PROOT_NO_SECCOMP=1 is applied to the real launch, so
         // gating it on the debug toggle would make workspaces fail to start on
         // affected kernels for every user who has debug off — a correctness
@@ -194,12 +194,12 @@ class PRootOpenSessionSeccompProbeTest {
         )
     }
 
-    // ── §1.193 (2026-11-13 cross-distro audit) ──────────────────────────
+    // ── (2026-11-13 cross-distro audit) ──────────────────────────
 
     @Test
     fun rootSessionAlwaysCarriesTheWorkaroundEvenOnACleanProbe() {
         // A `-0` session is the elevation surface (Root Shell / as_root
-        // shortcuts). The §1.193 workaround is applied by launch
+        // shortcuts). The workaround is applied by launch
         // construction, so it must be present without any probe result.
         FakeProot.setScenario(prootDir, FakeProot.Scenario.CLEAN_ALWAYS)
 
@@ -213,9 +213,9 @@ class PRootOpenSessionSeccompProbeTest {
 
     @Test
     fun probeItselfNeverRunsWithTheRootWorkaround() {
-        // The probe's job is to test the kernel. If the §1.193 root
+        // The probe's job is to test the kernel. If the root
         // workaround leaked into it, a root launch that happened first would
-        // mask the §1.50 kernel bug for every later normal-user session.
+        // mask the kernel bug for every later normal-user session.
         FakeProot.setScenario(prootDir, FakeProot.Scenario.CLEAN_ALWAYS)
 
         openSession(asRoot = true)
@@ -234,8 +234,8 @@ class PRootOpenSessionSeccompProbeTest {
         openSession("ws-root", asRoot = true)
         assertTrue(harness.createCalls[0].envHadNoSeccomp)
 
-        // §1.193 is per-launch policy derived from the identity. It must not
-        // flip the global §1.50 memo, which would silently disable PRoot's
+        //  is per-launch policy derived from the identity. It must not
+        // flip the global memo, which would silently disable PRoot's
         // acceleration for every normal-user session too.
         assertFalse(
             "the root workaround must not become a global fallback",

@@ -1,10 +1,10 @@
 package com.fem.linexa.ui.screens.settings
 
 /**
- * UI/UX Phase 4 (3) — the version line under the app icon at the bottom of Global
+ * UI/UX — the version line under the app icon at the bottom of Global
  * Settings.
  *
- * A pure type for the same reason as [GlobalSettingsContent] (§1.129(d)): the
+ * A pure type for the same reason as [GlobalSettingsContent] ((d)): the
  * interesting cases are *data* cases that a screenshot of one build cannot show. Here
  * they are specifically the ones a release process produces:
  *

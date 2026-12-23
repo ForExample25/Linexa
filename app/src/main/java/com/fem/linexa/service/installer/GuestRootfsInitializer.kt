@@ -2,6 +2,9 @@ package com.fem.linexa.service.installer
 
 import android.system.Os
 import android.system.OsConstants
+import com.fem.linexa.core.filesystem.AccountFileAccess
+import com.fem.linexa.core.filesystem.RootfsPathGuard
+import com.fem.linexa.core.filesystem.RootfsSafeWriter
 import com.fem.linexa.core.filesystem.RootfsWriteLock
 import com.fem.linexa.core.filesystem.RootfsWriteWindow
 import com.fem.linexa.core.logging.DebugCapture
@@ -11,17 +14,21 @@ import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
 import com.fem.linexa.service.runtime.container.GuestIdentity
 import com.fem.linexa.service.runtime.container.PRootLauncher
 import com.fem.linexa.service.runtime.container.WorkspaceHomeLayout
+import com.fem.linexa.service.runtime.exec.DefaultProcessRunner
+import com.fem.linexa.service.runtime.exec.OutputCapture
+import com.fem.linexa.service.runtime.exec.ProcessRunner
+import com.fem.linexa.service.runtime.exec.ProcessSpec
+import com.fem.linexa.service.runtime.exec.runAndWait
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.attribute.PosixFilePermission
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
+import java.time.Duration
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.80: repairs guest-rootfs entries that distro tarballs omit, so a
+ * repairs guest-rootfs entries that distro tarballs omit, so a
  * workspace is usable before bash is ever launched.
  *
  * Root cause of the "apt update → Unable to mkstemp /tmp/apt.sig (2: No
@@ -50,13 +57,13 @@ import javax.inject.Singleton
  * `exec` so existing/imported workspaces self-heal at launch. Never a
  * shell workaround — every argv is typed and nothing is concatenated.
  *
- * **UI/UX Phase 7:** because the runtime calls this on every terminal open and
+ * **UI/UX:** because the runtime calls this on every terminal open and
  * every one-shot `exec`, its routine "guest /tmp ready" line was the app's most
  * frequent log write — appended to an uncapped per-workspace file whether or not
  * the user had debug info on. That single line is now gated on [DebugCapture];
  * the failure and repair lines are not. See [logDebugEvent].
  *
- * **Phase 2E-2 (steady-state gate):** `/tmp`, `/dev/shm` and `/run` are
+ * ** `/tmp`, `/dev/shm` and `/run` are
  * lstat-verified (no-follow: REAL directory, full mode 01777) at the top of
  * every ensure call. When the target is already in that exact state the whole
  * repair body — exists/symlink gates, mkdirs and the ~100 ms busybox `chmod`
@@ -64,7 +71,7 @@ import javax.inject.Singleton
  * path, symlink, regular file, any deviation in the 12 mode bits `chmod` sets,
  * or an lstat failure) runs the full repair body unchanged.
  *
- * **Phase 3 (symlinked `/tmp`):** a symlinked `/tmp` is NOT skipped (lstat
+ * ** a symlinked `/tmp` is NOT skipped (lstat
  * sees `S_IFLNK`), but it is now REPLACED with a real directory instead of
  * being chmod'ed through. The link itself is deleted with
  * `Files.deleteIfExists` — never `deleteRecursively`, which can follow the
@@ -77,11 +84,17 @@ import javax.inject.Singleton
 @Singleton
 class GuestRootfsInitializer @Inject constructor(
     private val bootstrapManager: BootstrapManager,
-    private val diagnosticLogManager: DiagnosticLogManager
+    private val diagnosticLogManager: DiagnosticLogManager,
+    /**
+     * shared runner for the two host-side applet launches (`id -G/-u`
+     * and the `/tmp` chmod). Both are called from blocking installer code on
+     * `Dispatchers.IO`, so they use [runAndWait]; no new thread is created.
+     */
+    private val processRunner: ProcessRunner = DefaultProcessRunner()
 ) {
 
     /**
-     * P0-1 (2026-11-23): the host's supplementary group set, read once per
+     *  (2026-11-23): the host's supplementary group set, read once per
      * process.
      *
      * Android fixes a process's kernel supplementary groups when the process
@@ -89,7 +102,7 @@ class GuestRootfsInitializer @Inject constructor(
      * app (the zygote must re-fork with the new credential set). Within one
      * process the `id -G` answer is therefore constant, and spawning the
      * bundled `id` applet before every one-shot exec was pure overhead
-     * (PERF-005 / IND-01). The guest `/etc/group` reconciliation still runs
+     * (/ IND-01). The guest `/etc/group` reconciliation still runs
      * on every battery pass; only the host-side read is memoized.
      *
      * A *failed* read is never cached: the next pass retries. An empty
@@ -99,6 +112,18 @@ class GuestRootfsInitializer @Inject constructor(
     @Volatile
     private var hostSupplementaryGidCache: List<String>? = null
     private val hostSupplementaryGidLock = Any()
+
+    /**
+     * live-holder probe used by [ensureDpkgHealthy].
+     * Production uses the `/proc`-backed default; tests replace it through
+     * [dpkgLockSafetyForTest] so a live-holder scenario is deterministic on
+     * the JVM.
+     */
+    private val defaultDpkgLockSafety = DpkgLockSafety()
+
+    internal var dpkgLockSafetyForTest: DpkgLockSafety? = null
+
+    private fun dpkgLockSafety(): DpkgLockSafety = dpkgLockSafetyForTest ?: defaultDpkgLockSafety
 
     /**
      * Ensures the app (the host owner of every rootfs entry) may create
@@ -194,7 +219,7 @@ class GuestRootfsInitializer @Inject constructor(
 
         val tmp = File(rootfs, "tmp")
 
-        // Phase 2E-2 steady-state gate: when /tmp is lstat-verified (no-follow)
+        //  steady-state gate: when /tmp is lstat-verified (no-follow)
         // as a real directory already carrying the exact 1777 mode, the whole
         // repair body below — the non-directory replacement, mkdirs and the
         // ~100 ms busybox chmod spawn — is skipped.
@@ -208,7 +233,7 @@ class GuestRootfsInitializer @Inject constructor(
 
         val tmpPath = tmp.toPath()
 
-        // Phase 3: lstat BEFORE any `isDirectory` test. `File.isDirectory`
+        // lstat BEFORE any `isDirectory` test. `File.isDirectory`
         // follows links, so the old `exists() && !isDirectory` condition let a
         // symlink-to-directory through, and `chmod 1777` then changed the
         // TARGET's mode through the link. A symlink is now replaced like any
@@ -251,7 +276,7 @@ class GuestRootfsInitializer @Inject constructor(
             logEvent(workspaceId, "created guest /tmp at ${tmp.absolutePath}")
         }
 
-        // Phase 3: chmod must only ever run against a REAL directory. If a
+        // chmod must only ever run against a REAL directory. If a
         // symlink was raced into place after the removal above, fail instead
         // of following it.
         if (!isRealDirectory(tmpPath)) {
@@ -261,7 +286,7 @@ class GuestRootfsInitializer @Inject constructor(
             return msg
         }
 
-        // chmod 1777 through the bundled busybox chmod applet (§1.57
+        // chmod 1777 through the bundled busybox chmod applet (
         // guarantees the applet symlink exists). Java NIO cannot set the
         // sticky bit, so this is the mode-setting mechanism on device.
         val chmod = bootstrapManager.resolveBinary("chmod")
@@ -273,7 +298,7 @@ class GuestRootfsInitializer @Inject constructor(
             return msg
         }
 
-        // Phase 3: assert the type again AFTER the spawn — the mode change
+        // assert the type again AFTER the spawn — the mode change
         // must have landed on the directory verified above, not on a target
         // reached through a link swapped in mid-call.
         if (!isRealDirectory(tmpPath)) {
@@ -295,12 +320,12 @@ class GuestRootfsInitializer @Inject constructor(
         }
 
         Logger.i(TAG, "guest /tmp ready: ${tmp.absolutePath} (mode verified, chmod=$chmod)")
-        // UI/UX Phase 7: the success line is the ONE event here that is not a
+        // UI/UX: the success line is the ONE event here that is not a
         // state change, and it is by far the most frequent write in the app —
         // ensureGuestTmp runs before every terminal open AND every one-shot
         // `exec`, so an `apt` session or a File Manager walk appended a line per
         // operation to a per-workspace log that has no rotation and no size cap
-        // (§1.18/§1.53 deliberately exclude workspace logs from the app log's
+        // (deliberately exclude workspace logs from the app log's
         // generation scheme). Nothing reads it back except a human diagnosing a
         // failure, and a failure writes its own line unconditionally below/above.
         // So this one is gated on the debug toggle while the four failure/repair
@@ -312,7 +337,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * F-5 (2026-08-25 audit): ensures `{rootfs}/dev/shm` exists as a real
+     *  (2026-08-25 audit): ensures `{rootfs}/dev/shm` exists as a real
      * directory with exactly 1777 (`drwxrwxrwt`), the guest-side POSIX
      * shared-memory surface.
      *
@@ -358,7 +383,7 @@ class GuestRootfsInitializer @Inject constructor(
         val devPath = File(rootfs, "dev").toPath()
         val shm = File(rootfs, "dev/shm")
 
-        // Phase 2E-2 steady-state gate, same contract as ensureGuestTmp: an
+        //  steady-state gate, same contract as ensureGuestTmp: an
         // lstat-verified real 1777 directory skips the entire body (including
         // the /dev symlink gate — a real 1777 directory at /dev/shm implies
         // /dev exists as a real directory). A symlinked /dev/shm is NOT
@@ -416,7 +441,7 @@ class GuestRootfsInitializer @Inject constructor(
             logEvent(workspaceId, "created guest /dev/shm at ${shm.absolutePath}")
         }
 
-        // Phase 3: the same no-follow gate as /tmp — chmod must land on a real
+        // the same no-follow gate as /tmp — chmod must land on a real
         // directory, never through a link raced in after the checks above.
         if (!isRealDirectory(shm.toPath())) {
             val msg = "guest /dev/shm at ${shm.absolutePath} is not a real directory — refusing to chmod"
@@ -426,7 +451,7 @@ class GuestRootfsInitializer @Inject constructor(
         }
 
         // chmod 1777 through the bundled busybox chmod applet — same
-        // mechanism as /tmp (§1.57 guarantees the applet symlink exists).
+        // mechanism as /tmp (guarantees the applet symlink exists).
         val chmod = bootstrapManager.resolveBinary("chmod")
         val result = runChmod(chmod, shm, workspaceId)
         if (!result.success) {
@@ -450,7 +475,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * R-5 (2026-08-26 runtime parity audit): ensures `{rootfs}/run` exists as
+     *  (2026-08-26 runtime parity audit): ensures `{rootfs}/run` exists as
      * a real directory with exactly 1777 (`drwxrwxrwt`), the guest-side
      * per-session runtime-state surface.
      *
@@ -477,7 +502,7 @@ class GuestRootfsInitializer @Inject constructor(
     fun ensureGuestRun(rootfs: File, workspaceId: String): String? {
         val run = File(rootfs, "run")
 
-        // Phase 2E-2 steady-state gate, same contract as ensureGuestTmp: an
+        //  steady-state gate, same contract as ensureGuestTmp: an
         // lstat-verified real 1777 directory skips the entire body. A
         // symlinked /run is NOT skipped (lstat type S_IFLNK) and is still
         // replaced with a real directory below.
@@ -517,7 +542,7 @@ class GuestRootfsInitializer @Inject constructor(
             logEvent(workspaceId, "created guest /run at ${run.absolutePath}")
         }
 
-        // Phase 3: the same no-follow gate as /tmp and /dev/shm.
+        // the same no-follow gate as /tmp and /dev/shm.
         if (!isRealDirectory(run.toPath())) {
             val msg = "guest /run at ${run.absolutePath} is not a real directory — refusing to chmod"
             Logger.e(TAG, msg)
@@ -550,7 +575,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * R-6 (2026-08-26 runtime parity audit): writes static snapshot files
+     *  (2026-08-26 runtime parity audit): writes static snapshot files
      * for the `/proc` entries the Android host refuses to serve to app-uid
      * processes. See [PRootLauncher.procBindOvers] and
      * [PRootLauncher.PROC_BIND_OVER_NAMES] for the bind-over mechanism; this
@@ -635,7 +660,7 @@ class GuestRootfsInitializer @Inject constructor(
                 for ((name, content) in PROC_SNAPSHOT_CONTENTS) {
                     val snap = File(procDir, ".$name")
                     try {
-                        // P0-1: the static content is constant for the life of
+                        // the static content is constant for the life of
                         // the process. A byte-equal file (and a non-symlink
                         // target) needs no write at all — this is what keeps a
                         // converged workspace's snapshot pass write-free.
@@ -679,7 +704,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * P0-1: true when [snap] already carries exactly [content] and is a real
+     * true when [snap] already carries exactly [content] and is a real
      * file (never a symlink). Reading a few small snapshots is far cheaper
      * than the write+rename pair and its permission-window bookkeeping, and
      * it keeps an already-converged pass write-free.
@@ -696,7 +721,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * 2026-08-27 expansion (Phase 15): installs the guest-side
+     * 2026-08-27 expansion: installs the guest-side
      * `/usr/local/bin/linexa-hostinfo` helper — a POSIX-sh, read-only viewer
      * over `/run/linexa/hostinfo.conf` (the structured feed the runtime
      * bridge regenerates every overlay cycle).
@@ -725,32 +750,33 @@ class GuestRootfsInitializer @Inject constructor(
         val script = File(binDir, HOSTINFO_HELPER_NAME)
 
         try {
-            if (!binDir.isDirectory) {
-                java.nio.file.Files.createDirectories(binDir.toPath())
-            }
             val desired = HOSTINFO_HELPER_SCRIPT.toByteArray(Charsets.UTF_8)
-            if (!script.isFile || !script.readBytes().contentEquals(desired)) {
-                val tmp = File(binDir, "$HOSTINFO_HELPER_NAME.tmp")
-                tmp.writeBytes(desired)
-                if (!tmp.renameTo(script)) {
-                    script.delete()
-                    if (!tmp.renameTo(script)) {
-                        tmp.delete()
-                        return "Could not install guest helper $HOSTINFO_HELPER_NAME"
-                    }
-                }
+            val current = if (isRegularNoFollow(script)) {
+                runCatching { script.readBytes() }.getOrNull()
+            } else {
+                null
             }
-            // THE contract: rwxr-xr-x. Failure to set is a hard failure —
-            // shipping an unreadable/unexecutable helper repeats exactly
-            // the historical bug class this function exists to fix.
-            java.nio.file.Files.setPosixFilePermissions(
-                script.toPath(),
-                setOf(
-                    PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE,
-                    PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_EXECUTE,
-                    PosixFilePermission.OTHERS_READ, PosixFilePermission.OTHERS_EXECUTE
+            if (current == null || !current.contentEquals(desired)) {
+                when (val written = writeManagedFile(
+                    rootfs = rootfs,
+                    file = script,
+                    bytes = desired,
+                    permissions = RootfsSafeWriter.EXECUTABLE_PERMISSIONS,
+                    replaceSymlink = true
+                )) {
+                    is RootfsSafeWriter.WriteResult.Written,
+                    is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+                    is RootfsSafeWriter.WriteResult.Failed -> return "Could not install guest helper " +
+                        "$HOSTINFO_HELPER_NAME: ${written.reason}"
+                }
+            } else {
+                // Idempotent path: keep THE contract rwxr-xr-x even when the
+                // bytes already match (an older build could have left 0644).
+                Files.setPosixFilePermissions(
+                    script.toPath(),
+                    RootfsSafeWriter.EXECUTABLE_PERMISSIONS
                 )
-            )
+            }
         } catch (e: Exception) {
             val msg = "guest hostinfo helper install failed at ${script.absolutePath}: ${e.message}"
             Logger.e(TAG, msg)
@@ -788,7 +814,7 @@ class GuestRootfsInitializer @Inject constructor(
      * ## Policy (deterministic, no host-specific hardcoding)
      *
      * The guest identity intentionally mirrors the host identity — that is
-     * the installer fixup's documented contract (§1.64: group membership
+     * the installer fixup's documented contract (group membership
      * inside the guest matches the PRoot-emulated environment) — so the
      * correct fix is to keep the mirror CONVERGED, not to filter groups
      * (PRoot offers no group-filtering seam) and not to hardcode any
@@ -813,7 +839,7 @@ class GuestRootfsInitializer @Inject constructor(
      * Called before every `openTerminal`, one-shot `exec` and daemon start,
      * so the common path (already converged) is NO write and — after the
      * first successful host read of the process — no `id -G` spawn either
-     * (P0-1: the host group set is process-constant). When entries are
+     * (the host group set is process-constant). When entries are
      * missing, both files are rewritten
      * atomically (temp file in the same directory + rename), never appended
      * in place, so a guest process reading the database concurrently always
@@ -831,7 +857,7 @@ class GuestRootfsInitializer @Inject constructor(
      */
     fun ensureGuestGroups(rootfs: File, workspaceId: String): String? {
         val groupFile = File(File(rootfs, "etc"), GROUP_FILE_NAME)
-        if (!groupFile.isFile) {
+        if (!AccountFileAccess.exists(rootfs, groupFile)) {
             logDebugEvent(workspaceId, "no /etc/group in rootfs — supplementary group reconciliation skipped")
             return null
         }
@@ -845,7 +871,7 @@ class GuestRootfsInitializer @Inject constructor(
 
         // Live supplementary group set — the same host-process `id -G` the
         // installer fixup used, so the mirror source never changes meaning.
-        // P0-1: read once per process (see [hostSupplementaryGidCache]);
+        // read once per process (see [hostSupplementaryGidCache]);
         // callers still reconcile this workspace's /etc/group on every pass.
         val liveGids = liveHostSupplementaryGids(idBin, workspaceId)
         if (liveGids == null) {
@@ -854,13 +880,19 @@ class GuestRootfsInitializer @Inject constructor(
             logEvent(workspaceId, msg)
             return null
         }
-        // §1.65 whitelist reuse: digits-only tokens only reach /etc/group.
+        //  whitelist reuse: digits-only tokens only reach /etc/group.
         if (liveGids.isEmpty()) {
             logDebugEvent(workspaceId, "guest group reconciliation: host reported no supplementary groups")
             return null
         }
 
-        val existing = groupFile.readText()
+        val existing = AccountFileAccess.readTextOrNull(rootfs, groupFile)
+        if (existing == null) {
+            val msg = "guest /etc/group reconciliation skipped: ${groupFile.absolutePath} is not a safely readable account file"
+            Logger.w(TAG, msg)
+            logEvent(workspaceId, msg)
+            return null
+        }
         val knownGids = existing.lines().mapNotNull { line ->
             val gid = line.split(':').getOrNull(2)?.trim()
             gid?.takeIf { it.isNotEmpty() && it.all { c -> c.isDigit() } }
@@ -874,45 +906,40 @@ class GuestRootfsInitializer @Inject constructor(
         }
 
         // Mirrored account name for the membership field, derived exactly the
-        // way the installer fixup derives it (§1.64/§1.65).
+        // way the installer fixup derives it.
         val membership = deriveMembershipSuffix(idBin, workspaceId)
 
         val additions = missing.joinToString(separator = "") { gid ->
             "aid_$gid:x:$gid:$membership\n"
         }
-        val newGroupContent = existing.ensureTrailingNewline() + additions
-        val etcDir = groupFile.parentFile
-        try {
-            val tmp = File(etcDir, ".$GROUP_FILE_NAME.linexa-tmp")
-            tmp.writeText(newGroupContent)
-            if (!tmp.renameTo(groupFile)) {
-                tmp.delete()
-                val msg = "guest /etc/group reconciliation failed: could not promote the rewritten file at ${groupFile.absolutePath}"
+        when (val rewritten = AccountFileAccess.rewrite(rootfs, groupFile) { current ->
+            current.ensureTrailingNewline() + additions
+        }) {
+            is AccountFileAccess.RewriteResult.Written -> Unit
+            is AccountFileAccess.RewriteResult.Failed -> {
+                val msg = "guest /etc/group reconciliation failed: ${rewritten.reason}"
                 Logger.e(TAG, msg)
                 logEvent(workspaceId, msg)
                 return msg
             }
-        } catch (e: Exception) {
-            val msg = "guest /etc/group reconciliation failed for ${groupFile.absolutePath}: ${e.message}"
-            Logger.e(TAG, msg)
-            logEvent(workspaceId, msg)
-            return msg
         }
 
         // Mirror into gshadow the same way the fixup does — only when the
         // rootfs ships one (the group half above is the load-bearing one).
-        val gshadow = File(etcDir, GSHADOW_FILE_NAME)
-        if (gshadow.isFile) {
+        val gshadow = File(groupFile.parentFile, GSHADOW_FILE_NAME)
+        if (AccountFileAccess.exists(rootfs, gshadow)) {
             try {
                 val gshadowAdditions = missing.joinToString(separator = "") { gid ->
                     "aid_$gid:*::$membership\n"
                 }
-                val tmp = File(etcDir, ".$GSHADOW_FILE_NAME.linexa-tmp")
-                tmp.writeText(gshadow.readText().ensureTrailingNewline() + gshadowAdditions)
-                if (!tmp.renameTo(gshadow)) {
-                    tmp.delete()
-                    Logger.w(TAG, "guest /etc/gshadow reconciliation failed at ${gshadow.absolutePath} — group half already applied")
-                    logEvent(workspaceId, "gshadow rename FAILED: ${gshadow.absolutePath}")
+                when (val rewritten = AccountFileAccess.rewrite(rootfs, gshadow) { current ->
+                    current.ensureTrailingNewline() + gshadowAdditions
+                }) {
+                    is AccountFileAccess.RewriteResult.Written -> Unit
+                    is AccountFileAccess.RewriteResult.Failed -> {
+                        Logger.w(TAG, "guest /etc/gshadow reconciliation failed at ${gshadow.absolutePath}: ${rewritten.reason} — group half already applied")
+                        logEvent(workspaceId, "gshadow write FAILED: ${rewritten.reason}")
+                    }
                 }
             } catch (e: Exception) {
                 Logger.w(TAG, "guest /etc/gshadow reconciliation failed: ${e.message} — group half already applied")
@@ -989,9 +1016,27 @@ class GuestRootfsInitializer @Inject constructor(
         // diagnostics; an existing file at either location is never
         // clobbered (terminal-owned file, write-once).
         val homeRelative = guestHomeDir.trim('/').ifEmpty { GUEST_TERMINAL_HOME_DIR }
-        val colorsFile = File(rootfs, "$homeRelative/.termux/$TERMINAL_COLORS_FILE_NAME")
-        val legacyFile = File(rootfs, TERMINAL_COLORS_RELATIVE_PATH)
-        if (colorsFile.isFile) {
+        val colorsGuestPath = "/$homeRelative/.termux/$TERMINAL_COLORS_FILE_NAME"
+        val colorsResolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = colorsGuestPath,
+            rejectDotDot = true,
+            allowFinalSymlink = true
+        )
+        if (colorsResolution !is RootfsPathGuard.Resolution.Inside) {
+            val msg = "terminal colors provisioning skipped: " +
+                (colorsResolution as RootfsPathGuard.Resolution.Rejected).reason
+            Logger.w(TAG, msg)
+            logEvent(workspaceId, msg)
+            return msg
+        }
+        val colorsFile = colorsResolution.requestedPath.toFile()
+        // Write-once: only a real regular file counts as "present". A symlink
+        // is replaced by the managed default rather than followed or treated
+        // as user configuration.
+        if (colorsResolution.existed && !colorsResolution.finalIsSymlink &&
+            !colorsResolution.isDirectory
+        ) {
             logDebugEvent(workspaceId, "terminal colors.properties already present — leaving terminal-owned config untouched")
             return null
         }
@@ -999,36 +1044,44 @@ class GuestRootfsInitializer @Inject constructor(
         // (scheme at /root/.termux) keeps its scheme — the file moves with
         // the session home, honoring write-once (a copy, never an overwrite
         // of anything that exists).
-        if (homeRelative != GUEST_TERMINAL_HOME_DIR && legacyFile.isFile) {
-            try {
-                colorsFile.parentFile?.let { parent ->
-                    if (!parent.isDirectory) java.nio.file.Files.createDirectories(parent.toPath())
+        if (homeRelative != GUEST_TERMINAL_HOME_DIR) {
+            val legacyBytes = readRegularGuestFile(rootfs, "/$TERMINAL_COLORS_RELATIVE_PATH")
+            if (legacyBytes != null) {
+                when (val written = writeManagedFile(
+                    rootfs = rootfs,
+                    file = colorsFile,
+                    bytes = legacyBytes,
+                    permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+                    onlyIfAbsent = true,
+                    replaceSymlink = true
+                )) {
+                    is RootfsSafeWriter.WriteResult.Written -> {
+                        logDebugEvent(workspaceId, "terminal colors.properties migrated to the session home")
+                        return null
+                    }
+                    is RootfsSafeWriter.WriteResult.Unchanged -> return null
+                    is RootfsSafeWriter.WriteResult.Failed -> {
+                        Logger.w(TAG, "terminal colors migration failed: ${written.reason} — provisioning the default instead")
+                    }
                 }
-                legacyFile.copyTo(colorsFile, overwrite = false)
-                logDebugEvent(workspaceId, "terminal colors.properties migrated to the session home")
-                return null
-            } catch (e: Exception) {
-                Logger.w(TAG, "terminal colors migration failed: ${e.message} — provisioning the default instead")
             }
         }
-        try {
-            colorsFile.parentFile?.let { parent ->
-                if (!parent.isDirectory) java.nio.file.Files.createDirectories(parent.toPath())
-            }
-            val tmp = File(colorsFile.parentFile, ".$TERMINAL_COLORS_FILE_NAME.linexa-tmp")
-            tmp.writeText(DEFAULT_TERMINAL_COLORS)
-            if (!tmp.renameTo(colorsFile)) {
-                tmp.delete()
-                val msg = "terminal colors provisioning failed: could not promote ${colorsFile.absolutePath}"
+        when (val written = writeManagedFile(
+            rootfs = rootfs,
+            file = colorsFile,
+            bytes = DEFAULT_TERMINAL_COLORS.toByteArray(Charsets.UTF_8),
+            permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+            onlyIfAbsent = true,
+            replaceSymlink = true
+        )) {
+            is RootfsSafeWriter.WriteResult.Written,
+            is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+            is RootfsSafeWriter.WriteResult.Failed -> {
+                val msg = "terminal colors provisioning failed for ${colorsFile.absolutePath}: ${written.reason}"
                 Logger.w(TAG, msg)
                 logEvent(workspaceId, msg)
                 return msg
             }
-        } catch (e: Exception) {
-            val msg = "terminal colors provisioning failed for ${colorsFile.absolutePath}: ${e.message}"
-            Logger.w(TAG, msg)
-            logEvent(workspaceId, msg)
-            return msg
         }
         Logger.i(TAG, "guest terminal color scheme provisioned (${colorsFile.absolutePath})")
         logEvent(workspaceId, "guest terminal colors.properties provisioned at ${colorsFile.absolutePath}")
@@ -1068,36 +1121,61 @@ class GuestRootfsInitializer @Inject constructor(
      *   resolver never produces those, but a runtime-provided value could.
      */
     fun ensureGuestWorkspace(rootfs: File, workspaceId: String, guestDirectory: String): String? {
-        // Structural sanity (absolute, no traversal). The shape rule lives in
-        // the metadata validator; this is the last-line defense before the
-        // path reaches java.io.File(rootfs, ...).
-        if (!guestDirectory.startsWith("/") || guestDirectory.split('/').any { it == ".." }) {
-            val msg = "invalid guest workspace directory '$guestDirectory' for $workspaceId"
+        // structural sanity AND containment. The lexical
+        // shape rule lives in the metadata validator; this is the last-line
+        // defense before any host-side mkdir/write. A `..` segment, a symlink
+        // at the final component, or a link escaping the rootfs is refused
+        // instead of being followed.
+        val resolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = guestDirectory,
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (resolution !is RootfsPathGuard.Resolution.Inside) {
+            val msg = "invalid guest workspace directory '$guestDirectory' for $workspaceId: " +
+                (resolution as RootfsPathGuard.Resolution.Rejected).reason
             Logger.w(TAG, msg)
+            logEvent(workspaceId, msg)
             return msg
         }
-        val dir = File(rootfs, guestDirectory.removePrefix("/"))
+        if (resolution.existed && !resolution.isDirectory) {
+            val msg = "guest workspace '$guestDirectory' is not a real directory for $workspaceId"
+            Logger.w(TAG, msg)
+            logEvent(workspaceId, msg)
+            return msg
+        }
+        val dir = resolution.resolvedPath.toFile()
         return try {
-            if (!dir.isDirectory && !dir.mkdirs()) {
-                val msg = "could not create guest workspace directory ${dir.absolutePath}"
-                Logger.w(TAG, msg)
-                logEvent(workspaceId, msg)
-                return msg
+            if (!resolution.existed) {
+                when (val created = RootfsPathGuard.createDirectoriesNoFollow(rootfs, resolution.resolvedPath)) {
+                    is RootfsPathGuard.DirectoryResult.Ready -> Unit
+                    is RootfsPathGuard.DirectoryResult.Rejected -> {
+                        val msg = "could not create guest workspace directory ${dir.absolutePath}: ${created.reason}"
+                        Logger.w(TAG, msg)
+                        logEvent(workspaceId, msg)
+                        return msg
+                    }
+                }
             }
             val readme = File(dir, WORKSPACE_README_NAME)
             // Write-once (the same policy as the terminal colors file): the
             // README is documentation FOR the user, and a user who replaced
             // it owns that file from then on — the ensure pass must never
             // clobber their edit back to the managed text.
-            if (!readme.isFile) {
-                val tmp = File(dir, ".$WORKSPACE_README_NAME.linexa-tmp")
-                tmp.writeBytes(WORKSPACE_README_BYTES)
-                if (!tmp.renameTo(readme)) {
-                    readme.delete()
-                    if (!tmp.renameTo(readme)) tmp.delete()
+            when (val written = writeManagedFile(
+                rootfs = rootfs,
+                file = readme,
+                bytes = WORKSPACE_README_BYTES,
+                permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+                onlyIfAbsent = true,
+                replaceSymlink = true
+            )) {
+                is RootfsSafeWriter.WriteResult.Written,
+                is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+                is RootfsSafeWriter.WriteResult.Failed ->
                     // Non-fatal: the README is documentation, not structure.
-                    Logger.w(TAG, "workspace README write failed at ${readme.absolutePath} — continuing")
-                }
+                    Logger.w(TAG, "workspace README write failed at ${readme.absolutePath}: ${written.reason} — continuing")
             }
             logDebugEvent(workspaceId, "guest workspace ready at $guestDirectory")
             null
@@ -1139,22 +1217,31 @@ class GuestRootfsInitializer @Inject constructor(
      *    simply keeps the distribution's own config (the pre-fix behavior).
      */
     fun ensureGuestShellConfig(rootfs: File, workspaceId: String, aliases: Map<String, String>): String? {
-        val profileDir = File(rootfs, "etc/profile.d")
-        if (!profileDir.isDirectory && !profileDir.mkdirs()) {
-            // Not a POSIX-layout rootfs (no /etc) — nothing to configure.
-            logDebugEvent(workspaceId, "shell config skipped: no /etc/profile.d in rootfs")
-            return null
+        val profileGuestPath = "/etc/profile.d"
+        when (val profileDir = RootfsSafeWriter.ensureDirectory(rootfs, profileGuestPath)) {
+            is RootfsPathGuard.DirectoryResult.Ready -> Unit
+            is RootfsPathGuard.DirectoryResult.Rejected -> {
+                // Not a POSIX-layout rootfs (or /etc is not a real directory) —
+                // nothing to configure. Never create through a symlink.
+                logDebugEvent(
+                    workspaceId,
+                    "shell config skipped: $profileGuestPath is not a usable real directory (${profileDir.reason})"
+                )
+                return null
+            }
         }
         return try {
-            val target = File(profileDir, SHELL_CONFIG_FILE_NAME)
+            val target = File(rootfs, "etc/profile.d/$SHELL_CONFIG_FILE_NAME")
             val content = buildShellConfigScript(aliases)
-            if (!target.isFile) {
-                writeFileAtomically(target, content, workspaceId)
+            if (!isRegularNoFollow(target)) {
+                // Missing, or a symlink planted at the managed path: write the
+                // managed file (the writer replaces the link, never follows it).
+                writeFileAtomically(rootfs, target, content, workspaceId)
             } else {
                 val current = target.readText()
                 when {
                     current == content -> Unit // byte-equal: nothing to do
-                    current.startsWith(SHELL_CONFIG_MARKER) -> writeFileAtomically(target, content, workspaceId)
+                    current.startsWith(SHELL_CONFIG_MARKER) -> writeFileAtomically(rootfs, target, content, workspaceId)
                     else -> logDebugEvent(
                         workspaceId,
                         "shell config: ${target.absolutePath} exists but is not Linexa-managed — leaving it alone"
@@ -1181,24 +1268,18 @@ class GuestRootfsInitializer @Inject constructor(
         }
     }
 
-    private fun writeFileAtomically(target: File, content: String, workspaceId: String) {
-        val tmp = File(target.parentFile, ".${target.name}.linexa-tmp")
-        tmp.writeText(content)
-        if (!tmp.renameTo(target)) {
-            target.delete()
-            if (!tmp.renameTo(target)) {
-                tmp.delete()
-                throw java.io.IOException("rename failed for ${target.absolutePath}")
-            }
-        }
-        runCatching {
-            java.nio.file.Files.setPosixFilePermissions(
-                target.toPath(),
-                setOf(
-                    PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
-                    PosixFilePermission.GROUP_READ, PosixFilePermission.OTHERS_READ
-                )
-            )
+    private fun writeFileAtomically(rootfs: File, target: File, content: String, workspaceId: String) {
+        when (val written = writeManagedFile(
+            rootfs = rootfs,
+            file = target,
+            bytes = content.toByteArray(Charsets.UTF_8),
+            permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+            replaceSymlink = true
+        )) {
+            is RootfsSafeWriter.WriteResult.Written,
+            is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+            is RootfsSafeWriter.WriteResult.Failed ->
+                throw java.io.IOException("write failed for ${target.absolutePath}: ${written.reason}")
         }
         logDebugEvent(workspaceId, "shell config provisioned at ${target.absolutePath}")
     }
@@ -1258,7 +1339,7 @@ class GuestRootfsInitializer @Inject constructor(
         }
 
         val passwd = File(File(rootfs, "etc"), PASSWD_FILE_NAME)
-        if (!passwd.isFile) {
+        if (!AccountFileAccess.exists(rootfs, passwd)) {
             logDebugEvent(workspaceId, "no /etc/passwd in rootfs — guest user provisioning skipped, launching as root")
             return GuestIdentity.root()
         }
@@ -1300,22 +1381,27 @@ class GuestRootfsInitializer @Inject constructor(
 
         return try {
             val uidGid = GuestIdentity.firstFreeUidGid(rootfs, DEFAULT_FIRST_UID)
-            val home = (preferredHome?.takeIf { it.startsWith("/") && !it.endsWith("/") && it != "/" }
-                ?: "${GuestIdentity.DEFAULT_USER_HOME.removeSuffix("/${GuestIdentity.DEFAULT_USER_NAME}")}/$preferredUser")
+            // the metadata-supplied home is guest input.
+            // Only a usable normal-user home is accepted; a traversal,
+            // `/root`, `/`, or a relative path falls back to the canonical
+            // per-user home instead of being written into passwd and then
+            // resolved by the host.
+            val home = WorkspaceHomeLayout.usableNormalHome(preferredHome)
+                ?: "${GuestIdentity.DEFAULT_USER_HOME.removeSuffix("/${GuestIdentity.DEFAULT_USER_NAME}")}/$preferredUser"
             val shell = resolveGuestShellPath(rootfs)
 
-            appendAccountLine(passwd, workspaceId) { existing ->
+            appendAccountLine(rootfs, passwd, workspaceId) { existing ->
                 existing.ensureTrailingNewline() +
                     "$preferredUser:x:$uidGid:$uidGid:$ACCOUNT_GECOS:$home:$shell\n"
             }
             val shadow = File(File(rootfs, "etc"), SHADOW_FILE_NAME)
-            if (shadow.isFile) {
-                appendAccountLine(shadow, workspaceId) { existing ->
+            if (AccountFileAccess.exists(rootfs, shadow)) {
+                appendAccountLine(rootfs, shadow, workspaceId) { existing ->
                     existing.ensureTrailingNewline() +
                         "$preferredUser:*:19700:0:99999:7:::\n"
                 }
             }
-            appendAccountLine(File(File(rootfs, "etc"), GROUP_FILE_NAME), workspaceId) { existing ->
+            appendAccountLine(rootfs, File(File(rootfs, "etc"), GROUP_FILE_NAME), workspaceId) { existing ->
                 buildString {
                     // Join the distro's own sudo group when it exists (both
                     // Debian and Ubuntu ship one) so sudo tooling that checks
@@ -1398,13 +1484,44 @@ class GuestRootfsInitializer @Inject constructor(
         if (identity.isRoot) return null
         val home = WorkspaceHomeLayout.usableNormalHome(identity.home)
             ?: return "guest home '${identity.home}' is not a usable normal-user home"
-        val homeDir = File(rootfs, home.removePrefix("/"))
-        if (!homeDir.startsWith(rootfs) || !homeDir.isDirectory || isSymlink(homeDir)) {
+        val initial = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = home,
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (initial !is RootfsPathGuard.Resolution.Inside) {
+            val reason = (initial as RootfsPathGuard.Resolution.Rejected).reason
+            return "guest home '$home' is not inside the rootfs: $reason"
+        }
+        if (initial.existed && !initial.isDirectory) {
+            return "guest home '$home' exists but is not a real directory inside the rootfs"
+        }
+        if (!initial.existed) {
+            // create a missing home through the component-
+            // wise guard. A traversal, an internal link chain and a final
+            // symlink are all decided before the first mkdir.
+            when (val made = RootfsPathGuard.createDirectoriesNoFollow(rootfs, initial.resolvedPath)) {
+                is RootfsPathGuard.DirectoryResult.Ready -> Unit
+                is RootfsPathGuard.DirectoryResult.Rejected ->
+                    return "guest home '$home' could not be created: ${made.reason}"
+            }
+        }
+        val resolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = home,
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (resolution !is RootfsPathGuard.Resolution.Inside ||
+            !resolution.existed || !resolution.isDirectory
+        ) {
             return "guest home '$home' is not a real directory inside the rootfs"
         }
+        val homeDir = resolution.resolvedPath.toFile()
 
         return try {
-            val report = WorkspaceHomeLayout.provision(homeDir)
+            val report = WorkspaceHomeLayout.provision(homeDir, rootfs)
             if (report.changed) {
                 val notice = buildString {
                     append("guest home provisioned: ").append(home)
@@ -1453,7 +1570,7 @@ class GuestRootfsInitializer @Inject constructor(
         preferredHome: String?
     ) {
         val passwd = File(File(rootfs, "etc"), PASSWD_FILE_NAME)
-        if (!passwd.isFile) return
+        if (!AccountFileAccess.exists(rootfs, passwd)) return
         val record = GuestIdentity.readPasswd(rootfs).firstOrNull { it.name == preferredUser } ?: return
         if (record.uid == 0) return
         if (WorkspaceHomeLayout.usableNormalHome(record.home) != null) return
@@ -1461,7 +1578,7 @@ class GuestRootfsInitializer @Inject constructor(
         val canonical = WorkspaceHomeLayout.usableNormalHome(preferredHome)
             ?: "${GuestIdentity.DEFAULT_USER_HOME.removeSuffix("/${GuestIdentity.DEFAULT_USER_NAME}")}/$preferredUser"
         try {
-            appendAccountLine(passwd, workspaceId) { existing ->
+            appendAccountLine(rootfs, passwd, workspaceId) { existing ->
                 existing.lines().joinToString("\n") { line ->
                     val fields = line.split(":")
                     if (fields.size >= 7 && fields[0] == preferredUser && fields[2].toIntOrNull() != 0) {
@@ -1559,16 +1676,30 @@ class GuestRootfsInitializer @Inject constructor(
             ?: GuestIdentity.DEFAULT_USER_HOME
         if (canonicalHome == LEGACY_TINY_HOME) return
 
-        val markerDir = File(rootfs, LEGACY_MIGRATION_MARKER_DIR)
-        val marker = File(markerDir, LEGACY_MIGRATION_MARKER_FILE)
-        if (marker.isFile) return
+        val marker = File(File(rootfs, LEGACY_MIGRATION_MARKER_DIR), LEGACY_MIGRATION_MARKER_FILE)
+        if (isRegularNoFollow(marker)) return
+
+        fun writeMarker(content: String) {
+            when (val written = writeManagedFile(
+                rootfs = rootfs,
+                file = marker,
+                bytes = content.toByteArray(Charsets.UTF_8),
+                permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+                replaceSymlink = true
+            )) {
+                is RootfsSafeWriter.WriteResult.Written,
+                is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+                is RootfsSafeWriter.WriteResult.Failed ->
+                    Logger.w(TAG, "home migration marker write failed: ${written.reason}")
+            }
+        }
 
         try {
             val passwd = File(File(rootfs, "etc"), PASSWD_FILE_NAME)
-            if (passwd.isFile) {
+            if (AccountFileAccess.exists(rootfs, passwd)) {
                 val record = GuestIdentity.readPasswd(rootfs).firstOrNull { it.name == preferredUser }
                 if (record != null && record.home.trimEnd('/') == LEGACY_TINY_HOME) {
-                    appendAccountLine(passwd, workspaceId) { existing ->
+                    appendAccountLine(rootfs, passwd, workspaceId) { existing ->
                         existing.lines().joinToString("\n") { line ->
                             val fields = line.split(":")
                             if (fields.size >= 7 && fields[0] == preferredUser) {
@@ -1585,15 +1716,34 @@ class GuestRootfsInitializer @Inject constructor(
                 }
             }
 
-            val legacyDir = File(rootfs, LEGACY_TINY_HOME.removePrefix("/"))
-            val canonicalDir = File(rootfs, canonicalHome.removePrefix("/"))
-            if (legacyDir.isDirectory && !isSymlink(legacyDir) &&
-                canonicalDir.startsWith(rootfs) && legacyDir.startsWith(rootfs)
-            ) {
-                if (!canonicalDir.exists()) {
-                    markerDir.mkdirs()
+            val legacyResolution = RootfsPathGuard.resolveGuestPath(
+                rootfs = rootfs,
+                guestPath = LEGACY_TINY_HOME,
+                rejectDotDot = true,
+                allowFinalSymlink = false
+            )
+            val canonicalResolution = RootfsPathGuard.resolveGuestPath(
+                rootfs = rootfs,
+                guestPath = canonicalHome,
+                rejectDotDot = true,
+                allowFinalSymlink = false
+            )
+            if (canonicalResolution !is RootfsPathGuard.Resolution.Inside) {
+                Logger.w(
+                    TAG,
+                    "home migration skipped: canonical home '$canonicalHome' is not safely resolvable " +
+                        "(${(canonicalResolution as RootfsPathGuard.Resolution.Rejected).reason})"
+                )
+                return
+            }
+            val canonicalDir = canonicalResolution.resolvedPath.toFile()
+            val legacyDir = (legacyResolution as? RootfsPathGuard.Resolution.Inside)
+                ?.takeIf { it.existed && it.isDirectory }
+                ?.resolvedPath?.toFile()
+            if (legacyDir != null) {
+                if (!Files.exists(canonicalDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     if (legacyDir.renameTo(canonicalDir)) {
-                        marker.writeText("moved $LEGACY_TINY_HOME → $canonicalHome\n")
+                        writeMarker("moved $LEGACY_TINY_HOME → $canonicalHome\n")
                         Logger.i(TAG, "home migration: $LEGACY_TINY_HOME renamed to ${canonicalDir.absolutePath}")
                         logEvent(workspaceId, "guest home data migrated: $LEGACY_TINY_HOME → $canonicalHome")
                         return
@@ -1602,26 +1752,26 @@ class GuestRootfsInitializer @Inject constructor(
                 }
                 // Canonical home already exists (or the rename failed): merge
                 // non-conflicting entries; the canonical home wins collisions.
-                markerDir.mkdirs()
                 var moved = 0
                 var kept = 0
                 legacyDir.listFiles()?.forEach { entry ->
                     val target = File(canonicalDir, entry.name)
-                    if (target.exists()) {
+                    if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                         kept++
                         return@forEach
                     }
                     if (entry.renameTo(target)) moved++ else kept++
                 }
-                if (legacyDir.list()?.isEmpty() == true) legacyDir.delete()
-                marker.writeText("merged $LEGACY_TINY_HOME → $canonicalHome (moved=$moved kept=$kept)\n")
+                if (legacyDir.list()?.isEmpty() == true) {
+                    runCatching { Files.deleteIfExists(legacyDir.toPath()) }
+                }
+                writeMarker("merged $LEGACY_TINY_HOME → $canonicalHome (moved=$moved kept=$kept)\n")
                 Logger.i(TAG, "home migration: merged $LEGACY_TINY_HOME into ${canonicalDir.absolutePath} (moved=$moved kept=$kept)")
                 logEvent(workspaceId, "guest home data merged: $LEGACY_TINY_HOME → $canonicalHome (moved=$moved kept=$kept)")
             } else {
                 // Nothing to migrate on disk — record the pass so the check is
                 // once-per-rootfs, not once-per-launch.
-                markerDir.mkdirs()
-                marker.writeText("no $LEGACY_TINY_HOME data present\n")
+                writeMarker("no $LEGACY_TINY_HOME data present\n")
             }
         } catch (e: Exception) {
             // Fail-open: the workspace launches with the home it has; the
@@ -1652,14 +1802,42 @@ class GuestRootfsInitializer @Inject constructor(
      */
     private fun ensureGuestHome(rootfs: File, workspaceId: String, identity: GuestIdentity) {
         if (identity.isRoot) return
-        val homeDir = File(rootfs, identity.home.removePrefix("/"))
-        if (!homeDir.startsWith(rootfs)) return
+        val resolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = identity.home,
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (resolution !is RootfsPathGuard.Resolution.Inside) {
+            Logger.w(
+                TAG,
+                "guest home '${identity.home}' refused: " +
+                    (resolution as RootfsPathGuard.Resolution.Rejected).reason
+            )
+            logEvent(workspaceId, "guest home refused: ${resolution.reason}")
+            return
+        }
+        if (resolution.existed && !resolution.isDirectory) {
+            Logger.w(TAG, "guest home '${identity.home}' exists but is not a real directory")
+            logEvent(workspaceId, "guest home preparation failed: not a real directory")
+            return
+        }
         try {
-            val created = if (!homeDir.isDirectory) homeDir.mkdirs() else false
-            if (created) copySkel(rootfs, homeDir, workspaceId)
+            var created = false
+            if (!resolution.existed) {
+                when (val made = RootfsPathGuard.createDirectoriesNoFollow(rootfs, resolution.resolvedPath)) {
+                    is RootfsPathGuard.DirectoryResult.Ready -> created = made.created
+                    is RootfsPathGuard.DirectoryResult.Rejected -> {
+                        Logger.w(TAG, "guest home preparation failed for ${identity.home}: ${made.reason}")
+                        logEvent(workspaceId, "guest home preparation failed: ${made.reason}")
+                        return
+                    }
+                }
+            }
+            if (created) copySkel(rootfs, identity.home, resolution.resolvedPath.toFile(), workspaceId)
             // Issue #2: no more `~/linexa` — and sweep away the stale one an
             // older build may have left behind (safe, content-checked).
-            removeStaleProjectDirectory(homeDir, workspaceId)
+            removeStaleProjectDirectory(rootfs, identity.home, resolution.resolvedPath.toFile(), workspaceId)
         } catch (e: Exception) {
             Logger.w(TAG, "guest home preparation failed for ${identity.home}: ${e.message}")
             logEvent(workspaceId, "guest home preparation failed: ${e.message}")
@@ -1681,9 +1859,25 @@ class GuestRootfsInitializer @Inject constructor(
      * migration must never destroy user data; the terminal simply no longer
      * OPENS there).
      */
-    private fun removeStaleProjectDirectory(homeDir: File, workspaceId: String) {
-        val project = File(homeDir, PRootLauncher.DEFAULT_WORKSPACE_DIR_NAME)
-        if (!project.isDirectory) return
+    private fun removeStaleProjectDirectory(
+        rootfs: File,
+        homeGuestPath: String,
+        homeDir: File,
+        workspaceId: String
+    ) {
+        val projectGuestPath = "${homeGuestPath.trimEnd('/')}/${PRootLauncher.DEFAULT_WORKSPACE_DIR_NAME}"
+        val resolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = projectGuestPath,
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (resolution !is RootfsPathGuard.Resolution.Inside ||
+            !resolution.existed || !resolution.isDirectory
+        ) {
+            return
+        }
+        val project = resolution.resolvedPath.toFile()
         // Do not guess from a failed listing: if the entries cannot be read,
         // the folder stays.
         val entries = project.listFiles() ?: return
@@ -1695,11 +1889,24 @@ class GuestRootfsInitializer @Inject constructor(
             ".sqlite_history",
             ".viminfo"
         )
-        if (!entries.all { it.name in appOwned }) {
+        // delete only real regular files with an app-owned name.
+        // A symlink (even one with an app-owned name) is content this sweep
+        // cannot prove it owns, so the directory is left untouched — and no
+        // recursive delete can ever follow a link out of the home.
+        if (!entries.all { entry ->
+                entry.name in appOwned &&
+                    Files.isRegularFile(entry.toPath(), LinkOption.NOFOLLOW_LINKS)
+            }
+        ) {
             logDebugEvent(workspaceId, "stale ~/${PRootLauncher.DEFAULT_WORKSPACE_DIR_NAME} kept: it holds non-managed content")
             return
         }
-        val removed = project.deleteRecursively()
+        val removed = try {
+            entries.forEach { Files.deleteIfExists(it.toPath()) }
+            Files.deleteIfExists(project.toPath())
+        } catch (_: Exception) {
+            false
+        }
         if (removed) {
             Logger.i(TAG, "removed stale ~/${PRootLauncher.DEFAULT_WORKSPACE_DIR_NAME} under ${homeDir.absolutePath}")
             logDebugEvent(workspaceId, "stale ~/${PRootLauncher.DEFAULT_WORKSPACE_DIR_NAME} removed")
@@ -1708,22 +1915,79 @@ class GuestRootfsInitializer @Inject constructor(
         }
     }
 
-    /** Copies `/etc/skel` dotfiles into a fresh home (best effort, one level deep + subdirs). */
-    private fun copySkel(rootfs: File, homeDir: File, workspaceId: String) {
-        val skel = File(rootfs, "etc/skel")
-        if (!skel.isDirectory) return
+    /** Copies `/etc/skel` dotfiles into a fresh home (no-follow, best effort). */
+    private fun copySkel(
+        rootfs: File,
+        homeGuestPath: String,
+        homeDir: File,
+        workspaceId: String
+    ) {
+        val skelResolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = "/etc/skel",
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (skelResolution !is RootfsPathGuard.Resolution.Inside ||
+            !skelResolution.existed || !skelResolution.isDirectory
+        ) {
+            return
+        }
         try {
-            skel.listFiles()?.forEach { entry ->
-                val target = File(homeDir, entry.name)
-                if (entry.isDirectory) {
-                    entry.copyRecursively(target, overwrite = false)
-                } else if (entry.isFile && !target.exists()) {
-                    entry.copyTo(target, overwrite = false)
-                }
-            }
+            copySkelDirectory(
+                rootfs = rootfs,
+                sourceDir = skelResolution.resolvedPath.toFile(),
+                targetGuestPath = homeGuestPath,
+                workspaceId = workspaceId,
+                depth = 0
+            )
             logDebugEvent(workspaceId, "guest home seeded from /etc/skel (${homeDir.name})")
         } catch (e: Exception) {
             Logger.w(TAG, "skel copy failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Recursive skeleton copy that never follows a link. Directories are
+     * created with [RootfsPathGuard]; files go through [RootfsSafeWriter]
+     * with `onlyIfAbsent`, so an existing user file is never overwritten.
+     */
+    private fun copySkelDirectory(
+        rootfs: File,
+        sourceDir: File,
+        targetGuestPath: String,
+        workspaceId: String,
+        depth: Int
+    ) {
+        if (depth > MAX_SKEL_DEPTH) return
+        sourceDir.listFiles()?.forEach { entry ->
+            val targetPath = "${targetGuestPath.trimEnd('/')}/${entry.name}"
+            when {
+                Files.isSymbolicLink(entry.toPath()) -> Unit
+                Files.isDirectory(entry.toPath(), LinkOption.NOFOLLOW_LINKS) -> {
+                    when (RootfsSafeWriter.ensureDirectory(rootfs, targetPath)) {
+                        is RootfsPathGuard.DirectoryResult.Ready -> copySkelDirectory(
+                            rootfs = rootfs,
+                            sourceDir = entry,
+                            targetGuestPath = targetPath,
+                            workspaceId = workspaceId,
+                            depth = depth + 1
+                        )
+                        is RootfsPathGuard.DirectoryResult.Rejected -> Unit
+                    }
+                }
+                Files.isRegularFile(entry.toPath(), LinkOption.NOFOLLOW_LINKS) -> {
+                    val bytes = runCatching { Files.readAllBytes(entry.toPath()) }.getOrNull() ?: return@forEach
+                    writeManagedFile(
+                        rootfs = rootfs,
+                        file = File(rootfs, targetPath.removePrefix("/")),
+                        bytes = bytes,
+                        permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+                        onlyIfAbsent = true,
+                        replaceSymlink = true
+                    )
+                }
+            }
         }
     }
 
@@ -1733,20 +1997,22 @@ class GuestRootfsInitializer @Inject constructor(
             ?: GuestIdentity.DEFAULT_USER_SHELL
 
     /**
-     * Appends to an account database atomically: [edit] produces the full
-     * new content from the old, written tmp-first then renamed — an
-     * interrupted write can never leave a truncated passwd behind.
+     * Appends to an account database atomically through [AccountFileAccess]:
+     * [edit] produces the full new content from the old, written tmp-first
+     * then renamed — an interrupted write can never leave a truncated passwd
+     * behind. A symlinked `/etc`, an escaping account symlink, or a
+     * non-regular account file is refused rather than followed.
      */
     private fun appendAccountLine(
+        rootfs: File,
         file: File,
         workspaceId: String,
         edit: (String) -> String
     ) {
-        val tmp = File(file.parentFile, ".${file.name}.linexa-tmp")
-        tmp.writeText(edit(file.readText()))
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            throw java.io.IOException("rename failed for ${file.absolutePath}")
+        when (val rewritten = AccountFileAccess.rewrite(rootfs, file, edit)) {
+            is AccountFileAccess.RewriteResult.Written -> Unit
+            is AccountFileAccess.RewriteResult.Failed ->
+                throw java.io.IOException("account update failed for ${file.absolutePath}: ${rewritten.reason}")
         }
         logDebugEvent(workspaceId, "account db updated: ${file.name}")
     }
@@ -1782,34 +2048,44 @@ class GuestRootfsInitializer @Inject constructor(
      */
     private fun ensureGuestPrivilegeBridge(rootfs: File, workspaceId: String, identity: GuestIdentity) {
         try {
-            val localBin = File(rootfs, "usr/local/bin")
-            if (!localBin.isDirectory && !localBin.mkdirs()) {
-                logDebugEvent(workspaceId, "privilege bridge skipped: no /usr/local/bin")
-                return
+            when (val localBinResult = RootfsSafeWriter.ensureDirectory(rootfs, "/usr/local/bin")) {
+                is RootfsPathGuard.DirectoryResult.Ready -> Unit
+                is RootfsPathGuard.DirectoryResult.Rejected -> {
+                    logDebugEvent(workspaceId, "privilege bridge skipped: /usr/local/bin is not usable (${localBinResult.reason})")
+                    return
+                }
             }
-            installGuestScript(localBin, SUDO_BRIDGE_NAME, SUDO_BRIDGE_SCRIPT, workspaceId)
-            installGuestScript(localBin, ROOT_EXEC_HELPER_NAME, ROOT_EXEC_HELPER_SCRIPT, workspaceId)
+            val localBin = File(rootfs, "usr/local/bin")
+            installGuestScript(rootfs, localBin, SUDO_BRIDGE_NAME, SUDO_BRIDGE_SCRIPT, workspaceId)
+            installGuestScript(rootfs, localBin, ROOT_EXEC_HELPER_NAME, ROOT_EXEC_HELPER_SCRIPT, workspaceId)
             // sudoers entry for the account — no-ops with the bridge but
             // keeps real /usr/bin/sudo (distro-shipped) correctly configured
             // for any environment where a privileged transition is possible.
             val sudoersDir = File(rootfs, "etc/sudoers.d")
-            if (sudoersDir.isDirectory || File(rootfs, "etc/sudoers").isFile) {
-                if (!sudoersDir.isDirectory) sudoersDir.mkdirs()
-                val sudoers = File(sudoersDir, identity.name)
-                if (!sudoers.isFile) {
-                    val tmp = File(sudoersDir, ".${identity.name}.linexa-tmp")
-                    tmp.writeText("${identity.name} ALL=(ALL) NOPASSWD:ALL\n")
-                    if (tmp.renameTo(sudoers)) {
-                        runCatching {
-                            Files.setPosixFilePermissions(
-                                sudoers.toPath(),
-                                setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.GROUP_READ)
-                            )
-                        }
-                    } else {
-                        tmp.delete()
+            val sudoersFile = File(rootfs, "etc/sudoers")
+            val sudoersPresent = RootfsPathGuard.resolveGuestPath(
+                rootfs = rootfs,
+                guestPath = "/etc/sudoers",
+                rejectDotDot = true,
+                allowFinalSymlink = false
+            ).let { it is RootfsPathGuard.Resolution.Inside && it.existed && !it.isDirectory }
+            if (Files.isDirectory(sudoersDir.toPath(), LinkOption.NOFOLLOW_LINKS) || sudoersPresent) {
+                when (val made = RootfsSafeWriter.ensureDirectory(rootfs, "/etc/sudoers.d")) {
+                    is RootfsPathGuard.DirectoryResult.Ready -> Unit
+                    is RootfsPathGuard.DirectoryResult.Rejected -> {
+                        Logger.w(TAG, "sudoers directory is not usable: ${made.reason}")
+                        return
                     }
                 }
+                val sudoers = File(sudoersDir, identity.name)
+                writeManagedFile(
+                    rootfs = rootfs,
+                    file = sudoers,
+                    bytes = "${identity.name} ALL=(ALL) NOPASSWD:ALL\n".toByteArray(Charsets.UTF_8),
+                    permissions = setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.GROUP_READ),
+                    onlyIfAbsent = true,
+                    replaceSymlink = true
+                )
             }
         } catch (e: Exception) {
             Logger.w(TAG, "privilege bridge provisioning failed: ${e.message}")
@@ -1819,39 +2095,40 @@ class GuestRootfsInitializer @Inject constructor(
 
     /**
      * Writes one managed guest script idempotently: content compare first,
-     * temp-file + rename so a crash never leaves a half script, then an
-     * explicit 0755. A symlink at the target is replaced, never written
-     * through.
+     * unique temp-file + atomic rename so a crash never leaves a half script,
+     * then an explicit 0755. A symlink at the target is replaced, never
+     * written through.
      */
     private fun installGuestScript(
+        rootfs: File,
         dir: File,
         name: String,
         contents: String,
         workspaceId: String
     ) {
         val target = File(dir, name)
-        val perms = setOf(
-            PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE,
-            PosixFilePermission.OWNER_EXECUTE,
-            PosixFilePermission.GROUP_READ, PosixFilePermission.GROUP_EXECUTE,
-            PosixFilePermission.OTHERS_READ, PosixFilePermission.OTHERS_EXECUTE
-        )
-        val alreadyInstalled = target.isFile &&
-            !Files.isSymbolicLink(target.toPath()) &&
-            runCatching { target.readText() == contents }.getOrDefault(false)
+        val bytes = contents.toByteArray(Charsets.UTF_8)
+        val alreadyInstalled = isRegularNoFollow(target) &&
+            runCatching { target.readBytes().contentEquals(bytes) }.getOrDefault(false)
         if (alreadyInstalled) {
-            runCatching { Files.setPosixFilePermissions(target.toPath(), perms) }
+            runCatching {
+                Files.setPosixFilePermissions(target.toPath(), RootfsSafeWriter.EXECUTABLE_PERMISSIONS)
+            }
             return
         }
 
-        val tmp = File(dir, ".$name.linexa-tmp")
-        Files.deleteIfExists(tmp.toPath())
-        tmp.writeText(contents)
-        if (!tmp.renameTo(target)) {
-            tmp.delete()
-            throw java.io.IOException("rename failed for ${target.absolutePath}")
+        when (val written = writeManagedFile(
+            rootfs = rootfs,
+            file = target,
+            bytes = bytes,
+            permissions = RootfsSafeWriter.EXECUTABLE_PERMISSIONS,
+            replaceSymlink = true
+        )) {
+            is RootfsSafeWriter.WriteResult.Written,
+            is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+            is RootfsSafeWriter.WriteResult.Failed ->
+                throw java.io.IOException("script install failed for ${target.absolutePath}: ${written.reason}")
         }
-        runCatching { Files.setPosixFilePermissions(target.toPath(), perms) }
         logDebugEvent(workspaceId, "privilege bridge provisioned at ${target.absolutePath}")
     }
 
@@ -1873,7 +2150,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * P0-1: returns the memoized host supplementary GID set, spawning the
+     * returns the memoized host supplementary GID set, spawning the
      * bundled `id -G` applet only on the first successful read of this
      * process. A failed read returns null and is NOT cached, preserving the
      * fail-open retry contract.
@@ -1900,37 +2177,39 @@ class GuestRootfsInitializer @Inject constructor(
      * return its trimmed stdout on exit 0, or null on any failure.
      */
     private fun runIdApplet(idBin: File, appletArgs: List<String>, workspaceId: String): String? {
+        val applet = appletArgs.joinToString(" ")
         return try {
-            val pb = ProcessBuilder(listOf(idBin.absolutePath) + appletArgs)
-                .redirectErrorStream(true)
-            pb.environment().clear()
-            pb.environment().putAll(bootstrapManager.processEnv())
-            val process = pb.start()
-            val reader = Executors.newSingleThreadExecutor()
-            try {
-                val outputFuture = reader.submit<String> {
-                    try {
-                        process.inputStream.bufferedReader().use { it.readText().trim() }
-                    } catch (_: Exception) {
-                        ""
-                    }
+            // the same closed env (`processEnv` replaces, never
+            // extends, the host env), the same 30 s bound and the same merged
+            // stdout+stderr read as the old ProcessBuilder block.
+            val result = processRunner.runAndWait(
+                ProcessSpec(
+                    argv = listOf(idBin.absolutePath) + appletArgs,
+                    env = bootstrapManager.processEnv(),
+                    timeout = Duration.ofSeconds(GROUP_ID_TIMEOUT_SECONDS),
+                    mergeErrorStream = true,
+                    capture = OutputCapture.TAIL,
+                    purpose = "guest-id"
+                )
+            )
+            when {
+                result.startFailure != null -> {
+                    Logger.w(TAG, "guest group reconciliation: 'id' start failed: ${result.startFailure}")
+                    logEvent(workspaceId, "id START FAILED: ${result.startFailure}")
+                    null
                 }
-                if (!process.waitFor(GROUP_ID_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    process.destroyForcibly()
-                    Logger.w(TAG, "guest group reconciliation: 'id ${appletArgs.joinToString(" ")}' timed out")
-                    logEvent(workspaceId, "id ${appletArgs.joinToString(" ")} TIMED OUT")
-                    return null
+                result.timedOut -> {
+                    Logger.w(TAG, "guest group reconciliation: 'id $applet' timed out")
+                    logEvent(workspaceId, "id $applet TIMED OUT")
+                    null
                 }
-                val exitCode = process.exitValue()
-                val output = try { outputFuture.get(5, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                if (exitCode != 0) {
-                    Logger.w(TAG, "guest group reconciliation: 'id ${appletArgs.joinToString(" ")}' exit=$exitCode output='${output.take(128)}'")
-                    logEvent(workspaceId, "id ${appletArgs.joinToString(" ")} FAILED exit=$exitCode")
-                    return null
+                result.exitCode != 0 -> {
+                    val output = result.stdout.trim()
+                    Logger.w(TAG, "guest group reconciliation: 'id $applet' exit=${result.exitCode} output='${output.take(128)}'")
+                    logEvent(workspaceId, "id $applet FAILED exit=${result.exitCode}")
+                    null
                 }
-                output
-            } finally {
-                reader.shutdownNow()
+                else -> result.stdout.trim()
             }
         } catch (e: Exception) {
             Logger.w(TAG, "guest group reconciliation: 'id' start failed: ${e.message}")
@@ -1942,8 +2221,54 @@ class GuestRootfsInitializer @Inject constructor(
     private fun String.ensureTrailingNewline(): String =
         if (endsWith("\n") || isEmpty()) this else "$this\n"
 
+    // ── : contained host-side writes ─────────────────────
+
     /**
-     * Phase 6b bug-fix — repairs guest-rootfs dpkg state that distro tarballs
+     * Writes one managed file through [RootfsSafeWriter]. The writer maps
+     * either host spelling of the root (`/data/user/0/...` or the canonical
+     * `/data/data/...`) to the same guest path, resolves it component by
+     * component, creates parents without following links, uses a unique
+     * `CREATE_NEW` temporary and re-validates immediately before the atomic
+     * rename. A path outside the rootfs is a failure, never a silent host
+     * write.
+     */
+    private fun writeManagedFile(
+        rootfs: File,
+        file: File,
+        bytes: ByteArray,
+        permissions: Set<PosixFilePermission>,
+        onlyIfAbsent: Boolean = false,
+        replaceSymlink: Boolean = true
+    ): RootfsSafeWriter.WriteResult =
+        RootfsSafeWriter.writeAtomicallyToHostTarget(
+            rootfs = rootfs,
+            target = file,
+            bytes = bytes,
+            permissions = permissions,
+            onlyIfAbsent = onlyIfAbsent,
+            replaceSymlink = replaceSymlink
+        )
+
+    /** Reads a guest regular file without following a final symlink. */
+    private fun readRegularGuestFile(rootfs: File, guestPath: String): ByteArray? {
+        val resolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = guestPath,
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (resolution !is RootfsPathGuard.Resolution.Inside) return null
+        if (!resolution.existed || resolution.isDirectory) return null
+        return runCatching { Files.readAllBytes(resolution.resolvedPath) }.getOrNull()
+    }
+
+    /** True only for a real regular file (never a symlink). */
+    private fun isRegularNoFollow(file: File): Boolean =
+        runCatching { Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) }
+            .getOrDefault(false)
+
+    /**
+     *  bug-fix — repairs guest-rootfs dpkg state that distro tarballs
      * don't ship with but that gets corrupted over time.
      *
      * **Root cause of the "apt install unzip → Sub-process /usr/bin/dpkg
@@ -1956,18 +2281,18 @@ class GuestRootfsInitializer @Inject constructor(
      *      `/var/lib/dpkg/lock-frontend`. The next apt invocation sees these
      *      as "another dpkg is running" and either refuses to start (the
      *      common Debian UX) or, in some rootfs variants, blocks on them
-     *      forever. F-6 (2026-08-25 audit): deletion is now gated by the
+     *  forever. (2026-08-25 audit): deletion is now gated by the
      *      caller's [allowLockCleanup] — the old "safe at fresh-session
      *      start since no PRoot is running" assumption was false for
      *      multi-terminal workspaces and Package-Manager-UI execs running
-     *      concurrently with a live terminal. See the F-6 section below.
+     *  concurrently with a live terminal. See the section below.
      *   2. **Partial state in `/var/lib/dpkg/updates/`** (interrupted dpkg
      *      metadata write) and/or in `/var/cache/apt/archives/partial/`
      *      (interrupted apt download). dpkg refuses to proceed without
      *      `dpkg --configure -a` being run first; apt does not run that for
      *      the user — it surfaces as the exact error the user reported.
      *
-     * ## F-6: when lock files may be deleted
+     * when lock files may be deleted
      *
      * The lock-file deletion is gated by [allowLockCleanup]. The caller
      * ([PRootContainerRuntime]) passes true only when its per-workspace
@@ -2008,9 +2333,10 @@ class GuestRootfsInitializer @Inject constructor(
         var freedLocks = 0
         var needsConfigure = false
         var lowFreeSpace = false
+        var locksBusy = false
 
         // ── 1. Stale dpkg lock files ────────────────────────────────────────
-        // F-6 (2026-08-25 audit): deletion is caller-gated. When another live
+        //  (2026-08-25 audit): deletion is caller-gated. When another live
         // guest process for this workspace could legitimately be mid-dpkg (an
         // alive interactive terminal, or an in-flight one-shot exec — the
         // caller's activity registry decides), the lock files are left
@@ -2018,28 +2344,55 @@ class GuestRootfsInitializer @Inject constructor(
         // second dpkg lock a fresh inode and run concurrently against the
         // same database — the exact class of corruption this function exists
         // to repair.
-        if (allowLockCleanup) {
-            for (lockPath in DPKG_LOCK_FILES) {
-                val lock = File(rootfs, lockPath)
-                if (lock.exists()) {
-                    if (lock.delete()) {
+        //
+        // the activity registry is necessary but not
+        // sufficient (it cannot see `startDaemon` daemons, orphaned PRoot
+        // tracees, or a package operation whose terminal already died). The
+        // lock itself is probed: fcntl holder, open file descriptors, and a
+        // same-UID package-manager process associated with this rootfs.
+        // Deletion happens only when every existing lock is positively
+        // stale; LIVE and UNKNOWN preserve it and set [DpkgHealthReport.locksBusy].
+        val existingLocks = DPKG_LOCK_FILES.filter {
+            Files.exists(File(rootfs, it).toPath(), LinkOption.NOFOLLOW_LINKS)
+        }
+        if (existingLocks.isNotEmpty()) {
+            val probe = dpkgLockSafety().probe(rootfs, DPKG_LOCK_FILES)
+            locksBusy = probe.hasLiveHolder || probe.hasUnknown
+            probe.probes
+                .filter { it.state == DpkgLockSafety.LockState.LIVE || it.state == DpkgLockSafety.LockState.UNKNOWN }
+                .forEach { lockProbe ->
+                    val notice = "dpkg lock ${lockProbe.relativePath} preserved (${lockProbe.state}): ${lockProbe.detail}"
+                    Logger.w(TAG, notice)
+                    logEvent(workspaceId, notice)
+                }
+            if (allowLockCleanup && probe.allExistingLocksStale) {
+                // All-or-nothing: a stale sibling must not be deleted while
+                // another lock of the same package transaction is LIVE or
+                // UNKNOWN. dpkg/apt take both; preserving the set is the only
+                // outcome that cannot split a live transaction.
+                probe.probes.forEach { lockProbe ->
+                    if (lockProbe.state != DpkgLockSafety.LockState.STALE) return@forEach
+                    if (dpkgLockSafety().deleteIfStale(rootfs, lockProbe.relativePath)) {
                         freedLocks++
-                        val notice = "removed stale dpkg lock at ${lock.absolutePath}"
+                        val notice = "removed provably-stale dpkg lock at " +
+                            File(rootfs, lockProbe.relativePath).absolutePath
                         Logger.i(TAG, notice)
                         logEvent(workspaceId, notice)
                     } else {
-                        val msg = "Could not remove stale dpkg lock at ${lock.absolutePath}"
+                        locksBusy = true
+                        val msg = "dpkg lock ${lockProbe.relativePath} could not be proven stale at deletion time — preserving"
                         Logger.w(TAG, msg)
-                        logEvent(workspaceId, "lock removal FAILED: $msg")
-                        // Non-fatal: continue. The dpkg --configure -a step below
-                        // will re-emit the same complaint if the lock is real.
+                        logEvent(workspaceId, msg)
                     }
                 }
-            }
-        } else {
-            val present = DPKG_LOCK_FILES.count { File(rootfs, it).exists() }
-            if (present > 0) {
-                val notice = "preserving $present dpkg lock file(s): another live guest process for " +
+            } else if (allowLockCleanup) {
+                locksBusy = true
+                val notice = "preserving ${existingLocks.size} dpkg lock file(s) for $workspaceId: " +
+                    "not every lock is provably stale (RFS-001) — recovery deferred"
+                Logger.i(TAG, notice)
+                logEvent(workspaceId, notice)
+            } else {
+                val notice = "preserving ${existingLocks.size} dpkg lock file(s): another live guest process for " +
                     "$workspaceId may be using dpkg (F-6) — stale-lock recovery deferred"
                 Logger.i(TAG, notice)
                 logEvent(workspaceId, notice)
@@ -2051,7 +2404,9 @@ class GuestRootfsInitializer @Inject constructor(
         // directory after a process death means a transaction was interrupted
         // mid-write, and dpkg refuses to proceed without `dpkg --configure -a`.
         val updatesDir = File(rootfs, DPKG_UPDATES_DIR)
-        if (updatesDir.isDirectory && updatesDir.list()?.isNotEmpty() == true) {
+        if (Files.isDirectory(updatesDir.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            updatesDir.list()?.isNotEmpty() == true
+        ) {
             needsConfigure = true
             val notice = "partial dpkg state detected at ${updatesDir.absolutePath} — caller should run dpkg --configure -a"
             Logger.w(TAG, notice)
@@ -2065,7 +2420,9 @@ class GuestRootfsInitializer @Inject constructor(
         // also indicates apt was killed mid-transaction, which usually means
         // dpkg was also in a partial state.
         val partialDir = File(rootfs, APT_PARTIAL_DIR)
-        if (partialDir.isDirectory && partialDir.list()?.isNotEmpty() == true) {
+        if (Files.isDirectory(partialDir.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            partialDir.list()?.isNotEmpty() == true
+        ) {
             needsConfigure = true
             val notice = "partial apt download state at ${partialDir.absolutePath} — caller should run dpkg --configure -a"
             Logger.w(TAG, notice)
@@ -2091,7 +2448,8 @@ class GuestRootfsInitializer @Inject constructor(
         return DpkgHealthReport(
             needsConfigure = needsConfigure,
             freedLocks = freedLocks,
-            lowFreeSpace = lowFreeSpace
+            lowFreeSpace = lowFreeSpace,
+            locksBusy = locksBusy
         )
     }
 
@@ -2126,24 +2484,37 @@ class GuestRootfsInitializer @Inject constructor(
      * secret and guests may read it.
      */
     fun ensureAptLockWait(rootfs: File, workspaceId: String): String? {
-        val aptConfDir = File(rootfs, APT_CONF_DIR)
-        if (!aptConfDir.isDirectory) return null // not an apt-based image — nothing to do
+        val aptConfResolution = RootfsPathGuard.resolveGuestPath(
+            rootfs = rootfs,
+            guestPath = "/$APT_CONF_DIR",
+            rejectDotDot = true,
+            allowFinalSymlink = false
+        )
+        if (aptConfResolution !is RootfsPathGuard.Resolution.Inside ||
+            !aptConfResolution.existed || !aptConfResolution.isDirectory
+        ) {
+            return null // not an apt-based image (or /etc/apt is a link) — nothing to do
+        }
         return try {
-            val target = File(aptConfDir, APT_LOCK_WAIT_CONF)
-            if (!target.isFile || !target.readBytes().contentEquals(APT_LOCK_WAIT_CONF_BYTES)) {
-                val tmp = File(aptConfDir, "$APT_LOCK_WAIT_CONF.tmp")
-                tmp.writeBytes(APT_LOCK_WAIT_CONF_BYTES)
-                if (!tmp.renameTo(target)) {
-                    target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.delete()
-                        return "Could not install apt lock-wait config at ${target.absolutePath}"
-                    }
+            val target = File(aptConfResolution.resolvedPath.toFile(), APT_LOCK_WAIT_CONF)
+            val current = if (isRegularNoFollow(target)) {
+                runCatching { target.readBytes() }.getOrNull()
+            } else {
+                null
+            }
+            if (current == null || !current.contentEquals(APT_LOCK_WAIT_CONF_BYTES)) {
+                when (val written = writeManagedFile(
+                    rootfs = rootfs,
+                    file = target,
+                    bytes = APT_LOCK_WAIT_CONF_BYTES,
+                    permissions = RootfsSafeWriter.DEFAULT_FILE_PERMISSIONS,
+                    replaceSymlink = true
+                )) {
+                    is RootfsSafeWriter.WriteResult.Written,
+                    is RootfsSafeWriter.WriteResult.Unchanged -> Unit
+                    is RootfsSafeWriter.WriteResult.Failed ->
+                        return "Could not install apt lock-wait config at ${target.absolutePath}: ${written.reason}"
                 }
-                java.nio.file.Files.setPosixFilePermissions(
-                    target.toPath(),
-                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--")
-                )
                 logDebugEvent(workspaceId, "apt lock-wait config installed (${target.absolutePath})")
             }
             null
@@ -2156,8 +2527,8 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * Outcome of [ensureDpkgHealthy]. All four fields are independent: a
-     * healthy workspace has all four at their defaults; an unhealthy one
+     * Outcome of [ensureDpkgHealthy]. All five fields are independent: a
+     * healthy workspace has all five at their defaults; an unhealthy one
      * surfaces exactly the failures its caller needs to act on.
      */
     data class DpkgHealthReport(
@@ -2179,11 +2550,21 @@ class GuestRootfsInitializer @Inject constructor(
          * [LOW_FREE_SPACE_BYTES]. The caller cannot fix this from inside the
          * guest — it can only surface the warning to the user.
          */
-        val lowFreeSpace: Boolean
+        val lowFreeSpace: Boolean,
+        /**
+         * true when at least one dpkg lock is held by a
+         * live process, or its ownership could not be determined (missing
+         * `/proc`, unreadable fd table, symlink/non-regular lock path). A
+         * caller must not start `dpkg --configure -a` recovery while this is
+         * true, even when its own activity registry says the workspace is
+         * idle: the registry cannot see daemons, orphans, or processes that
+         * outlived their terminal.
+         */
+        val locksBusy: Boolean = false
     )
 
     /**
-     * Phase 2E-2 steady-state gate. True only when [target] is, WITHOUT
+     *  steady-state gate. True only when [target] is, WITHOUT
      * following symlinks, a real directory whose full mode is exactly 01777
      * (`S_IFDIR` type bits + 07777 permission/sticky bits) — the exact state
      * the ensure bodies below produce. Everything else (missing path, symlink,
@@ -2201,7 +2582,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * Phase 3 no-follow type gate: true only when [path] is a REAL directory,
+     *  no-follow type gate: true only when [path] is a REAL directory,
      * never a symlink to one. Used immediately before (and, for `/tmp`, after)
      * the host-side `chmod` spawn so the mode change cannot be redirected
      * through a link.
@@ -2265,41 +2646,45 @@ class GuestRootfsInitializer @Inject constructor(
         val env = bootstrapManager.processEnv()
         Logger.i(TAG, "guest /tmp chmod: exe=${chmod.absolutePath} exists=${chmod.exists()} argv=1777 ${target.absolutePath}")
         return try {
-            val pb = ProcessBuilder(chmod.absolutePath, "1777", target.absolutePath)
-                .redirectErrorStream(true)
-            // §1.49 shape: full-replacement env from the single source.
-            pb.environment().clear()
-            pb.environment().putAll(env)
-            val process = pb.start()
-            val reader = Executors.newSingleThreadExecutor()
-            try {
-                val outputFuture = reader.submit<String> {
-                    try {
-                        process.inputStream.bufferedReader().use { it.readText().trim() }
-                    } catch (_: Exception) {
-                        ""
-                    }
-                }
-                val completed = process.waitFor(CHMOD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                if (!completed) {
-                    process.destroyForcibly()
-                    val output = try { outputFuture.get(5, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                    Logger.w(TAG, "guest /tmp chmod timed out after $CHMOD_TIMEOUT_SECONDS s (workspace $workspaceId)")
-                    ChmodResult(success = false, elapsedMs = System.currentTimeMillis() - startedAt, output = output, timedOut = true)
+            // full-replacement env from the single source, the
+            // same 30 s bound and the same merged-output read as the old
+            // ProcessBuilder block.
+            val result = processRunner.runAndWait(
+                ProcessSpec(
+                    argv = listOf(chmod.absolutePath, "1777", target.absolutePath),
+                    env = env,
+                    timeout = Duration.ofSeconds(CHMOD_TIMEOUT_SECONDS),
+                    mergeErrorStream = true,
+                    capture = OutputCapture.TAIL,
+                    purpose = "guest-tmp-chmod"
+                )
+            )
+            val output = result.stdout.trim()
+            if (result.startFailure != null) {
+                Logger.e(TAG, "guest /tmp chmod START FAILED (${chmod.absolutePath}): ${result.startFailure}")
+                ChmodResult(
+                    success = false,
+                    elapsedMs = System.currentTimeMillis() - startedAt,
+                    startError = result.startFailureDescription
+                )
+            } else if (result.timedOut) {
+                Logger.w(TAG, "guest /tmp chmod timed out after $CHMOD_TIMEOUT_SECONDS s (workspace $workspaceId)")
+                ChmodResult(
+                    success = false,
+                    elapsedMs = System.currentTimeMillis() - startedAt,
+                    output = output,
+                    timedOut = true
+                )
+            } else {
+                val exitCode = result.exitCode
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (exitCode != 0) {
+                    Logger.w(TAG, "guest /tmp chmod failed exit=$exitCode elapsed=${elapsed}ms output='${output.take(256)}'")
+                    ChmodResult(success = false, exitCode = exitCode, elapsedMs = elapsed, output = output)
                 } else {
-                    val output = try { outputFuture.get(5, TimeUnit.SECONDS) } catch (_: Exception) { "" }
-                    val exitCode = process.exitValue()
-                    val elapsed = System.currentTimeMillis() - startedAt
-                    if (exitCode != 0) {
-                        Logger.w(TAG, "guest /tmp chmod failed exit=$exitCode elapsed=${elapsed}ms output='${output.take(256)}'")
-                        ChmodResult(success = false, exitCode = exitCode, elapsedMs = elapsed, output = output)
-                    } else {
-                        Logger.i(TAG, "guest /tmp chmod ok exit=0 elapsed=${elapsed}ms")
-                        ChmodResult(success = true, exitCode = 0, elapsedMs = elapsed, output = output)
-                    }
+                    Logger.i(TAG, "guest /tmp chmod ok exit=0 elapsed=${elapsed}ms")
+                    ChmodResult(success = true, exitCode = 0, elapsedMs = elapsed, output = output)
                 }
-            } finally {
-                reader.shutdownNow()
             }
         } catch (e: Exception) {
             Logger.e(TAG, "guest /tmp chmod START FAILED (${chmod.absolutePath}): ${e.message}", e)
@@ -2339,7 +2724,7 @@ class GuestRootfsInitializer @Inject constructor(
     }
 
     /**
-     * UI/UX Phase 7: the same append, but only while debug capture is on.
+     * UI/UX: the same append, but only while debug capture is on.
      *
      * Reserved for the routine-success line. Every *failure* and every *repair*
      * keeps using [logEvent] unconditionally, because those are the entries that
@@ -2375,6 +2760,9 @@ class GuestRootfsInitializer @Inject constructor(
         /** `.linexa` marker directory/file inside the rootfs (sibling of first-boot's marker). */
         private const val LEGACY_MIGRATION_MARKER_DIR = ".linexa"
         private const val LEGACY_MIGRATION_MARKER_FILE = "home-migration-tiny.done"
+
+        /** recursion bound for the no-follow `/etc/skel` copy. */
+        private const val MAX_SKEL_DEPTH = 12
 
         /**
          * The legacy guest home the project used before /home/linexa became
@@ -2417,7 +2805,7 @@ class GuestRootfsInitializer @Inject constructor(
 # Interpreter note (2026-09-01 second-pass review): the shebang MUST be the
 # guest-native /bin/sh. PRoot resolves a script's interpreter INSIDE the
 # rootfs; /system is deliberately not bound into guests (see
-# PRootLauncher §1.190), so the earlier /system/bin/sh shebang pointed at a
+# PRootLauncher), so the earlier /system/bin/sh shebang pointed at a
 # path that exists only on the Android host — every guest exec of this
 # helper failed with "No such file or directory" before a single line ran.
 CONF=/run/linexa/hostinfo.conf
@@ -2680,7 +3068,7 @@ exec "«helper" "«@"
 # in the root-emulated context, not because this script lied.
 #
 # Interactive shells are deliberately refused from a user session: the
-# mailbox has no stdin forwarding. Use Apps → Root shell for that.
+# mailbox has no stdin forwarding. Use Recent Sessions → Root shell for that.
 # ─────────────────────────────────────────────────────────────────────
 set -u
 
@@ -2702,7 +3090,7 @@ usage: sudo [options] command [args...]
 
 Linexa's sudo runs a non-interactive command in the workspace's
 root-emulated execution context. Options that ask for an interactive
-session (-i, -s) use Apps → Root shell instead. Switching to a
+session (-i, -s) use Recent Sessions → Root shell instead. Switching to a
 non-root user (-u, -g) is not supported by proot.
 USAGE
 }
@@ -2775,13 +3163,13 @@ while [ "«#" -gt 0 ]; do
       no_command_ok=1; shift ;;
     -l|--list)
       printf '%s\n' 'linexa: sudo is the workspace root bridge; there is no sudoers policy to list.'
-      printf '%s\n' 'linexa: use Apps → Root shell for an interactive uid-0 session.'
+      printf '%s\n' 'linexa: use Recent Sessions → Root shell for an interactive uid-0 session.'
       exit 0 ;;
     -h|--help) usage; exit 0 ;;
     -V|--version)
       printf '%s\n' 'Linexa sudo (proot root bridge) 1.0'
       exit 0 ;;
-    -*) say_err "unsupported option '«1'"; say_err "run this command from Apps → Root shell if it needs interactive sudo semantics"; exit 1 ;;
+    -*) say_err "unsupported option '«1'"; say_err "run this command from Recent Sessions → Root shell if it needs interactive sudo semantics"; exit 1 ;;
     *) break ;;
   esac
 done
@@ -2795,12 +3183,12 @@ is_root_identity() {
 
 if [ -n "«user" ] && ! is_root_identity "«user"; then
   say_err "cannot switch to user '«user': a proot workspace only offers the emulated root context"
-  say_err "use Apps → Root shell if you need an interactive root session"
+  say_err "use Recent Sessions → Root shell if you need an interactive root session"
   exit 1
 fi
 if [ -n "«group" ] && ! is_root_identity "«group"; then
   say_err "cannot switch to group '«group': a proot workspace only offers the emulated root context"
-  say_err "use Apps → Root shell if you need an interactive root session"
+  say_err "use Recent Sessions → Root shell if you need an interactive root session"
   exit 1
 fi
 
@@ -2828,7 +3216,7 @@ if [ "«#" -eq 0 ]; then
 fi
 if [ "«want_shell" = 1 ]; then
   say_err "an interactive root shell cannot run through the non-interactive root bridge"
-  say_err "open Apps → Root shell for an interactive uid-0 session, or run 'sudo <command>'"
+  say_err "open Recent Sessions → Root shell for an interactive uid-0 session, or run 'sudo <command>'"
   exit 1
 fi
 
@@ -2854,7 +3242,7 @@ fi
 
 if [ ! -r "«MARKER" ]; then
   say_err "the root bridge is not running for this workspace"
-  say_err "open Apps → Root shell to run privileged commands, or restart the workspace and retry"
+  say_err "open Recent Sessions → Root shell to run privileged commands, or restart the workspace and retry"
   exit 1
 fi
 if ! head -n 1 "«MARKER" 2>/dev/null | grep -q '^linexa-root-bridge v1«'; then
@@ -2862,7 +3250,7 @@ if ! head -n 1 "«MARKER" 2>/dev/null | grep -q '^linexa-root-bridge v1«'; then
   say_err "update Linexa, restart the workspace and retry"
   exit 1
 fi
-# F-035: the bridge regenerates this token on every start. Echoing it in the
+# the bridge regenerates this token on every start. Echoing it in the
 # request rejects directories left over from an earlier session (or written
 # without reading the marker) instead of executing them.
 bridge_token=«(sed -n 's/^token=//p' "«MARKER" 2>/dev/null | head -n 1)
@@ -2896,7 +3284,7 @@ while [ ! -f "«reqdir/claimed" ]; do
   ticks=«((ticks + 1))
   if [ "«ticks" -ge "«PROTOCOL_WAIT_TICKS" ]; then
     say_err "the root bridge did not accept the request within 15 seconds"
-    say_err "open Apps → Root shell to run privileged commands, or restart the workspace and retry"
+    say_err "open Recent Sessions → Root shell to run privileged commands, or restart the workspace and retry"
     exit "«BRIDGE_ERROR"
   fi
   sleep 0.1 2>/dev/null || sleep 1
@@ -2923,7 +3311,7 @@ while :; do
   fi
   if [ ! -f "«MARKER" ]; then
     say_err "the root bridge stopped before the command finished (the workspace was closed)"
-    say_err "open Apps → Root shell to run privileged commands, or restart the workspace and retry"
+    say_err "open Recent Sessions → Root shell to run privileged commands, or restart the workspace and retry"
     exit "«BRIDGE_ERROR"
   fi
   beat=«(cat "«HEARTBEAT" 2>/dev/null || echo '')
@@ -2934,7 +3322,7 @@ while :; do
       beat_since=«now
     elif [ -n "«beat_since" ] && [ «((now - beat_since)) -ge "«HEARTBEAT_TIMEOUT" ]; then
       say_err "the root bridge stopped responding (the Linexa app may have been restarted)"
-      say_err "open Apps → Root shell to run privileged commands, or restart the workspace and retry"
+      say_err "open Recent Sessions → Root shell to run privileged commands, or restart the workspace and retry"
       exit "«BRIDGE_ERROR"
     fi
   fi
@@ -3002,7 +3390,7 @@ until you edit it). Your HOME (`~`) still points at the account home.
         /** Maximum time in seconds to wait for the `chmod 1777` applet run. */
         private const val CHMOD_TIMEOUT_SECONDS = 30L
 
-        /** Per-workspace persistent log for rootfs-init events (§1.80). */
+        /** Per-workspace persistent log for rootfs-init events. */
         private const val LOG_FILE = "rootfs-init.log"
 
         // ── LX-1 guest supplementary-group reconciliation constants ────────
@@ -3017,7 +3405,7 @@ until you edit it). Your HOME (`~`) still points at the account home.
         /** Maximum time in seconds to wait for one `id` applet run. */
         private const val GROUP_ID_TIMEOUT_SECONDS = 30L
 
-        // ── dpkg-health constants (Phase 6b bug-fix) ───────────────────────
+        // ── dpkg-health constants (bug-fix) ───────────────────────
 
         /**
          * Stale lock files [ensureDpkgHealthy] deletes at fresh-session start.
@@ -3066,7 +3454,7 @@ until you edit it). Your HOME (`~`) still points at the account home.
          */
         private const val LOW_FREE_SPACE_BYTES = 100L * 1024 * 1024
 
-        // ── R-6 (2026-08-26 runtime parity audit) ─────────────────────────
+        // ── (2026-08-26 runtime parity audit) ─────────────────────────
         //
         // Snapshot contents for the /proc bind-over files. See
         // [ensureProcSnapshots] for the rationale. Each value is the

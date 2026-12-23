@@ -62,6 +62,14 @@ class ShortcutPinsViewModel @Inject constructor(
         mutate { it.withFavorite(shortcutId, !it.isFavorite(shortcutId)) }
     }
 
+    /**
+     * Toggles [shortcutId]'s hidden state ("Hide from catalog" / "Show in
+     * catalog"). Hiding never changes the install state or deletes app data.
+     */
+    fun toggleHidden(shortcutId: String) {
+        mutate { it.withHidden(shortcutId, !it.isHidden(shortcutId)) }
+    }
+
     private fun mutate(transform: (ShortcutPins) -> ShortcutPins) {
         val ws = workspaceId ?: run {
             Logger.w(TAG, "pins mutation ignored: no workspace attached")

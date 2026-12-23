@@ -32,7 +32,7 @@ import java.nio.file.attribute.PosixFilePermission
  * The tree is being removed, so no installed file can observe the widened
  * mode and nothing outside [this] is touched.
  *
- * ## Symlink safety (RF-020)
+ * ## Symlink safety
  *
  * Kotlin's `deleteRecursively()` walks with `File.isDirectory`/`listFiles`,
  * which resolve symlinks; a guest- or archive-authored directory link would

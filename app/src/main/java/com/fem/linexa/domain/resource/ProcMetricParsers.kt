@@ -2,7 +2,7 @@ package com.fem.linexa.domain.resource
 
 /**
  * Pure parsers for the `/proc` files the workspace performance panel reads
- * (UI/UX Phase 5B).
+ * (UI/UX).
  *
  * These are separated from the sampler that reads the filesystem for one
  * reason: every one of them is a **text format with a trap in it**, and a trap
@@ -119,7 +119,7 @@ object ProcMetricParsers {
      * THIS is the number `nproc` reports — the scheduler-enforced subset —
      * not `_SC_NPROCESSORS_CONF`. On cpuset-restricted Android devices the
      * app (and therefore every PRoot child) is granted fewer cores than are
-     * configured; surfacing that fact separately is the Phase 2 decision.
+     * configured; surfacing that fact separately is the decision.
      * Null when the line is missing or malformed (unknown ≠ empty-set:
      * callers fall back to "all configured cores" rather than assuming a
      * restriction nobody measured).
@@ -211,7 +211,7 @@ object ProcMetricParsers {
      * This is how the process tree is discovered. The obvious alternative,
      * `/proc/<pid>/task/<tid>/children`, requires `CONFIG_PROC_CHILDREN` and is
      * **absent on the Android kernels this app targets** — verified missing on a
-     * 6.6 android15 kernel during Phase 5B. The previous implementation read it
+     * 6.6 android15 kernel during. The previous implementation read it
      * unconditionally inside a `catch (_: Exception) { null }`, so on every such
      * device the walk silently found no children and the panel reported only the
      * `proot` supervisor's own CPU time while the guest did the work.

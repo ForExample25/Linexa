@@ -46,3 +46,24 @@ internal fun phantomLimitDescriptionText(
 
 internal fun phantomLimitShowsRuntimeCaveat(status: PhantomLimitStatus): Boolean =
     status == PhantomLimitStatus.MONITORING_ON || status == PhantomLimitStatus.MONITORING_OFF
+
+/**
+ * the per-workspace value at which raising the cap deserves a phantom
+ * warning. `7` is the first setting above the conservative default `5` at
+ * which several independent PRoot trees per workspace, multiplied by several
+ * workspaces, can plausibly reach the OS phantom-process budget that the P0
+ * baseline could not read reliably. It is an advisory threshold, not a runtime
+ * limit — the runtime ceiling remains [com.fem.linexa.domain.runtime.TerminalLimits.GLOBAL_CEILING].
+ */
+internal const val PHANTOM_WARNING_MIN_TERMINALS = 7
+
+/**
+ * Whether the Settings screen must show the non-blocking phantom warning:
+ * Android 12 (API 31) is where the platform starts limiting phantom processes,
+ * and only a cap of [PHANTOM_WARNING_MIN_TERMINALS] or more is worth warning
+ * about. The check takes `sdkInt` as a parameter so the JVM tests can pin both
+ * sides of every boundary without an Android device.
+ */
+internal fun showsTerminalLimitPhantomWarning(sdkInt: Int, terminalLimit: Int): Boolean =
+    sdkInt >= PhantomLimitPolicy.PHANTOM_MONITOR_API &&
+        terminalLimit >= PHANTOM_WARNING_MIN_TERMINALS

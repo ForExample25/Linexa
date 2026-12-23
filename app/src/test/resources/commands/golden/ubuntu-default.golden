@@ -1,0 +1,99 @@
+# linexa resolved-catalog golden v1
+# distro=ubuntu version=default
+# generated from app/src/main/assets/commands/quick_commands.yaml
+category	id=system	name=System	description=Package database and system information operations.
+  action	id=update-upgrade	name=Check for updates and upgrade	description=apt-get update, then upgrade with noninteractive conffile handling.	icon=refresh	kind=update	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" upgrade
+  action	id=full-upgrade	name=Full upgrade (dist-upgrade)	description=Also removes or replaces packages when required to complete the upgrade.	icon=refresh	kind=update	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" full-upgrade
+  action	id=clean-package-cache	name=Clean package manager cache	description=Removes downloaded .deb archives and stale package lists.	icon=delete	command=apt-get clean && rm -rf /var/lib/apt/lists/*
+  action	id=autoremove	name=Autoremove unused packages	description=Removes packages that were auto-installed as dependencies and are no longer needed.	icon=delete	command=apt-get autoremove --purge -y
+  action	id=fix-dpkg	name=Fix interrupted packages (dpkg)	description=Configures any packages left half-installed by an interrupted operation.	icon=settings	kind=check	command=dpkg --configure -a
+  action	id=system-info	name=View system info	description=CPU and memory overview, plus the Android host feed when available.	icon=info	kind=check	command=echo '--- CPU ---'; lscpu | head -12; echo '--- MEMORY ---'; free -h; echo '--- LINEXA FEED ---'; linexa-hostinfo 2>/dev/null || echo 'linexa-hostinfo feed not available'
+  action	id=disk-usage	name=Disk usage	description=Filesystem usage of the workspace.	icon=storage	kind=check	command=df -h
+  action	id=clear-screen	name=Clear screen	description=Clears the terminal display.	command=clear
+category	id=software-management	name=Software Management	description=Install or remove desktop applications and developer tools from Ubuntu's archive.
+  application	id=libreoffice	name=LibreOffice	description=The full LibreOffice suite from Ubuntu's archive (large download).
+    action	id=libreoffice-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y libreoffice
+    action	id=libreoffice-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y libreoffice*
+  application	id=gimp	name=GIMP	description=GNU Image Manipulation Program.
+    action	id=gimp-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y gimp
+    action	id=gimp-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y gimp
+  application	id=krita	name=Krita	description=Digital painting application (disable GPU acceleration for smoother operation under proot).
+    action	id=krita-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y krita krita-l10n
+    action	id=krita-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y krita krita-l10n
+  application	id=octave	name=Octave	description=Scientific computing environment, a Matlab alternative to a useful extent.
+    action	id=octave-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y octave
+    action	id=octave-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y octave
+  application	id=visual-studio-code	name=Visual Studio Code	description=Installed from Microsoft's arm64 .deb; adds a "Code (no sandbox)" launcher because Electron's sandbox needs user namespaces Android withholds under proot.	meta.arch=aarch64
+    action	id=vscode-install	name=Install	kind=install	command=wget -O /tmp/vscode.deb 'https://aka.ms/linux-arm64-deb' && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y /tmp/vscode.deb && cp /usr/share/applications/code.desktop /usr/share/applications/code-no-sandbox.desktop && sed -i 's/^Name=.*/Name=Code (no sandbox)/' /usr/share/applications/code-no-sandbox.desktop && sed -i 's#Exec=/usr/share/code/code %F#Exec=/usr/share/code/code --no-sandbox %F#g' /usr/share/applications/code-no-sandbox.desktop; rm -f /tmp/vscode.deb
+    action	id=vscode-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y code && rm -f /usr/share/applications/code-no-sandbox.desktop
+  application	id=vlc	name=VLC media player	description=Multimedia player from Ubuntu's archive.
+    action	id=vlc-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y vlc
+    action	id=vlc-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y vlc
+  application	id=thunderbird	name=Thunderbird	description=Mail and calendar client from Ubuntu's archive.
+    action	id=thunderbird-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y thunderbird
+    action	id=thunderbird-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y thunderbird
+category	id=browsers	name=Browsers	description=Web browsers that actually run here — jammy's own firefox/chromium are snap-stubs.
+  application	id=firefox-esr	name=Firefox ESR	description=Firefox ESR from the Mozilla team PPA (jammy's own firefox package is a snap-stub that cannot run here). Adds the PPA, pins it, installs.
+    action	id=firefox-esr-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common && add-apt-repository -y ppa:mozillateam/ppa && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y -t 'o=LP-PPA-mozillateam' firefox-esr
+    action	id=firefox-esr-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y firefox-esr
+category	id=development	name=Development	description=Compilers, build systems and language toolchains from Ubuntu's archive.
+  application	id=build-essential	name=GCC & build tools	description=gcc, g++, make, libc headers and pkg-config.
+    action	id=build-essential-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential pkg-config && gcc --version | head -1
+    action	id=build-essential-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y build-essential pkg-config
+  application	id=cmake	name=CMake
+    action	id=cmake-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y cmake && cmake --version | head -1
+    action	id=cmake-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y cmake
+  application	id=python3	name=Python 3 + pip	description=Ubuntu base ships python3; this ensures pip and venv (22.04 predates PEP 668 enforcement, system-wide pip works).
+    action	id=python3-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3-pip python3-venv && pip3 --version
+    action	id=python3-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y python3-pip python3-venv
+  application	id=nodejs	name=Node.js & npm	description=Node.js from Ubuntu's archive (use nvm for newer releases).
+    action	id=nodejs-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs npm && node --version
+    action	id=nodejs-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y nodejs npm
+  application	id=openjdk	name=Java (OpenJDK)	description=Ubuntu's default JDK, headless.
+    action	id=openjdk-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y default-jdk-headless && java --version
+    action	id=openjdk-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y default-jdk-headless
+  application	id=golang	name=Go
+    action	id=golang-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y golang && go version
+    action	id=golang-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y golang
+  application	id=rust	name=Rust	description=rustc and cargo from Ubuntu's archive.
+    action	id=rust-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y rustc cargo && rustc --version
+    action	id=rust-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y rustc cargo
+  application	id=git	name=Git
+    action	id=git-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y git && git --version
+    action	id=git-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y git
+category	id=networking	name=Networking	description=Diagnostics and transfer tools.
+  application	id=net-tools	name=Network diagnostics	description=ping, dig, traceroute, mtr and classic net-tools.
+    action	id=net-tools-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y iputils-ping dnsutils net-tools traceroute mtr-tiny
+    action	id=net-tools-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y iputils-ping dnsutils net-tools traceroute mtr-tiny
+  application	id=curl-wget	name=curl & wget	description=Command-line HTTP clients.
+    action	id=curl-wget-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y curl wget && curl --version | head -1
+    action	id=curl-wget-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y curl wget
+  application	id=openssh-client	name=SSH client
+    action	id=openssh-client-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-client && ssh -V 2>&1
+    action	id=openssh-client-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y openssh-client
+  action	id=network-info	name=Network info	description=The workspace's addresses and DNS configuration.	kind=check	command=hostname -I; echo; cat /etc/resolv.conf
+category	id=shell-utilities	name=Shell & Utilities	description=Editors, monitors and everyday command-line helpers. Commands verified on Ubuntu 22.04.5.
+  application	id=core-tools	name=Core command-line tools	description=curl, wget, git, nano, htop, zip/unzip, less, man and bash completion.
+    action	id=core-tools-launch	name=Launch	icon=terminal	kind=launch	command=htop
+    action	id=core-tools-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y curl wget git nano htop unzip zip less man-db bash-completion
+    action	id=core-tools-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y curl wget git nano htop unzip zip less man-db bash-completion
+  application	id=htop	name=htop	description=Interactive process viewer (jammy ships 3.0.5).
+    action	id=htop-launch	name=Launch	icon=terminal	kind=launch	command=htop
+    action	id=htop-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y htop
+    action	id=htop-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y htop
+  application	id=vim	name=Vim
+    action	id=vim-launch	name=Launch	icon=terminal	kind=launch	command=vim
+    action	id=vim-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y vim && vim --version | head -1
+    action	id=vim-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y vim
+  application	id=btop	name=btop	description=Modern resource monitor (jammy universe ships 1.2.3).
+    action	id=btop-launch	name=Launch	icon=terminal	kind=launch	command=btop
+    action	id=btop-install	name=Install	kind=install	command=apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y btop && btop --version
+    action	id=btop-remove	name=Uninstall	kind=remove	command=apt-get autoremove --purge -y btop
+category	id=general-system	name=System Tools	description=Portable diagnostics that work on every distribution.
+  action	id=update-system	name=Update System	description=Updates packages via whichever package manager the guest actually ships.	icon=refresh	kind=update	command=if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get upgrade -y; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; elif command -v dnf >/dev/null 2>&1; then dnf upgrade -y; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive update -y; else echo 'no supported package manager found'; fi
+  action	id=system-info	name=System Info	description=Hardware and OS overview.	icon=info	kind=check	command=command -v fastfetch >/dev/null 2>&1 && fastfetch || (echo 'fastfetch is not installed — OS release:'; cat /etc/os-release)
+  action	id=hardware-info	name=Hardware Info	description=CPU cores, clocks and memory from the Android host.	icon=cpu	kind=check	command=(lscpu 2>/dev/null || head -25 /proc/cpuinfo); echo '---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '---'; linexa-hostinfo 2>/dev/null || echo '(host feed unavailable)'
+  action	id=disk-usage	name=Disk Usage	description=Free space per mount.	icon=storage	kind=check	command=df -h --exclude-type=tmpfs --exclude-type=devtmpfs 2>/dev/null || df -h
+  action	id=memory-usage	name=Memory	description=RAM and swap usage.	icon=memory	kind=check	command=free -h 2>/dev/null || head -12 /proc/meminfo
+  action	id=network-info	name=Network Info	description=Interfaces and current IP addresses.	icon=network	kind=check	command=ip -brief address show 2>/dev/null || hostname -I
+  action	id=clear-screen	name=Clear Screen	description=Clears the terminal display.	command=clear

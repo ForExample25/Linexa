@@ -4,7 +4,7 @@ import com.fem.linexa.service.installer.RootFsProbe
 import com.fem.linexa.service.rootfs.ArchiveEntryPath
 
 /**
- * §1.146 — everything the scan pass learned about an archive, expressed in
+ * everything the scan pass learned about an archive, expressed in
  * normalized guest paths.
  *
  * This replaces the fixed five-field `RootFsProbe.Signals` as the *input* to
@@ -45,7 +45,7 @@ data class ArchiveSignals(
 }
 
 /**
- * §1.146 — the outcome of resolving an archive against the profile set: which
+ * the outcome of resolving an archive against the profile set: which
  * profile governs the install, what the archive is, and how confident we are.
  *
  * @param profile the governing profile. Never null — an unrecognized archive
@@ -70,7 +70,7 @@ data class RootFsResolution(
 }
 
 /**
- * §1.146 — resolves an archive to the profile that governs its installation.
+ * resolves an archive to the profile that governs its installation.
  *
  * ## Precedence, and why it is in this order
  *
@@ -88,7 +88,7 @@ data class RootFsResolution(
  * 4. **[GENERIC_PROFILE]**. Nothing matched, so the user's manual selection
  *    stands for *labelling* — but installation still runs the conservative
  *    generic plan rather than Debian's, which is the substantive half of the
- *    fix. Before §1.146 an undetected archive was pushed through the same
+ *  fix. Before an undetected archive was pushed through the same
  *    hardcoded Debian-shaped path regardless.
  *
  * Note what an embedded profile can **not** override: it supplies detection and
@@ -120,15 +120,15 @@ object RootFsProfileResolver {
         ),
         install = listOf(
             InstallStep.ENSURE_TMP,
-            // F-5: POSIX shm is as universal a requirement as /tmp — the
+            // POSIX shm is as universal a requirement as /tmp — the
             // guest /dev is the host's, and no Android host has /dev/shm.
             InstallStep.ENSURE_DEV_SHM,
-            // R-5: /run for pid files, XDG_RUNTIME_DIR, utmp.
+            // /run for pid files, XDG_RUNTIME_DIR, utmp.
             InstallStep.ENSURE_RUN,
-            // R-6: /proc bind-over snapshots so btop/top/vmstat don't
+            // /proc bind-over snapshots so btop/top/vmstat don't
             // refuse to start on Android's hidepid=invisible /proc.
             InstallStep.ENSURE_PROC_SNAPSHOTS,
-            // 2026-08-27 expansion: guest linexa-hostinfo helper (Phase 15).
+            // 2026-08-27 expansion: guest linexa-hostinfo helper.
             InstallStep.ENSURE_HOSTINFO_BIN,
             InstallStep.ANDROID_ACCOUNT_FIXUP,
             InstallStep.SEED_RESOLV_CONF

@@ -3,7 +3,7 @@ package com.fem.linexa.domain.packagemanager
 import kotlinx.coroutines.flow.Flow
 
 /**
- * §1.92 — A package-manager operation the user can run (install/remove/
+ * A package-manager operation the user can run (install/remove
  * update/upgrade/refresh) and the stream of events it produces.
  *
  * [PackageProvider] exposes long-running operations as [Flow]s of
@@ -27,4 +27,10 @@ sealed interface OperationEvent {
 
     /** Operation failed; [message] is a human-readable reason, [output] the captured output. */
     data class Failure(val message: String, val output: String) : OperationEvent
+
+    /** the user cancelled the operation; the process tree is gone. */
+    data class Cancelled(val output: String) : OperationEvent
+
+    /** the operation hit its bounded timeout (not a user cancel). */
+    data class TimedOut(val output: String) : OperationEvent
 }

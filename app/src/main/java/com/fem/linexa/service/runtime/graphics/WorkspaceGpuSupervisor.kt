@@ -10,8 +10,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -22,7 +24,7 @@ import kotlinx.coroutines.sync.withLock
  *
  * ## Why a supervisor, and why the launch path
  *
- * The GPU bridge is a *launch-path* feature like Shared Storage (§1.82), not a
+ * The GPU bridge is a *launch-path* feature like Shared Storage, not a
  * post-launch reconciler step: the guest env (`GALLIUM_DRIVER=virpipe`,
  * `VTEST_SOCKET_NAME`) must be part of the PRoot argv/env, and the server must
  * be confirmed running BEFORE the guest execs anything that could try to use
@@ -30,7 +32,7 @@ import kotlinx.coroutines.sync.withLock
  * (`PRootContainerRuntime.isGpuEnabled`) and this supervisor is consulted by
  * the three launch sites (terminal session, daemon, one-shot exec).
  *
- * ## Determinism contract (mirrors §1.83's daemon supervision)
+ * ## Determinism contract (mirrors 's daemon supervision)
  *
  * - **No auto-restart.** A server that exits unexpectedly is reported Degraded
  *   once and stays down until the next workspace start. An unbounded restart
@@ -48,10 +50,10 @@ import kotlinx.coroutines.sync.withLock
  * - **Full teardown.** [stopFor] destroys the process (term→kill), cancels its
  *   watcher, removes the socket file and forgets the runtime; it is called
  *   from `closeWorkspaceSessions` alongside `stopAllDaemons`.
- * - **Stale-process recovery.** The server is a plain child process; if the
- *   app dies, Android may orphan it. `startupRecoverySweep` calls
- *   [killStaleServers] on every fresh process start, which scans the caller's
- *   own-uid `/proc` for the binary's argv and SIGKILLs matches.
+ * - **Stale-process recovery is not active.** The server is a plain child
+ *   process; if the app dies, Android may orphan it. [killStaleServers] exists
+ *   but nothing calls it: matching by argv is not proof of ownership, and
+ *   EX-2026-12-20-1 keeps it uncalled.
  *
  * ## Binary absence is a Degraded state, not a crash
  *
@@ -77,8 +79,8 @@ class WorkspaceGpuSupervisor(
     private val watcherPollMs: Long = WATCHER_POLL_MS,
 ) {
 
-    /** Health-registry component key for this feature (§6 component vocabulary). */
-    val COMPONENT: String = "gpu"
+    /** Health-registry component key for this feature (component vocabulary). */
+    val COMPONENT: String = VirglHostServer.HEALTH_COMPONENT
 
     private data class GpuRuntime(
         val process: GpuProcess,
@@ -199,10 +201,16 @@ class WorkspaceGpuSupervisor(
         // but a device where it wedges must not hold the launch path forever.
         val deadline = clockMs() + VirglHostServer.SOCKET_WAIT_MS
         var bound = false
-        while (clockMs() < deadline) {
-            if (!process.isAlive) break
-            if (socketFile.exists()) { bound = true; break }
-            delay(SOCKET_POLL_MS)
+        try {
+            while (clockMs() < deadline) {
+                if (!process.isAlive) break
+                if (socketFile.exists()) { bound = true; break }
+                delay(SOCKET_POLL_MS)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Not registered yet, so no later stop would ever find it.
+            terminate(process)
+            throw e
         }
         if (!bound) {
             val detail = if (process.isAlive) {
@@ -211,7 +219,7 @@ class WorkspaceGpuSupervisor(
                 "GPU host server exited before binding its socket (see ${logFile.path})"
             }
             Logger.w(TAG, "$workspaceId: $detail")
-            runCatching { process.destroy() }
+            terminate(process)
             healthRegistry.reportDegraded(workspaceId, COMPONENT, detail)
             runtimeTrace.record(workspaceId, "GPU: server socket wait failed")
             return emptyMap()
@@ -229,7 +237,7 @@ class WorkspaceGpuSupervisor(
         val watcher = scope.launch {
             // Exit watcher: crash detection WITHOUT a restart loop. An
             // unexpected death is reported once; recovery is the next explicit
-            // workspace start, exactly like §1.83's daemon watcher semantics.
+            // workspace start, exactly like 's daemon watcher semantics.
             while (process.isAlive) delay(watcherPollMs)
             if (!stopping.get()) {
                 val detail = "GPU host server exited unexpectedly (guest GL falls back to software)"
@@ -264,7 +272,7 @@ class WorkspaceGpuSupervisor(
         val runtime = runnings.remove(workspaceId) ?: return
         runtime.stopping.set(true)
         runtime.watcher?.cancel()
-        runtime.process.destroy()
+        val exited = terminate(runtime.process)
         try {
             runtime.socketFile.delete()
             if (runtime.socketDir.isDirectory && runtime.socketDir.list().isEmpty()) {
@@ -273,8 +281,38 @@ class WorkspaceGpuSupervisor(
         } catch (e: Exception) {
             Logger.w(TAG, "$workspaceId: GPU socket cleanup failed: ${e.message}")
         }
-        runtimeTrace.record(workspaceId, "GPU: host server stopped")
-        Logger.i(TAG, "$workspaceId: GPU host server stopped")
+        if (exited) {
+            runtimeTrace.record(workspaceId, "GPU: host server stopped")
+            Logger.i(TAG, "$workspaceId: GPU host server stopped")
+        } else {
+            val detail = "GPU host server did not exit after being killed"
+            Logger.w(TAG, "$workspaceId: $detail (pid ${runtime.process.pid()})")
+            healthRegistry.reportDegraded(workspaceId, COMPONENT, detail)
+            runtimeTrace.record(workspaceId, "GPU: host server did not exit")
+        }
+    }
+
+    /**
+     * TERM, a bounded wait, then KILL. False when the process is still alive
+     * afterwards. Not cancellable: a half-cancelled workspace close must not
+     * leave a server running with no owner.
+     */
+    private suspend fun terminate(process: GpuProcess): Boolean = withContext(NonCancellable) {
+        runCatching { process.destroy() }
+        if (awaitExit(process)) {
+            true
+        } else {
+            runCatching { process.destroyForcibly() }
+            awaitExit(process)
+        }
+    }
+
+    private suspend fun awaitExit(process: GpuProcess): Boolean {
+        repeat(STOP_POLLS) {
+            if (!process.isAlive) return true
+            delay(STOP_POLL_MS)
+        }
+        return !process.isAlive
     }
 
     /**
@@ -310,6 +348,8 @@ class WorkspaceGpuSupervisor(
         private const val LOG_FILE_NAME = "gpu-virgl-server.log"
         private const val SOCKET_POLL_MS = 100L
         private const val WATCHER_POLL_MS = 2_000L
+        private const val STOP_POLL_MS = 100L
+        private const val STOP_POLLS = 20
     }
 }
 
@@ -329,8 +369,11 @@ interface GpuProcess {
     /** The host pid, for diagnostics and traces. */
     fun pid(): Int
 
-    /** Best-effort stop; the supervisor never relies on this succeeding. */
+    /** Polite stop request; the supervisor verifies the exit. */
     fun destroy()
+
+    /** Unconditional kill, used when [destroy] is ignored. */
+    fun destroyForcibly() = destroy()
 }
 
 /** Production [GpuProcessFactory] over `ProcessBuilder`. */
@@ -351,6 +394,9 @@ class DefaultGpuProcessFactory : GpuProcessFactory {
             }.getOrDefault(-1)
             override fun destroy() {
                 process.destroy()
+            }
+            override fun destroyForcibly() {
+                process.destroyForcibly()
             }
         }
     }

@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.resource
 
 /**
- * LINEXA-PERF-002: one adjacency walk per root instead of
+ * one adjacency walk per root instead of
  * `ProcessTree.descendantsOf` + a full-list filter per session.
  *
  * The Sessions screen needs, for each terminal's pty pid, the subset of the

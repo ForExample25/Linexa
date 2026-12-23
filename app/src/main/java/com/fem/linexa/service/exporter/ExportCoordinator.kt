@@ -26,7 +26,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * § export: the user-facing RootFS export flow, orchestrated as ONE singleton
+ * the user-facing RootFS export flow, orchestrated as ONE singleton
  * state machine — the exact shape of [com.fem.linexa.service.installer.InstallCoordinator],
  * scaled down to a single long operation (there is no analyze/confirm split:
  * the user has already chosen the destination file by the time this runs).

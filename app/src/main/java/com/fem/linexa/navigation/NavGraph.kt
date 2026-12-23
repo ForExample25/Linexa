@@ -43,6 +43,7 @@ import com.fem.linexa.ui.screens.install.InstallFlowViewModel
 import com.fem.linexa.ui.screens.settings.SettingsScreen
 import com.fem.linexa.ui.screens.settings.TerminalLayoutSettingsScreen
 import com.fem.linexa.ui.screens.settings.TerminalToolbarSettingsScreen
+import com.fem.linexa.ui.screens.settings.WhatsNewScreen
 import com.fem.linexa.ui.screens.workspace.WorkspaceNavGraph
 
 /**
@@ -60,16 +61,21 @@ import com.fem.linexa.ui.screens.workspace.WorkspaceNavGraph
  * Every screen below the tabs is a REAL back-stack entry: Settings →
  * Performance → back lands on Settings, Workspace → Files → back lands on
  * Workspace. There are no "jump home" shortcuts anywhere.
+ *
+ * Leaving a workspace pops ONE entry and lands on whatever opened it
+ * (Workspaces → workspace → back = Workspaces; Activity → workspace → back =
+ * Activity). The install flow is the one deliberate exception: it is only
+ * entered from Workspaces and returns there by route.
  */
 object Routes {
     const val WORKSPACES = "workspaces"
     const val ACTIVITY = "activity"
     const val SETTINGS = "settings"
 
-    const val WORKSPACE = "workspace/{workspaceId}?terminalId={terminalId}"
+    const val WORKSPACE = "workspace/{workspaceId}?terminalId={terminalId}&open={open}"
     const val INSTALL = "install?distroId={distroId}&uri={uri}&name={name}&version={version}"
     const val ABOUT = "about"
-    // UI/UX Phase 3: the standalone Performance Dashboard route was removed —
+    // UI/UX: the standalone Performance Dashboard route was removed
     // Devices & System Information already carries the same live host metrics.
     // No dead navigation path remains.
     const val DEVICE_INFO = "device-info"
@@ -78,10 +84,22 @@ object Routes {
     // to Settings with its scroll position intact.
     const val TERMINAL_LAYOUT = "settings/terminal/recent-sessions"
     const val TERMINAL_TOOLBAR = "settings/terminal/toolbar"
+    // Settings → What's New: the catalog changelog list (and its inline detail
+    // state), a real pushed destination so back returns to Settings intact.
+    const val WHATS_NEW = "settings/whats-new"
 
-    fun workspace(id: String, terminalId: String? = null): String {
+    /**
+     * @param openTarget the Prompt Native command bar's workspace verb
+     *   (`files`, `pkg`, `term`). It is an internal navigation hint, not a deep
+     *   link argument; absent means the normal Shortcuts entry.
+     */
+    fun workspace(id: String, terminalId: String? = null, openTarget: String? = null): String {
         val base = "workspace/${encodeArgument(id)}"
-        return if (terminalId == null) base else "$base?terminalId=${encodeArgument(terminalId)}"
+        val query = buildList {
+            if (terminalId != null) add("terminalId=${encodeArgument(terminalId)}")
+            if (openTarget != null) add("open=${encodeArgument(openTarget)}")
+        }
+        return if (query.isEmpty()) base else "$base?${query.joinToString("&")}"
     }
 
     fun installDistro(distroId: String) = "install?distroId=${encodeArgument(distroId)}"
@@ -89,7 +107,7 @@ object Routes {
         "install?uri=${encodeArgument(uri)}&name=${encodeArgument(name)}&version=${encodeArgument(version)}"
 
     /**
-     * F-030: one encoder for every route argument. It used to be `Uri.encode`
+     * one encoder for every route argument. It used to be `Uri.encode`
      * in some builders and raw interpolation in others (`workspace/$id`), so
      * an id containing `/`, `?`, `&` or a space could change the route shape.
      *
@@ -167,7 +185,10 @@ private val tabExit: AnimatedContentTransitionScope<NavBackStackEntry>.() -> Exi
  */
 @Composable
 fun AppNavGraph(
-    navController: NavHostController
+    navController: NavHostController,
+    /** One-shot path chosen on the Intro's final page; Home opens the pane and clears it. */
+    introPath: com.fem.linexa.ui.screens.intro.IntroPath? = null,
+    onIntroPathHandled: () -> Unit = {}
 ) {
     val config = LocalConfiguration.current
     val isTablet = config.screenWidthDp >= 840
@@ -182,7 +203,7 @@ fun AppNavGraph(
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (isTablet) {
-            // PERF-010 (2026-11-24 continuation): the selected route exists
+            //  (2026-11-24 continuation): the selected route exists
             // only to drive the tablet sidebar. Collecting it at the root made
             // every phone back-stack change recompose this shell and the
             // NavHost for a value no phone UI renders; the collection now
@@ -196,7 +217,7 @@ fun AppNavGraph(
             // list (activity scope so it survives tab switches and pushed
             // destinations).
             //
-            // PERF-002 (performance audit 2026-11-23): created ONLY on tablets.
+            //  (performance audit 2026-11-23): created ONLY on tablets.
             // It used to be created and collected unconditionally, so on a
             // phone — where the sidebar does not exist and nothing read it —
             // every activity ran a second Room collector, a second enrichment
@@ -224,17 +245,35 @@ fun AppNavGraph(
                         .fillMaxHeight()
                 )
                 Box(modifier = Modifier.weight(1f)) {
-                    HavenNavHost(navController = navController)
+                    HavenNavHost(
+                        navController = navController,
+                        introPath = introPath,
+                        onIntroPathHandled = onIntroPathHandled
+                    )
                 }
             }
         } else {
-            HavenNavHost(navController = navController)
+            HavenNavHost(
+                navController = navController,
+                introPath = introPath,
+                onIntroPathHandled = onIntroPathHandled
+            )
         }
     }
 }
 
 @Composable
-private fun HavenNavHost(navController: NavHostController) {
+private fun HavenNavHost(
+    navController: NavHostController,
+    introPath: com.fem.linexa.ui.screens.intro.IntroPath?,
+    onIntroPathHandled: () -> Unit
+) {
+    // One host shell for the whole app: Workspaces and Activity both open it,
+    // so its ViewModel is activity-scoped rather than one per destination.
+    val hostTerminalOwner = requireNotNull(LocalContext.current.findActivity() as? ComponentActivity) {
+        "HavenNavHost requires a ComponentActivity host"
+    }
+
     NavHost(navController = navController, startDestination = Routes.WORKSPACES) {
 
         composable(
@@ -245,16 +284,19 @@ private fun HavenNavHost(navController: NavHostController) {
             popExitTransition = tabExit
         ) {
             WorkspacesScreen(
+                terminalViewModel = hiltViewModel(hostTerminalOwner),
                 onOpenWorkspace = { workspace ->
-                    navController.navigate(Routes.workspace(workspace.id))
+                    navController.navigate(Routes.workspace(workspace.id)) { launchSingleTop = true }
                 },
                 onInstallDistro = { distroId ->
-                    navController.navigate(Routes.installDistro(distroId))
+                    navController.navigate(Routes.installDistro(distroId)) { launchSingleTop = true }
                 },
                 onInstallFile = { uri, name, version ->
-                    navController.navigate(Routes.installFile(uri, name, version))
+                    navController.navigate(Routes.installFile(uri, name, version)) { launchSingleTop = true }
                 },
-                onSelectTab = { navController.navigateHavenTab(it) }
+                onSelectTab = { navController.navigateHavenTab(it) },
+                introPath = introPath,
+                onIntroPathHandled = onIntroPathHandled
             )
         }
 
@@ -266,8 +308,23 @@ private fun HavenNavHost(navController: NavHostController) {
             popExitTransition = tabExit
         ) {
             ActivityScreen(
+                terminalViewModel = hiltViewModel(hostTerminalOwner),
                 onOpenWorkspace = { workspaceId, terminalId ->
-                    navController.navigate(Routes.workspace(workspaceId, terminalId))
+                    navController.navigate(Routes.workspace(workspaceId, terminalId)) { launchSingleTop = true }
+                },
+                onOpenOperation = { operation ->
+                    when (operation.type) {
+                        com.fem.linexa.domain.process.OperationRegistry.Type.ROOTFS_DOWNLOAD,
+                        com.fem.linexa.domain.process.OperationRegistry.Type.ROOTFS_ANALYZE,
+                        com.fem.linexa.domain.process.OperationRegistry.Type.ROOTFS_INSTALL,
+                        com.fem.linexa.domain.process.OperationRegistry.Type.ROOTFS_IMPORT ->
+                            // The install screen attaches to the active flow
+                            // instead of starting a new request.
+                            navController.navigate(Routes.INSTALL) { launchSingleTop = true }
+                        else -> operation.workspaceId?.let { workspaceId ->
+                            navController.navigate(Routes.workspace(workspaceId)) { launchSingleTop = true }
+                        }
+                    }
                 },
                 onSelectTab = { navController.navigateHavenTab(it) }
             )
@@ -281,10 +338,11 @@ private fun HavenNavHost(navController: NavHostController) {
             popExitTransition = tabExit
         ) {
             SettingsScreen(
-                onOpenAbout = { navController.navigate(Routes.ABOUT) },
-                onOpenDeviceInfo = { navController.navigate(Routes.DEVICE_INFO) },
-                onOpenTerminalLayout = { navController.navigate(Routes.TERMINAL_LAYOUT) },
-                onOpenTerminalToolbar = { navController.navigate(Routes.TERMINAL_TOOLBAR) },
+                onOpenAbout = { navController.navigate(Routes.ABOUT) { launchSingleTop = true } },
+                onOpenDeviceInfo = { navController.navigate(Routes.DEVICE_INFO) { launchSingleTop = true } },
+                onOpenTerminalLayout = { navController.navigate(Routes.TERMINAL_LAYOUT) { launchSingleTop = true } },
+                onOpenTerminalToolbar = { navController.navigate(Routes.TERMINAL_TOOLBAR) { launchSingleTop = true } },
+                onOpenWhatsNew = { navController.navigate(Routes.WHATS_NEW) { launchSingleTop = true } },
                 onSelectTab = { navController.navigateHavenTab(it) }
             )
         }
@@ -297,16 +355,20 @@ private fun HavenNavHost(navController: NavHostController) {
             TerminalToolbarSettingsScreen(onBack = { navController.popBackStack() })
         }
 
+        composable(Routes.WHATS_NEW) {
+            WhatsNewScreen(onBack = { navController.popBackStack() })
+        }
+
         composable(Routes.ABOUT) {
             AboutScreen(onBack = { navController.popBackStack() })
         }
 
-        // UI/UX Phase 3: the PERFORMANCE destination was removed (redundant
+        // UI/UX: the PERFORMANCE destination was removed (redundant
         // with Devices & System Information); no dead navigation path remains.
 
         // 2026-08-27 (device-info UI track): visible-lifetime sampling
         // starts/stops with the destination; back returns to Settings.
-        // P0-5 (2026-11-23): "visible" now means lifecycle-visible, not merely
+        //  (2026-11-23): "visible" now means lifecycle-visible, not merely
         // composed — nav destinations stay composed while the app is
         // backgrounded, so the /proc poller used to keep running off-screen.
         composable(Routes.DEVICE_INFO) {
@@ -331,21 +393,33 @@ private fun HavenNavHost(navController: NavHostController) {
                 navArgument(InstallFlowViewModel.ARG_URI) { type = NavType.StringType; nullable = true; defaultValue = null },
                 navArgument(InstallFlowViewModel.ARG_NAME) { type = NavType.StringType; nullable = true; defaultValue = null },
                 navArgument(InstallFlowViewModel.ARG_VERSION) { type = NavType.StringType; nullable = true; defaultValue = null }
+            ),
+            // Tapping the download notification opens the install flow for
+            // that distro. The pattern is intentional: the other query args
+            // stay optional, so this link only fills `distroId`.
+            deepLinks = listOf(
+                navDeepLink {
+                    uriPattern = "${RuntimeNotificationContent.DEEP_LINK_SCHEME}://install?distroId={distroId}"
+                }
             )
         ) {
+            // Completion and the post-commit diagnostics hand-off both land on
+            // the workspace route; keep one NAV-01 entry for the install flow.
+            val openWorkspace = { workspaceId: String ->
+                navController.navigate(Routes.workspace(workspaceId)) {
+                    popUpTo(Routes.WORKSPACES)
+                }
+            }
             InstallFlowScreen(
                 onBack = { navController.popBackStack(Routes.WORKSPACES, inclusive = false) },
-                onInstalled = {
-                    // Return to the workspace LIST after a completed install —
-                    // the freshly installed workspace appears there (Room
-                    // observeAll() auto-refreshes). Do not auto-launch.
+                // Completion is explicit: the user chooses Open workspace and
+                // lands in the freshly verified environment.
+                onOpenWorkspace = openWorkspace,
+                onFinish = {
+                    // Return to the workspace LIST without auto-launching.
                     navController.popBackStack(Routes.WORKSPACES, inclusive = false)
                 },
-                onViewDiagnostics = { workspaceId ->
-                    navController.navigate(Routes.workspace(workspaceId)) {
-                        popUpTo(Routes.WORKSPACES)
-                    }
-                }
+                onViewDiagnostics = openWorkspace
             )
         }
 
@@ -353,7 +427,8 @@ private fun HavenNavHost(navController: NavHostController) {
             route = Routes.WORKSPACE,
             arguments = listOf(
                 navArgument("workspaceId") { type = NavType.StringType },
-                navArgument("terminalId") { type = NavType.StringType; nullable = true; defaultValue = null }
+                navArgument("terminalId") { type = NavType.StringType; nullable = true; defaultValue = null },
+                navArgument("open") { type = NavType.StringType; nullable = true; defaultValue = null }
             ),
             deepLinks = listOf(
                 navDeepLink { uriPattern = "${RuntimeNotificationContent.DEEP_LINK_SCHEME}://workspace/{workspaceId}" },
@@ -362,13 +437,18 @@ private fun HavenNavHost(navController: NavHostController) {
         ) { backStackEntry ->
             val workspaceId = backStackEntry.arguments?.getString("workspaceId") ?: return@composable
             val requestedTerminalId = backStackEntry.arguments?.getString("terminalId")
+            val requestedOpen = backStackEntry.arguments?.getString("open")
             val workspaceNavController = androidx.navigation.compose.rememberNavController()
 
             WorkspaceNavGraph(
                 workspaceId = workspaceId,
                 requestedTerminalId = requestedTerminalId,
+                requestedOpen = requestedOpen,
                 navController = workspaceNavController,
-                onBack = { navController.popBackStack(Routes.WORKSPACES, inclusive = false) }
+                //  (LNX038-NAV-02): leave to the entry the user actually
+                // came from (Workspaces, Activity, …), not a hardcoded tab.
+                // Idempotent; see WorkspaceExit.kt.
+                onBack = { navController.leaveWorkspace() },
             )
         }
     }

@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * §1.147 — wrapper-directory detection.
+ * wrapper-directory detection.
  *
  * The rule this pins is intentionally conservative because both failure
  * directions are expensive: stripping a component that is not a wrapper

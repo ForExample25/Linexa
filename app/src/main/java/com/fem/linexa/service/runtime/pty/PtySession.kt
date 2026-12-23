@@ -5,7 +5,7 @@ import com.fem.linexa.domain.terminal.TerminalPreview
 import kotlinx.coroutines.flow.SharedFlow
 
 /**
- * A real, allocated pseudo-terminal bound to one child process (§1.20).
+ * A real, allocated pseudo-terminal bound to one child process.
  *
  * This is the seam that keeps the rest of Linexa from depending on any
  * specific terminal-emulation library. [TermuxPtySession] is the only
@@ -97,18 +97,20 @@ interface PtySession {
     /**
      * A plain-text snapshot of the current screen + scrollback transcript.
      *
-     * **Diagnostics, not rendering.** The single production caller is
-     * [com.fem.linexa.service.runtime.WorkspaceSessionSupervisor] (§1.76),
-     * which reads it when the pty child is already dead at open so the guest's
-     * own failure output becomes the surfaced error reason. Display goes
-     * through `RealTerminalView`, which reads the emulator's screen state
-     * directly and never calls this.
+     * **Diagnostics, not rendering.** It has no production caller outside
+     * `service/runtime/pty`: the real backend's own session-finish diagnostic
+     * ([TermuxPtySession]'s private `transcriptTail`) reads it to log a
+     * redacted output tail. Workspace start no longer reads it — Part 16.2
+     * replaced 's T0 pty/dead-child evidence with the PTY-less
+     * [com.fem.linexa.service.runtime.WorkspaceSessionSupervisor] probe.
+     * Display goes through `RealTerminalView`, which reads the emulator's
+     * screen state directly and never calls this.
      *
-     * §26.6/§16.2 (terminal audit): this kdoc used to point at a text-only
+     *  (terminal audit): this kdoc used to point at a text-only
      * Terminal screen as the caller and told readers a real terminal-emulator
      * UI should bypass it "once that UI exists". The UI exists and this was
-     * never its input path. `PtyTranscriptRoleSourceTest` pins the caller set
-     * so the correction cannot silently rot again.
+     * never its input path. `PtyTranscriptRoleSourceTest` pins the zero
+     * outside-package caller set so the correction cannot silently rot again.
      */
     fun currentTranscript(): String
 
@@ -118,8 +120,8 @@ interface PtySession {
      * output").
      *
      * A deliberate sibling of — not a reuse of — [currentTranscript]: that
-     * method is the diagnostics channel with a single pinned production
-     * caller (PtyTranscriptRoleSourceTest), and letting a UI copy action
+     * method is diagnostics-only with no production caller outside the pty
+     * package (PtyTranscriptRoleSourceTest), and letting a UI copy action
      * borrow it would quietly re-role a diagnostics dump as a product
      * surface. [recentOutput] is the product surface, with exactly one
      * contract: the most recent [maxChars] characters of the transcript,

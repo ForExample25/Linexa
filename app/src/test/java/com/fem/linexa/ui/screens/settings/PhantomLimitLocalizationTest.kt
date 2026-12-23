@@ -61,7 +61,7 @@ class PhantomLimitLocalizationTest {
     @Test
     fun `Persian P1 values are not English fallbacks`() {
         val persian = strings("values-fa")
-        assertEquals("بی‌ربط", persian["settings_phantom_limit_status_not_applicable"])
+        assertEquals("کاربرد ندارد", persian["settings_phantom_limit_status_not_applicable"])
         assertNotEquals("N/A", persian["settings_phantom_limit_status_not_applicable"])
         assertNotEquals("Copied to clipboard", persian["common_copied"])
     }

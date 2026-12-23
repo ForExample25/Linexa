@@ -19,7 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * F-7 (2026-08-25 audit) regression tests: the one-shot exec bridge (no TTY,
+ *  (2026-08-25 audit) regression tests: the one-shot exec bridge (no TTY,
  * stdin a pipe nobody writes to) must run package-manager commands with
  * `DEBIAN_FRONTEND=noninteractive` so debconf takes documented defaults
  * instead of stalling until the operation timeout — while INTERACTIVE
@@ -88,9 +88,11 @@ class PRootExecNoninteractiveDebconfTest {
 
     @Test
     fun dpkgConfigurePreflightCarriesNoninteractiveDebconfFrontend() {
-        val rootfs = harness.fakeRootfs()
+        // the automatic preflight only runs against a canonical,
+        // generation-verified workspace tree.
+        val rootfs = harness.verifiedRootfs("ws-f7-2")
         // Interrupted dpkg state → openTerminal prepends a
-        // `dpkg --configure -a` preflight exec (Phase 6b), which itself can
+        // `dpkg --configure -a` preflight exec, which itself can
         // hit debconf prompts during package configuration.
         val updates = File(rootfs, "var/lib/dpkg/updates")
         require(updates.mkdirs())
@@ -153,7 +155,7 @@ class PRootExecNoninteractiveDebconfTest {
         require(workspaceBase.mkdirs())
         // A workspace whose author sets a prompt-capable debconf frontend in
         // config.yaml. On the INTERACTIVE session that is their right; on the
-        // one-shot bridge it would reintroduce the F-7 stall (a prompt there
+        // one-shot bridge it would reintroduce the stall (a prompt there
         // can never be answered), so the bridge default must win.
         File(workspaceBase, "config.yaml").writeText(
             """

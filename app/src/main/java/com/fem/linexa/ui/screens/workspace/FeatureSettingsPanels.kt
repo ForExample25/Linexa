@@ -1,6 +1,15 @@
 package com.fem.linexa.ui.screens.workspace
 
+import com.fem.linexa.ui.components.haven.HFilterChip
+import com.fem.linexa.ui.components.haven.HChip
+import com.fem.linexa.ui.components.haven.HCheckbox
+import com.fem.linexa.ui.components.haven.HField
+import com.fem.linexa.ui.components.haven.HSegmented
+import com.fem.linexa.ui.components.haven.HSwitch
+import com.fem.linexa.ui.components.haven.HTextButton
+import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,13 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,11 +34,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.fem.linexa.R
 import com.fem.linexa.service.runtime.features.ClipboardAliasKind
 import com.fem.linexa.service.runtime.features.DesktopInstallPolicy
 import com.fem.linexa.service.runtime.features.DesktopResolution
+import com.fem.linexa.service.runtime.features.DesktopScale
 import com.fem.linexa.service.runtime.features.DesktopPreset
 import com.fem.linexa.service.runtime.features.DesktopTouchMode
 import com.fem.linexa.service.runtime.features.GuiBackend
@@ -46,9 +54,11 @@ import com.fem.linexa.ui.components.haven.HSpinner
 import com.fem.linexa.ui.screens.desktop.DesktopVncAuthProvisioner
 import com.fem.linexa.ui.screens.workspace.DesktopInstallPhase
 import com.fem.linexa.ui.theme.Spacing
+import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.HavenType
 
 /**
- * The SSH row's settings panel (UI/UX Phase 6): the guest sshd's listen port.
+ * The SSH row's settings panel (UI/UX): the guest sshd's listen port.
  *
  * ## Why the field holds its own text
  *
@@ -98,7 +108,7 @@ fun SshSettingsPanel(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        OutlinedTextField(
+        HField(
             value = text,
             onValueChange = { raw ->
                 text = raw
@@ -107,19 +117,15 @@ fun SshSettingsPanel(
                     onSettingsChange(settings.copy(sshPort = next.port))
                 }
             },
-            label = { Text(stringResource(R.string.feature_settings_ssh_port_label)) },
+            label = stringResource(R.string.feature_settings_ssh_port_label),
             singleLine = true,
             isError = errorText != null,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Number,
                 imeAction = ImeAction.Done
             ),
-            supportingText = {
-                Text(
-                    text = errorText
-                        ?: stringResource(R.string.feature_settings_ssh_port_help, settings.sshPort)
-                )
-            },
+            supportingText = errorText
+                ?: stringResource(R.string.feature_settings_ssh_port_help, settings.sshPort),
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -138,7 +144,7 @@ fun SshSettingsPanel(
 }
 
 /**
- * The Clipboard row's settings panel (UI/UX Phase 6): which guest command names
+ * The Clipboard row's settings panel (UI/UX): which guest command names
  * the bridge provides.
  *
  * Rows come from [FeatureConfig.aliasRows], i.e. from
@@ -187,7 +193,7 @@ fun ClipboardSettingsPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Start
             ) {
-                Checkbox(
+                HCheckbox(
                     checked = row.selected,
                     // Handled by the row's clickable; a second handler here
                     // would fire twice on a tap that lands on the box.
@@ -221,8 +227,10 @@ private fun aliasKindText(kind: ClipboardAliasKind): String = when (kind) {
 }
 
 /**
- * The Desktop row's settings panel (Desktop Modes work, 2026-08): which run
- * mode the Desktop screen uses, and that mode's parameters.
+ * The Desktop card's settings panel (Desktop Modes work, 2026-08): which run
+ * mode the Desktop screen uses, and that mode's parameters. Web mode's explicit
+ * activation switch lives here too; VNC mode continues to derive availability
+ * from the RootFS and is not affected by it.
  *
  * Structure mirrors the other panels — every edit commits through
  * [onSettingsChange] the moment it is valid, because all of these values take
@@ -236,7 +244,7 @@ private fun aliasKindText(kind: ClipboardAliasKind): String = when (kind) {
  * the mode chips is itself a committed setting — the mode is what the panel is
  * about, not a view filter.
  *
- * 2026-09-02 (guided desktop installer, Phase 3): the VNC mode's preset
+ * 2026-09-02 (guided desktop installer,): the VNC mode's preset
  * section is also where the guided Debian/Ubuntu + APT installation flow
  * lives. When [onStartInstall] is provided, selecting a preset reveals an
  * explicit "Install …" action that runs the preconditions + real apt quote
@@ -247,6 +255,12 @@ private fun aliasKindText(kind: ClipboardAliasKind): String = when (kind) {
 fun DesktopSettingsPanel(
     settings: FeatureSettings,
     onSettingsChange: (FeatureSettings) -> Unit,
+    /**
+     * Persisted Web Desktop activation. Rendered only by [WebModeSettings];
+     * VNC mode keeps its own capability-driven activation and never sees it.
+     */
+    webEnabled: Boolean = false,
+    onWebEnabledChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     installState: DesktopInstallUiState? = null,
     onStartInstall: (DesktopPreset) -> Unit = {},
@@ -255,100 +269,72 @@ fun DesktopSettingsPanel(
     onDismissInstall: () -> Unit = {}
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        Text(
-            text = stringResource(R.string.feature_settings_desktop_mode_label),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(modifier = Modifier.height(Spacing.xs))
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-            DesktopRunMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.desktopMode == mode,
-                    onClick = { onSettingsChange(settings.copy(desktopMode = mode)) },
-                    label = { Text(desktopModeLabel(mode)) }
-                )
+        DesktopFieldLabel(R.string.feature_settings_desktop_mode_label)
+        Spacer(modifier = Modifier.height(6.dp))
+        HSegmented(
+            options = listOf(
+                stringResource(R.string.feature_settings_desktop_mode_vnc),
+                stringResource(R.string.feature_settings_desktop_mode_webview)
+            ),
+            selected = DesktopRunMode.entries.indexOf(settings.desktopMode).coerceAtLeast(0),
+            onSelect = { index ->
+                DesktopRunMode.entries.getOrNull(index)?.let { mode ->
+                    onSettingsChange(settings.copy(desktopMode = mode))
+                }
             }
-        }
-        Spacer(modifier = Modifier.height(Spacing.sm))
+        )
+        Spacer(modifier = Modifier.height(Spacing.md))
 
         when (settings.desktopMode) {
-            DesktopRunMode.VNC -> VncModeSettings(settings, onSettingsChange)
-            DesktopRunMode.WEBVIEW -> WebModeSettings(settings, onSettingsChange)
-        }
-
-        // Desktop Backends (§15) + Desktop Provisioning (§16): only shown for
-        // the VNC run mode — the WebView mode has neither an X backend nor a
-        // desktop session. Every option here has a real consumer in
-        // DesktopViewModel (backend dispatch, preset install); the panel
-        // never exposes an unwired knob.
-        if (settings.desktopMode == DesktopRunMode.VNC) {
-            Spacer(modifier = Modifier.height(Spacing.sm))
-            Text(
-                text = stringResource(R.string.feature_settings_desktop_backend_label),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
+            DesktopRunMode.VNC -> VncModeSettings(
+                settings = settings,
+                onSettingsChange = onSettingsChange,
+                installState = installState,
+                onStartInstall = onStartInstall,
+                onConfirmInstall = onConfirmInstall,
+                onCancelInstall = onCancelInstall,
+                onDismissInstall = onDismissInstall
             )
-            Spacer(modifier = Modifier.height(Spacing.xs))
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                GuiBackend.entries.forEach { backend ->
-                    FilterChip(
-                        selected = settings.desktopBackend == backend,
-                        onClick = { onSettingsChange(settings.copy(desktopBackend = backend)) },
-                        label = { Text(desktopBackendLabel(backend)) }
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.feature_settings_desktop_backend_help),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            DesktopRunMode.WEBVIEW -> WebModeSettings(
+                settings = settings,
+                onSettingsChange = onSettingsChange,
+                webEnabled = webEnabled,
+                onWebEnabledChange = onWebEnabledChange
             )
-            Spacer(modifier = Modifier.height(Spacing.sm))
-            Text(
-                text = stringResource(R.string.feature_settings_desktop_preset_label),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Spacer(modifier = Modifier.height(Spacing.xs))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-            ) {
-                DesktopPreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = settings.desktopPreset == preset,
-                        onClick = { onSettingsChange(settings.copy(desktopPreset = preset)) },
-                        label = { Text(desktopPresetLabel(preset)) }
-                    )
-                }
-            }
-            Text(
-                text = stringResource(R.string.feature_settings_desktop_preset_help),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            // 2026-09-02 (guided desktop installer, Phase 3): the explicit
-            // opt-in flow. Reachable only for an installable preset; nothing
-            // here runs without the user's tap and confirmation.
-            if (settings.desktopPreset != DesktopPreset.NONE || installState != null) {
-                Spacer(modifier = Modifier.height(Spacing.sm))
-                DesktopInstallSection(
-                    selectedPreset = settings.desktopPreset,
-                    state = installState,
-                    onStartInstall = onStartInstall,
-                    onConfirmInstall = onConfirmInstall,
-                    onCancelInstall = onCancelInstall,
-                    onDismissInstall = onDismissInstall
-                )
-            }
         }
     }
 }
 
 /**
- * 2026-09-02 (guided desktop installer, Phase 3): the guided
+ * A quiet label above a Desktop control, matching the Features concept:
+ * `.dsk label{color:var(--t2);font-size:12.5px;margin:12px 0 6px}`. The
+ * concept's 12.5px is smaller than the app's 15sp body, which is what gives the
+ * card its compact, control-dense rhythm.
+ */
+@Composable
+private fun DesktopFieldLabel(@StringRes labelRes: Int) {
+    Text(
+        text = stringResource(labelRes),
+        style = HavenType.desc.copy(
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium
+        ),
+        color = HavenTheme.colors.text2
+    )
+}
+
+/** The concept's hint paragraph: `.hint{color:var(--mu);font-size:12px}`. */
+@Composable
+private fun DesktopHint(@StringRes textRes: Int) {
+    Text(
+        text = stringResource(textRes),
+        style = HavenType.small,
+        color = HavenTheme.colors.muted
+    )
+}
+
+/**
+ * 2026-09-02 (guided desktop installer,): the guided
  * Debian/Ubuntu + APT desktop installation flow, inside the Features
  * screen's explicit opt-in surface.
  *
@@ -659,172 +645,338 @@ private fun desktopPresetLabel(preset: DesktopPreset): String = when (preset) {
 @Composable
 private fun VncModeSettings(
     settings: FeatureSettings,
-    onSettingsChange: (FeatureSettings) -> Unit
+    onSettingsChange: (FeatureSettings) -> Unit,
+    installState: DesktopInstallUiState?,
+    onStartInstall: (DesktopPreset) -> Unit,
+    onConfirmInstall: () -> Unit,
+    onCancelInstall: () -> Unit,
+    onDismissInstall: () -> Unit
 ) {
-    Text(
-        text = stringResource(R.string.feature_settings_desktop_resolution_label),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurface
-    )
-    Spacer(modifier = Modifier.height(Spacing.xs))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
-    ) {
-        DesktopResolution.entries.forEach { preset ->
-            FilterChip(
-                selected = settings.desktopResolution == preset,
-                onClick = { onSettingsChange(settings.copy(desktopResolution = preset)) },
-                label = { Text(desktopResolutionLabel(preset)) }
-            )
-        }
-    }
-    Spacer(modifier = Modifier.height(Spacing.sm))
+    val h = HavenTheme.colors
 
-    // The ZRLE opt-in: a deliberate §1.152-conforming default (off) with the
-    // escape hatch stated in the help text, because "compression on loopback"
-    // *looks* like an improvement and is not one — see buildSetEncodingsMessage.
+    DesktopFieldLabel(R.string.feature_settings_desktop_resolution_label)
+    Spacer(modifier = Modifier.height(6.dp))
+    // The concept scrolls the chip row horizontally rather than wrapping it:
+    // four resolution labels do not fit on a narrow phone once the card's own
+    // padding is taken out, and a clipped "1080p" would be a dead control.
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Switch) {
-                onSettingsChange(settings.copy(desktopVncPreferZrle = !settings.desktopVncPreferZrle))
-            }
-            .padding(vertical = Spacing.xs),
-        verticalAlignment = Alignment.CenterVertically
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.feature_settings_desktop_zrle_label),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                text = stringResource(R.string.feature_settings_desktop_zrle_help),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        DesktopResolution.entries.forEach { preset ->
+            HChip(
+                selected = settings.desktopResolution == preset,
+                onClick = { onSettingsChange(settings.copy(desktopResolution = preset)) },
+                label = desktopResolutionLabel(preset)
             )
         }
-        Switch(
-            checked = settings.desktopVncPreferZrle,
-            onCheckedChange = { onSettingsChange(settings.copy(desktopVncPreferZrle = it)) }
-        )
     }
-    Spacer(modifier = Modifier.height(Spacing.sm))
+    Spacer(modifier = Modifier.height(Spacing.md))
+
+    // Smooth mode: percentage scale applied uniformly to the chosen geometry,
+    // preserving its aspect ratio. 100% keeps the framebuffer 1:1 (the default);
+    // 75%/67% trade sharpness for fewer wire pixels and less client work.
+    DesktopFieldLabel(R.string.feature_settings_desktop_scale_label)
+    Spacer(modifier = Modifier.height(6.dp))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+    ) {
+        DesktopScale.entries.forEach { scale ->
+            HChip(
+                selected = settings.desktopScale == scale,
+                onClick = { onSettingsChange(settings.copy(desktopScale = scale)) },
+                label = desktopScaleLabel(scale)
+            )
+        }
+    }
+    Spacer(modifier = Modifier.height(6.dp))
+    DesktopHint(R.string.feature_settings_desktop_scale_help)
+    Spacer(modifier = Modifier.height(Spacing.md))
 
     // Desktop Touch work (2026-08): how touches map onto the remote pointer.
     // Live-applied by the viewer (no desktop restart needed), which is why the
     // help text says so — the only desktop setting that does not wait for the
     // next start.
-    Text(
-        text = stringResource(R.string.feature_settings_desktop_touch_label),
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurface
+    DesktopFieldLabel(R.string.feature_settings_desktop_touch_label)
+    Spacer(modifier = Modifier.height(6.dp))
+    HSegmented(
+        options = listOf(
+            stringResource(R.string.feature_settings_desktop_touch_relative),
+            stringResource(R.string.feature_settings_desktop_touch_direct)
+        ),
+        selected = DesktopTouchMode.entries.indexOf(settings.desktopTouchMode).coerceAtLeast(0),
+        onSelect = { index ->
+            DesktopTouchMode.entries.getOrNull(index)?.let { mode ->
+                onSettingsChange(settings.copy(desktopTouchMode = mode))
+            }
+        }
     )
-    Spacer(modifier = Modifier.height(Spacing.xs))
-    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-        DesktopTouchMode.entries.forEach { mode ->
-            FilterChip(
-                selected = settings.desktopTouchMode == mode,
-                onClick = { onSettingsChange(settings.copy(desktopTouchMode = mode)) },
-                label = { Text(desktopTouchModeLabel(mode)) }
+    Spacer(modifier = Modifier.height(6.dp))
+    DesktopHint(
+        if (settings.desktopTouchMode == DesktopTouchMode.RELATIVE) {
+            R.string.feature_settings_desktop_touch_relative_help
+        } else {
+            R.string.feature_settings_desktop_touch_direct_help
+        }
+    )
+    Spacer(modifier = Modifier.height(Spacing.md))
+
+    // The concept shows only the three primary controls. The real panel also
+    // owns VNC security, backend/preset selection and the guided installer;
+    // keeping those behind a disclosure preserves the screenshot's shape
+    // without removing any wired setting.
+    var advanced by rememberSaveable { mutableStateOf(false) }
+    HButton(
+        label = stringResource(
+            if (advanced) R.string.feature_settings_collapse else R.string.feature_settings_more
+        ),
+        onClick = { advanced = !advanced },
+        variant = HavenButtonVariant.GHOST,
+        size = HavenButtonSize.SMALL,
+        block = true
+    )
+    if (advanced) {
+        Spacer(modifier = Modifier.height(Spacing.md))
+
+        // The ZRLE opt-in: a deliberate default (off) with the
+        // escape hatch stated in the help text, because "compression on loopback"
+        // *looks* like an improvement and is not one — see buildSetEncodingsMessage.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Switch) {
+                    onSettingsChange(settings.copy(desktopVncPreferZrle = !settings.desktopVncPreferZrle))
+                }
+                .padding(vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.feature_settings_desktop_zrle_label),
+                    style = HavenType.body.copy(fontWeight = FontWeight.Medium),
+                    color = h.text
+                )
+                Text(
+                    text = stringResource(R.string.feature_settings_desktop_zrle_help),
+                    style = HavenType.desc,
+                    color = h.text2
+                )
+            }
+            HSwitch(
+                checked = settings.desktopVncPreferZrle,
+                onCheckedChange = { onSettingsChange(settings.copy(desktopVncPreferZrle = it)) }
             )
         }
-    }
-    Text(
-        text = stringResource(R.string.feature_settings_desktop_touch_help),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
-    Spacer(modifier = Modifier.height(Spacing.sm))
+        Spacer(modifier = Modifier.height(Spacing.sm))
 
-    OutlinedTextField(
-        value = settings.desktopVncPassword,
-        // P11: any edit replaces the unreadable stored password, so it also clears the flag.
-        onValueChange = { raw ->
-            onSettingsChange(settings.copy(desktopVncPassword = raw, desktopVncPasswordUnreadable = false))
-        },
-        label = { Text(stringResource(R.string.feature_settings_desktop_password_label)) },
-        singleLine = true,
-        isError = settings.desktopVncPasswordUnreadable,
-        supportingText = {
-            Text(
-                text = stringResource(
-                    if (settings.desktopVncPasswordUnreadable) {
-                        R.string.feature_settings_desktop_password_unreadable
-                    } else {
-                        R.string.feature_settings_desktop_password_help
-                    }
+        // Smooth mode's 16-bit option: trades slight colour accuracy for half
+        // the wire bytes and half the bitmap memory (VncClient/VncSurfaceView).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Switch) {
+                    onSettingsChange(settings.copy(desktopVncRgb565 = !settings.desktopVncRgb565))
+                }
+                .padding(vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.feature_settings_desktop_rgb565_label),
+                    style = HavenType.body.copy(fontWeight = FontWeight.Medium),
+                    color = h.text
                 )
+                Text(
+                    text = stringResource(R.string.feature_settings_desktop_rgb565_help),
+                    style = HavenType.desc,
+                    color = h.text2
+                )
+            }
+            HSwitch(
+                checked = settings.desktopVncRgb565,
+                onCheckedChange = { onSettingsChange(settings.copy(desktopVncRgb565 = it)) }
             )
-        },
-        modifier = Modifier.fillMaxWidth()
-    )
-    TextButton(onClick = {
-        onSettingsChange(
-            settings.copy(
-                desktopVncPassword = DesktopVncAuthProvisioner.generatePassword(),
-                desktopVncPasswordUnreadable = false
-            )
-        )
-    }) {
-        Text(stringResource(R.string.feature_settings_desktop_password_generate))
-    }
+        }
+        Spacer(modifier = Modifier.height(Spacing.sm))
 
-    // Finding 007: no-password starts are fail-closed unless this explicit
-    // consent is on. The help text says exactly what the risk is — loopback is
-    // not an app boundary on Android — instead of presenting it as a neutral
-    // toggle.
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Switch) {
+        HField(
+            value = settings.desktopVncPassword,
+            // P11: any edit replaces the unreadable stored password, so it also clears the flag.
+            onValueChange = { raw ->
+                onSettingsChange(settings.copy(desktopVncPassword = raw, desktopVncPasswordUnreadable = false))
+            },
+            label = stringResource(R.string.feature_settings_desktop_password_label),
+            singleLine = true,
+            isError = settings.desktopVncPasswordUnreadable,
+            supportingText = stringResource(
+                if (settings.desktopVncPasswordUnreadable) {
+                    R.string.feature_settings_desktop_password_unreadable
+                } else {
+                    R.string.feature_settings_desktop_password_help
+                }
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        HTextButton(
+            label = stringResource(R.string.feature_settings_desktop_password_generate),
+            onClick = {
                 onSettingsChange(
                     settings.copy(
-                        desktopVncAllowUnauthenticated = !settings.desktopVncAllowUnauthenticated
+                        desktopVncPassword = DesktopVncAuthProvisioner.generatePassword(),
+                        desktopVncPasswordUnreadable = false
                     )
                 )
             }
+        )
+
+        // Finding 007: no-password starts are fail-closed unless this explicit
+        // consent is on. The help text says exactly what the risk is — loopback is
+        // not an app boundary on Android — instead of presenting it as a neutral
+        // toggle.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Switch) {
+                    onSettingsChange(
+                        settings.copy(
+                            desktopVncAllowUnauthenticated = !settings.desktopVncAllowUnauthenticated
+                        )
+                    )
+                }
+                .padding(vertical = Spacing.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.feature_settings_desktop_allow_unauth_label),
+                    style = HavenType.body.copy(fontWeight = FontWeight.Medium),
+                    color = h.text
+                )
+                Text(
+                    text = stringResource(R.string.feature_settings_desktop_allow_unauth_help),
+                    style = HavenType.desc,
+                    color = h.text2
+                )
+            }
+            HSwitch(
+                checked = settings.desktopVncAllowUnauthenticated,
+                onCheckedChange = {
+                    onSettingsChange(settings.copy(desktopVncAllowUnauthenticated = it))
+                }
+            )
+        }
+        Spacer(modifier = Modifier.height(Spacing.md))
+
+        // Desktop Backends + Desktop Provisioning: only shown for
+        // the VNC run mode — the WebView mode has neither an X backend nor a
+        // desktop session. Every option here has a real consumer in
+        // DesktopViewModel (backend dispatch, preset install); the panel
+        // never exposes an unwired knob.
+        DesktopFieldLabel(R.string.feature_settings_desktop_backend_label)
+        Spacer(modifier = Modifier.height(Spacing.sm))
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+            GuiBackend.entries.forEach { backend ->
+                HFilterChip(
+                    selected = settings.desktopBackend == backend,
+                    onClick = { onSettingsChange(settings.copy(desktopBackend = backend)) },
+                    label = desktopBackendLabel(backend)
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.feature_settings_desktop_backend_help),
+            style = HavenType.desc,
+            color = h.text2
+        )
+        Spacer(modifier = Modifier.height(Spacing.md))
+
+        DesktopFieldLabel(R.string.feature_settings_desktop_preset_label)
+        Spacer(modifier = Modifier.height(Spacing.sm))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+        ) {
+            DesktopPreset.entries.forEach { preset ->
+                HFilterChip(
+                    selected = settings.desktopPreset == preset,
+                    onClick = { onSettingsChange(settings.copy(desktopPreset = preset)) },
+                    label = desktopPresetLabel(preset)
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.feature_settings_desktop_preset_help),
+            style = HavenType.desc,
+            color = h.text2
+        )
+
+        // 2026-09-02 (guided desktop installer,): the explicit
+        // opt-in flow. Reachable only for an installable preset; nothing
+        // here runs without the user's tap and confirmation.
+        if (settings.desktopPreset != DesktopPreset.NONE || installState != null) {
+            Spacer(modifier = Modifier.height(Spacing.sm))
+            DesktopInstallSection(
+                selectedPreset = settings.desktopPreset,
+                state = installState,
+                onStartInstall = onStartInstall,
+                onConfirmInstall = onConfirmInstall,
+                onCancelInstall = onCancelInstall,
+                onDismissInstall = onDismissInstall
+            )
+        }
+    }
+}
+
+/**
+ * Web mode's only activation surface. The switch writes the canonical
+ * `desktop` toggle through [onWebEnabledChange] (→ `WorkspaceDetailViewModel`);
+ * it is not a [FeatureSettings] field, so changing run mode never implicitly
+ * enables Web Desktop. VNC's activation and its RootFS probe live elsewhere.
+ */
+@Composable
+private fun WebModeSettings(
+    settings: FeatureSettings,
+    onSettingsChange: (FeatureSettings) -> Unit,
+    webEnabled: Boolean,
+    onWebEnabledChange: (Boolean) -> Unit
+) {
+    val h = HavenTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Switch) { onWebEnabledChange(!webEnabled) }
             .padding(vertical = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = stringResource(R.string.feature_settings_desktop_allow_unauth_label),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface
+                text = stringResource(R.string.feature_settings_desktop_web_enable_label),
+                style = HavenType.body.copy(fontWeight = FontWeight.Medium),
+                color = h.text
             )
             Text(
-                text = stringResource(R.string.feature_settings_desktop_allow_unauth_help),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = stringResource(R.string.feature_settings_desktop_web_enable_help),
+                style = HavenType.desc,
+                color = h.text2
             )
         }
-        Switch(
-            checked = settings.desktopVncAllowUnauthenticated,
-            onCheckedChange = {
-                onSettingsChange(settings.copy(desktopVncAllowUnauthenticated = it))
-            }
+        HSwitch(
+            checked = webEnabled,
+            onCheckedChange = onWebEnabledChange
         )
     }
-}
+    Spacer(modifier = Modifier.height(Spacing.sm))
 
-@Composable
-private fun desktopTouchModeLabel(mode: DesktopTouchMode): String = when (mode) {
-    DesktopTouchMode.RELATIVE -> stringResource(R.string.feature_settings_desktop_touch_relative)
-    DesktopTouchMode.DIRECT -> stringResource(R.string.feature_settings_desktop_touch_direct)
-}
-
-@Composable
-private fun WebModeSettings(
-    settings: FeatureSettings,
-    onSettingsChange: (FeatureSettings) -> Unit
-) {
     var portText by rememberSaveable(settings.desktopWebPort) {
         mutableStateOf(settings.desktopWebPort.toString())
     }
     val portEdit = remember(portText) { FeatureConfig.editPort(portText) }
-    OutlinedTextField(
+    HField(
         value = portText,
         onValueChange = { raw ->
             portText = raw
@@ -833,52 +985,40 @@ private fun WebModeSettings(
                 onSettingsChange(settings.copy(desktopWebPort = next.port))
             }
         },
-        label = { Text(stringResource(R.string.feature_settings_desktop_web_port_label)) },
+        label = stringResource(R.string.feature_settings_desktop_web_port_label),
         singleLine = true,
         keyboardOptions = KeyboardOptions(
             keyboardType = KeyboardType.Number,
             imeAction = ImeAction.Done
         ),
-        supportingText = {
-            Text(
-                text = when (portEdit) {
-                    is FeatureConfig.PortEdit.Valid ->
-                        stringResource(
-                            R.string.feature_settings_desktop_web_port_help,
-                            FeatureSettings.DEFAULT_WEB_PORT
-                        )
-                    FeatureConfig.PortEdit.Empty ->
-                        stringResource(
-                            R.string.feature_settings_desktop_web_port_help,
-                            FeatureSettings.DEFAULT_WEB_PORT
-                        )
-                    is FeatureConfig.PortEdit.Invalid -> stringResource(
-                        R.string.feature_settings_desktop_web_port_error,
-                        FeatureSettings.MIN_PORT, FeatureSettings.MAX_PORT
-                    )
-                }
+        supportingText = when (portEdit) {
+            is FeatureConfig.PortEdit.Valid ->
+                stringResource(
+                    R.string.feature_settings_desktop_web_port_help,
+                    FeatureSettings.DEFAULT_WEB_PORT
+                )
+            FeatureConfig.PortEdit.Empty ->
+                stringResource(
+                    R.string.feature_settings_desktop_web_port_help,
+                    FeatureSettings.DEFAULT_WEB_PORT
+                )
+            is FeatureConfig.PortEdit.Invalid -> stringResource(
+                R.string.feature_settings_desktop_web_port_error,
+                FeatureSettings.MIN_PORT, FeatureSettings.MAX_PORT
             )
         },
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(modifier = Modifier.height(Spacing.sm))
 
-    OutlinedTextField(
+    HField(
         value = settings.desktopWebCommand,
         onValueChange = { raw -> onSettingsChange(settings.copy(desktopWebCommand = raw)) },
-        label = { Text(stringResource(R.string.feature_settings_desktop_web_command_label)) },
+        label = stringResource(R.string.feature_settings_desktop_web_command_label),
         singleLine = true,
-        supportingText = {
-            Text(text = stringResource(R.string.feature_settings_desktop_web_command_help))
-        },
+        supportingText = stringResource(R.string.feature_settings_desktop_web_command_help),
         modifier = Modifier.fillMaxWidth()
     )
-}
-
-@Composable
-private fun desktopModeLabel(mode: DesktopRunMode): String = when (mode) {
-    DesktopRunMode.VNC -> stringResource(R.string.feature_settings_desktop_mode_vnc)
-    DesktopRunMode.WEBVIEW -> stringResource(R.string.feature_settings_desktop_mode_webview)
 }
 
 @Composable
@@ -887,4 +1027,11 @@ private fun desktopResolutionLabel(preset: DesktopResolution): String = when (pr
     DesktopResolution.P720 -> stringResource(R.string.feature_settings_desktop_resolution_720p)
     DesktopResolution.P900 -> stringResource(R.string.feature_settings_desktop_resolution_900p)
     DesktopResolution.P1080 -> stringResource(R.string.feature_settings_desktop_resolution_1080p)
+}
+
+@Composable
+private fun desktopScaleLabel(scale: DesktopScale): String = when (scale) {
+    DesktopScale.P100 -> stringResource(R.string.feature_settings_desktop_scale_100)
+    DesktopScale.P75 -> stringResource(R.string.feature_settings_desktop_scale_75)
+    DesktopScale.P67 -> stringResource(R.string.feature_settings_desktop_scale_67)
 }

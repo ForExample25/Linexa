@@ -15,7 +15,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Phase 08 (audit OPT-PERF-004): the `/proc` poller contract, driven through
+ * the `/proc` poller contract, driven through
  * the test dispatcher.
  *
  * [DeviceInfoViewModel] is the poller with the fewest dependencies (one

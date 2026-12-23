@@ -31,7 +31,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collect
@@ -40,33 +39,33 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
- * Foreground Service owning the container runtime lifecycle (§1.4).
+ * Foreground Service owning the container runtime lifecycle.
  * SessionManager (workspace state bookkeeping) is internal to this service
- * (§1.5). §1.97/W2: per-terminal bookkeeping lives in
+ * .: per-terminal bookkeeping lives in
  * [WorkspaceTerminalManager] (runtime-owned terminals + [TerminalState]
  * flows, layered above [ContainerRuntime]); the single-terminal UI path
  * opens the workspace's default terminal
  * ([com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID], "T0")
  * through that manager. Process/pty I/O is delegated to [ContainerRuntime]
- * (§1.20) rather than driven directly here — this class' job is Android
+ *  rather than driven directly here — this class' job is Android
  * service lifecycle (foreground notification, Intent actions, binder), not
  * pty plumbing.
  *
- * §1.97/W4: the lifecycle *transitions* (single-active-workspace gate,
+ * the lifecycle *transitions* (single-active-workspace gate,
  * START/STOP serialization, the one shared teardown path) are
- * delegated to [RuntimeLifecycleManager]. §P0: the workspace-session launch
+ * delegated to [RuntimeLifecycleManager].: the workspace-session launch
  * choreography (readiness gate, child-alive check, the long-lived
  * [WorkspaceTerminalManager.awaitSessionEnd] wait, and the generation-guarded
  * unwind that fixes the stale-coroutine race) lives in
  * [WorkspaceSessionSupervisor], which this service feeds with Android side
- * effects through [WorkspaceSessionSupervisor.Host]. §1.97/PT0: the wait is on
+ * effects through [WorkspaceSessionSupervisor.Host].: the wait is on
  * the workspace-level [WorkspaceTerminalManager.awaitSessionEnd] signal, not
  * the T0 pty's `awaitExit`. That signal completes only on an explicit
  * workspace teardown — so closing the T0 tab AND any terminal exiting on its
  * own (natural T0 exit included) keep the workspace Running and its sibling
  * terminals alive (terminal lifecycle ≠ workspace lifecycle). The foreground
  * notification now carries workspace display name +
- * terminal count and Open / Stop actions (audit §10); its content is built by
+ * terminal count and Open / Stop actions (audit); its content is built by
  * [RuntimeNotificationContent].
  *
  * Workspace validation gate fix: before this, the launch path handed
@@ -94,7 +93,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     @Inject lateinit var lifecycleManager: RuntimeLifecycleManager
 
     /**
-     * §1.110: applies the workspace's persisted feature toggles to the guest at
+     * applies the workspace's persisted feature toggles to the guest at
      * launch (and releases them at stop). Injected here and handed to
      * [WorkspaceSessionSupervisor] — the launch path has no [RuntimeBinder], so
      * the feature layer's guest seam is a singleton
@@ -103,11 +102,11 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
      */
     @Inject lateinit var featureReconciler: WorkspaceFeatureReconciler
 
-    /** §1.110: the shared guest seam the binder delegates its feature methods to. */
+    /** the shared guest seam the binder delegates its feature methods to. */
     @Inject lateinit var guestFeatureHost: GuestFeatureHost
 
     /**
-     * §1.142: the Workspace-runtime wake lock (§1.100(5)). Toggled by the
+     * the Workspace-runtime wake lock ((5)). Toggled by the
      * notification's [ACTION_TOGGLE_WAKE_LOCK] action; released by
      * [RuntimeLifecycleManager]'s single teardown path and by its `shutdown()`
      * from [onDestroy]. This service only *renders* the hold and forwards the
@@ -126,13 +125,13 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     @Inject lateinit var hostInfoBridge: HostInfoRuntimeBridge
 
     /**
-     * Transformation spec §6/§29: workspace component health (degradations),
+     * Transformation spec: workspace component health (degradations),
      * exposed through the binder so the UI can render "running but degraded"
      * without logcat.
      */
     @Inject lateinit var healthRegistry: WorkspaceHealthRegistry
 
-    /** Phase 2E-1: service-side X11 lifecycle state the deferred reconcile phase observes. */
+    /** service-side X11 lifecycle state the deferred reconcile phase observes. */
     @Inject lateinit var x11SessionManager: X11SessionManager
 
     private lateinit var binder: RuntimeBinder
@@ -142,44 +141,27 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     val events: SharedFlow<RuntimeEvent> = _events.asSharedFlow()
 
     /**
-     * LINEXA-PERF-001: is any Linexa activity started (visible)? The runtime
-     * overlay ticker uses this only to choose its cadence — foreground 2 s,
-     * background [HostInfoRuntimeBridge.BACKGROUND_REFRESH_MS] — so the
+     * is any Linexa activity started (visible)? The
+     * runtime overlay ticker uses this only to choose its cadence — foreground
+     * 2 s, background [HostInfoRuntimeBridge.BACKGROUND_REFRESH_MS] — so the
      * always-on cost no longer follows a backgrounded app forever.
      *
-     * Initialised `true` on purpose: the service can be created after
-     * `MainActivity.onStart`, and guessing "background" would degrade the
-     * first visible interval. The first `onActivityStopped` settles it.
+     * The state is process-wide ([HostForegroundState], registered by
+     * `LinexaApplication`) so the spool watchers get the same answer
+     * without a second set of activity callbacks owned by this service.
      */
-    private val appForeground = MutableStateFlow(true)
-    private var startedActivities = 0
-    private val activityVisibilityCallbacks = object : android.app.Application.ActivityLifecycleCallbacks {
-        override fun onActivityStarted(activity: android.app.Activity) {
-            startedActivities++
-            appForeground.value = true
-        }
+    @Inject lateinit var hostForegroundState: HostForegroundState
 
-        override fun onActivityStopped(activity: android.app.Activity) {
-            startedActivities = (startedActivities - 1).coerceAtLeast(0)
-            if (startedActivities == 0) appForeground.value = false
-        }
-
-        override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
-        override fun onActivityResumed(activity: android.app.Activity) = Unit
-        override fun onActivityPaused(activity: android.app.Activity) = Unit
-        override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
-        override fun onActivityDestroyed(activity: android.app.Activity) = Unit
-    }
 
     /**
-     * §1.97/W4: display-name cache for the notification content, populated at
+     * display-name cache for the notification content, populated at
      * workspace start from the workspace metadata. The notification must not
      * hit Room on every update, so the resolved name is remembered here.
      */
     private val displayNames = mutableMapOf<String, String>()
 
     /**
-     * §1.166: "what is currently on screen", so the lifecycle-driven refresh
+     * "what is currently on screen", so the lifecycle-driven refresh
      * ([ACTION_REFRESH_NOTIFICATION], now sent on every workspace `ON_RESUME`)
      * only calls `notify()` when it would actually change something. See
      * [RuntimeNotificationPresence] for why the decision is a separate,
@@ -188,9 +170,9 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     private val notificationPresence = RuntimeNotificationPresence()
 
     /**
-     * Phase 07 (OPT-REL-005): the teardown scope — deliberately NOT
+     * the teardown scope — deliberately NOT
      * [serviceScope]. `serviceScope` is cancelled in [onDestroy] the moment the
-     * service is destroyed, and the original P0-2 bug was exactly a cleanup
+     * service is destroyed, and the original bug was exactly a cleanup
      * coroutine launched into it and cancelled before it ran; the first fix
      * (runBlocking on Main) stopped the leak but blocked the main thread for up
      * to [TEARDOWN_TIMEOUT_MS] on every destroy. This scope runs the bounded
@@ -211,7 +193,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
             events,
             healthRegistry
         )
-        // §P0: the session launch choreography (readiness gate, lifecycle
+        // the session launch choreography (readiness gate, lifecycle
         // transition, child-alive check, awaitSessionEnd, generation-guarded
         // unwind) lives in WorkspaceSessionSupervisor so it is JVM-testable
         // against the fake-PRoot harness; this service supplies the Android
@@ -226,7 +208,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
             diagnosticLogManager,
             _events,
             featureReconciler,
-            // Phase 2E-1: the deferred feature-reconcile phase observes this
+            // the deferred feature-reconcile phase observes this
             // service-side X11 state machine to run after a desktop start
             // settles (X11 READY/FAILED) instead of inside its exec window.
             x11SessionManager,
@@ -244,18 +226,18 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         // and the StateFlow itself only emits when the recorded terminal
         // actually changes.
         observeLastActiveTerminalForNotification()
-        application.registerActivityLifecycleCallbacks(activityVisibilityCallbacks)
         // Host System Information: keep guest-visible /proc overlays ticking
         // while any session runs. Scoped to the service lifetime — never app
         // lifetime — so leaving runtime mode leaves zero background work.
-        // PERF-013: the job now suspends until a session is Running.
-        // LINEXA-PERF-001: foreground/background cadence comes from
-        // [appForeground]; the loop still stops entirely with zero sessions.
+        // the job now suspends until a session is Running.
+        // foreground/background cadence comes from the
+        // process-wide [HostForegroundState]; the loop still stops entirely with
+        // zero sessions.
         hostInfoBridge.startOverlayTicker(
             sessionStates = sessionManager.sessionStates,
-            foreground = appForeground
+            foreground = hostForegroundState.isForeground
         )
-        // PERF-003: no eager startup sweep here. It used to run on this
+        // no eager startup sweep here. It used to run on this
         // service's Main dispatcher the moment the service was created — and
         // the Activity tab created the service just by opening it — so the
         // sweep's filesystem scan competed with the destination's first frame
@@ -274,10 +256,10 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         when (intent?.action) {
             ACTION_START -> {
                 val workspaceId = intent.getStringExtra(EXTRA_WORKSPACE_ID) ?: return START_NOT_STICKY
-                // Phase 9B (OPT-ARCH-002): the rootfs path is ALWAYS derived from
+                // the rootfs path is ALWAYS derived from
                 // the workspace id — [WorkspaceFileManager] is the single source of
                 // truth for the layout, and no Intent extra can override it. (This
-                // is the §P0-fix audit-G11 derivation promoted from a recovery
+                // is the audit-G11 derivation promoted from a recovery
                 // path to THE path: the extra no longer exists to be missing.)
                 val rootfsPath = fileManager.getRootfsPath(workspaceId).absolutePath
                 Logger.i(
@@ -295,9 +277,9 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
             }
             ACTION_REFRESH_NOTIFICATION -> {
                 val workspaceId = intent.getStringExtra(EXTRA_WORKSPACE_ID) ?: return START_NOT_STICKY
-                // §W6: the foreground notification is posted by startForeground at
+                // the foreground notification is posted by startForeground at
                 // ACTION_START — BEFORE the POST_NOTIFICATIONS dialog resolves — so
-                // on API 33+ a first-run grant leaves it hidden. §W6 recovered from
+                // on API 33+ a first-run grant leaves it hidden. recovered from
                 // that with a single trigger (the permission-launcher callback),
                 // which is exactly one code path and therefore lost the
                 // notification for the rest of the session whenever it did not
@@ -305,7 +287,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
                 // death while the system dialog was up, or the notification being
                 // cleared by the system afterwards.
                 //
-                // §1.166: this is now a *lifecycle* refresh — WorkspaceNavGraph
+                // this is now a *lifecycle* refresh — WorkspaceNavGraph
                 // re-sends it on every ON_RESUME of the workspace graph, so any
                 // missed grant recovers at the next resume instead of never. The
                 // active-workspace guard stays (a stale trigger must not resurrect
@@ -318,7 +300,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
             }
             ACTION_TOGGLE_WAKE_LOCK -> {
                 val workspaceId = intent.getStringExtra(EXTRA_WORKSPACE_ID) ?: return START_NOT_STICKY
-                // §1.142: the wake lock is a Workspace-runtime feature, so it is
+                // the wake lock is a Workspace-runtime feature, so it is
                 // only offered for the workspace that currently owns the runtime.
                 // A stale PendingIntent (the notification of an already-stopped
                 // workspace, still on screen) must not be able to take a lock for
@@ -343,7 +325,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     }
 
     /**
-     * Android Process-Lifecycle Hardening (§10): the task was removed (the
+     * Android Process-Lifecycle Hardening: the task was removed (the
      * user swiped the app away from Recents). The decision is **explicit
      * and deterministic** instead of the implicit default:
      *
@@ -374,10 +356,10 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     }
 
     /**
-     * Start the workspace session. §P0: the full choreography — readiness gate,
-     * lifecycle transition ([RuntimeLifecycleManager.requestStart]), the §1.76
+     * Start the workspace session.: the full choreography — readiness gate,
+     * lifecycle transition ([RuntimeLifecycleManager.requestStart]), the
      * child-alive check, the long-lived [WorkspaceTerminalManager.awaitSessionEnd]
-     * wait, and the generation-guarded unwind (the §P0 stale-coroutine race
+     * wait, and the generation-guarded unwind (the stale-coroutine race
      * fix) — lives in [WorkspaceSessionSupervisor] so it is JVM-testable against
      * the fake-PRoot harness. This service supplies the Android side effects
      * through the [WorkspaceSessionSupervisor.Host] callbacks.
@@ -399,7 +381,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         }
     }
 
-    // ── §P0 WorkspaceSessionSupervisor.Host: the Android side effects the
+    // ── WorkspaceSessionSupervisor.Host: the Android side effects the
     // pure supervisor cannot perform. ──
 
     override fun onDisplayName(workspaceId: String, displayName: String) {
@@ -415,7 +397,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     }
 
     override fun onForegroundIdle() {
-        // §1.166: the notification is being removed, so forget what was on
+        // the notification is being removed, so forget what was on
         // screen. Without this a later start of the same workspace with the same
         // content would compare equal to the stale snapshot and post nothing.
         notificationPresence.clear()
@@ -423,14 +405,14 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         stopSelf()
     }
 
-    // ── §1.97/W4 foreground notification (Open / Stop) ──
+    // ── foreground notification (Open / Stop) ──
 
     /**
      * Refresh the foreground notification (startForeground path) — called as
      * early as possible on ACTION_START so the service is in the
      * foreground within the system window; content says "Starting".
      *
-     * §1.166: unconditional, and deliberately so — `startForeground` is a
+     * unconditional, and deliberately so — `startForeground` is a
      * *service-lifecycle* obligation with a hard system deadline, not a
      * notification refresh, so it is never skipped by the presence check. The
      * post is recorded only when notifications are actually enabled: on API 33+
@@ -456,12 +438,12 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     /**
      * Refresh the already-shown notification (NotificationManager.notify) — used
      * once the session is Running, whenever the active workspace's terminal
-     * count changes (audit §10: "update via notify on terminal/state changes"),
-     * and by [ACTION_REFRESH_NOTIFICATION] on every workspace resume (§1.166).
+     * count changes (audit: "update via notify on terminal/state changes"),
+     * and by [ACTION_REFRESH_NOTIFICATION] on every workspace resume.
      * The status reflects the current session state so a refresh during
      * Starting still reads "Starting".
      *
-     * §1.166: idempotent. The refresh is now lifecycle-driven, so it is called
+     * idempotent. The refresh is now lifecycle-driven, so it is called
      * far more often than the content changes; posting identical content would
      * re-animate the notification, re-sort it in the shade and re-trigger OEM
      * heads-up heuristics on every resume. [RuntimeNotificationPresence] decides,
@@ -489,7 +471,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
 
     /**
      * The user-visible identity of the notification as it should look right now
-     * (§1.166). Split out of [buildNotification] so the "does this differ from
+     * . Split out of [buildNotification] so the "does this differ from
      * what is on screen" comparison reads the same values the builder renders —
      * a snapshot derived independently would drift.
      */
@@ -514,7 +496,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
     }
 
     /**
-     * §1.166: the POST_NOTIFICATIONS grant on API 33+ *and* the user's app/channel
+     * the POST_NOTIFICATIONS grant on API 33+ *and* the user's app/channel
      * block on every API level, in one query. `areNotificationsEnabled` is the
      * right predicate rather than `checkSelfPermission`: a granted permission with
      * a blocked channel still shows nothing, and pre-33 has no permission to check.
@@ -523,7 +505,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         NotificationManagerCompat.from(this).areNotificationsEnabled()
 
     /**
-     * §1.166: is [NOTIFICATION_ID] still in the shade? This is what distinguishes
+     * is [NOTIFICATION_ID] still in the shade? This is what distinguishes
      * "already correct, skip" from "was cleared by the system while the workspace
      * kept running, repost".
      *
@@ -541,7 +523,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
 
     private fun buildNotification(snapshot: RuntimeNotificationPresence.Snapshot): Notification {
         val workspaceId = snapshot.workspaceId
-        // §1.103: Open restores the last-active terminal session — the deep
+        // Open restores the last-active terminal session — the deep
         // link carries the terminal id (lastActiveTerminalId falls back to T0)
         // so the tap lands on the Terminal screen, not the workspace main.
         val terminalId = snapshot.openTerminalId
@@ -563,7 +545,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         )
 
         // Stop: self-send ACTION_STOP so it works from the notification without
-        // the app being foreground (audit §10) — the manager's shared teardown
+        // the app being foreground (audit) — the manager's shared teardown
         // path, identical to a programmatic stop.
         val stopPending = PendingIntent.getService(
             this,
@@ -572,7 +554,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // §1.142: the wake-lock toggle. Self-sent like Stop so it works with the
+        // the wake-lock toggle. Self-sent like Stop so it works with the
         // app backgrounded, and its label carries the remaining time on the
         // bounded hold — the expiry is silent otherwise, and a user who cannot
         // see the ceiling experiences it as the feature randomly failing.
@@ -594,7 +576,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
             .build()
     }
 
-    /** §1.97/W4: keep the notification's terminal count current while running. */
+    /** keep the notification's terminal count current while running. */
     private fun observeTerminalStatesForNotification() {
         serviceScope.launch {
             workspaceTerminalManager.terminalStates.collect { states ->
@@ -642,11 +624,10 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
 
     override fun onDestroy() {
         super.onDestroy()
-        runCatching { application.unregisterActivityLifecycleCallbacks(activityVisibilityCallbacks) }
         // Stop the /proc overlay refresher BEFORE workspace teardown so its
         // last tick cannot race the rootfs being torn down underneath it.
         hostInfoBridge.stopOverlayTicker()
-        // P0-2 fix (ADR-0006), amended by Phase 07 (OPT-REL-005). History:
+        //  fix (ADR-0006), amended by. History:
         // the original code launched cleanup into serviceScope and cancelled
         // it before it ran (every proot process and tmux server leaked); the
         // first fix ran teardown synchronously on Main (runBlocking, 3 s
@@ -662,7 +643,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         //    it (RuntimeLifecycleManager.consumeShutdownMarkers).
         // 2. Launch the bounded teardown on cleanupScope (IO), NOT
         //    serviceScope — serviceScope is cancelled below and must never
-        //    take the teardown with it (the original P0-2 leak). cleanupScope
+        //  take the teardown with it (the original leak). cleanupScope
         //    self-cancels via invokeOnCompletion once the job ends.
         // 3. Cancel serviceScope as before: Main-scope notification/UI work
         //    has no business outliving the service.
@@ -681,26 +662,33 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         const val ACTION_STOP = "com.fem.linexa.ACTION_STOP_RUNTIME"
         const val ACTION_REFRESH_NOTIFICATION = "com.fem.linexa.ACTION_REFRESH_NOTIFICATION"
 
-        /** §1.142: the notification's wake-lock toggle (§1.100(5)). */
+        /** the notification's wake-lock toggle ((5)). */
         const val ACTION_TOGGLE_WAKE_LOCK = "com.fem.linexa.ACTION_TOGGLE_WAKE_LOCK"
         const val EXTRA_WORKSPACE_ID = "workspace_id"
 
-        /** §1.97/W4: distinct PendingIntent request codes for the Open/Stop actions. */
+        /** distinct PendingIntent request codes for the Open/Stop actions. */
         const val OPEN_NOTIFICATION_REQUEST_CODE = 1001
         const val STOP_NOTIFICATION_REQUEST_CODE = 1002
 
         /**
-         * §1.142: distinct from Open/Stop — a shared request code would let
+         * distinct from Open/Stop — a shared request code would let
          * `FLAG_UPDATE_CURRENT` rewrite the Stop action's intent into a wake-lock
          * toggle, so tapping Stop would keep the phone awake instead.
          */
         const val WAKE_LOCK_NOTIFICATION_REQUEST_CODE = 1003
 
-        /** P0-2 (ADR-0006): bounded timeout for synchronous teardown in onDestroy. */
+        /**
+         *  (ADR-0006): upper bound for the off-Main service teardown job in
+         * `onDestroy`. The service-side teardown is not synchronous any more
+         * the durable `.shutdown-pending` markers are
+         * written first, on the caller's thread, so a process death — or this
+         * bound firing between workspaces — is recovered by the next startup
+         * sweep.
+         */
         const val TEARDOWN_TIMEOUT_MS = 3_000L
 
         /**
-         * Phase 9B (OPT-ARCH-002): the workspace ID is the ONLY rootfs
+         * the workspace ID is the ONLY rootfs
          * identity crossing a process boundary. The rootfs path is derived
          * inside the service ([WorkspaceFileManager.getRootfsPath] — the
          * single path authority); no Intent extra carries it, so a start can
@@ -721,7 +709,7 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         }
 
         /**
-         * §1.142: toggle the Workspace-runtime wake lock (§1.100(5)). Self-sent
+         * toggle the Workspace-runtime wake lock ((5)). Self-sent
          * from the foreground notification's action, so it works with the app
          * backgrounded — the same mechanism as Stop. Ignored by
          * [onStartCommand] unless [workspaceId] is still the active runtime.
@@ -734,10 +722,10 @@ class RuntimeService : Service(), WorkspaceSessionSupervisor.Host {
         }
 
         /**
-         * §W6/§1.166: re-verify the foreground notification. Originally a
+         * re-verify the foreground notification. Originally a
          * one-shot recovery for a late POST_NOTIFICATIONS grant (the notification
          * posted by `startForeground` before the grant stays hidden on API 33+);
-         * §1.166 makes it the *lifecycle* re-check that `WorkspaceNavGraph` sends
+         *  makes it the *lifecycle* re-check that `WorkspaceNavGraph` sends
          * on every `ON_RESUME` of the workspace graph, so a grant made anywhere
          * (system dialog, Settings → Access) — or a notification cleared by the
          * system while the workspace kept running — recovers at the next resume

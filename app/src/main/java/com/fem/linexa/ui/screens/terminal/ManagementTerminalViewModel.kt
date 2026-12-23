@@ -21,23 +21,23 @@ import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 /**
- * The app-level Management Terminal (§4 Phase 2, §1.29) — a second call
+ * The app-level Management Terminal — a second call
  * site of the same pty mechanism as the per-workspace Terminal, but with no
  * workspace attached: it runs a host-side `/system/bin/sh` directly in a
  * `PtySession`.
  *
- * §1.43: Uses Android's system shell (`/system/bin/sh`) instead of the
+ * Uses Android's system shell (`/system/bin/sh`) instead of the
  * bootstrap busybox `sh` symlink. The bootstrap binaries live in filesDir
  * where Android SELinux (W^X enforcement, targetSdk 29+) blocks execve.
  * The system shell is always available and always executable.
  *
  * Nothing here goes through RuntimeService/SessionManager — management is
- * app-level and deliberately outside the workspace session-boundary (§1.2).
+ * app-level and deliberately outside the workspace session-boundary.
  * It reuses the same [PtySessionFactory]/`RealTerminalView` machinery as the
  * workspace Terminal, so the two terminals are literally the same screen
  * surface with different backing sessions.
  *
- * 2026-08-31 (Phase 2 — exit = fresh terminal, Termux-like): the management
+ * 2026-08-31 (— exit = fresh terminal, Termux-like): the management
  * terminal is a SINGLE-terminal experience, so a real shell exit (the user
  * typed `exit`) must not strand the screen on a dead view. One exit observer
  * per session awaits [PtySession.awaitExit] (a real process exit — never a
@@ -47,7 +47,7 @@ import javax.inject.Inject
  *  1. creates the fresh replacement shell first,
  *  2. publishes it through the SAME [session] StateFlow — one atomic swap;
  *     `RealTerminalView`'s update block re-attaches the new session to the
- *     existing view (§1.145 lifetime rule), so there is no intermediate
+ *  existing view (lifetime rule), so there is no intermediate
  *     null/loading frame,
  *  3. destroys the old pty afterwards (a no-op on an already-exited child;
  *     releases pty resources),
@@ -148,13 +148,35 @@ class ManagementTerminalViewModel @Inject constructor(
     }
 
     /**
+     * The explicit Close action: ends the host shell and returns to the
+     * never-opened state, so the next [start] builds a new one. Minimize and
+     * system back do not come here; they leave the shell running.
+     *
+     * The exit observer is cancelled first, otherwise the kill would read as a
+     * shell `exit` and open a replacement. [startMutex] orders this after a
+     * [start] that is still setting up.
+     */
+    fun close() {
+        viewModelScope.launch {
+            startMutex.withLock {
+                exitObserver?.cancel()
+                exitObserver = null
+                _session.value?.destroy()
+                _session.value = null
+                sessionId = null
+                rapidExits = 0
+            }
+        }
+    }
+
+    /**
      * The single session-construction path (first start, automatic
      * replacement and manual restart all build the identical shell).
      * Runs on the ViewModel's Main scope — the documented main-Looper
-     * contract for [PtySessionFactory] creation (§1.145).
+     * contract for [PtySessionFactory] creation.
      */
     private fun createSession(): PtySession {
-        // §16.3.2: `forceSetup`, not `setup`. The `!isReady` guard has already
+        // `forceSetup`, not `setup`. The `!isReady` guard has already
         // stat'd every managed binary and found the layout broken, so this is a
         // repair request, not a first-run initialization — and the memoised
         // `setup()` would answer it from a cached "converged" state and skip the
@@ -163,7 +185,7 @@ class ManagementTerminalViewModel @Inject constructor(
             bootstrapManager.forceSetup()
         }
 
-        // §1.43: Use Android's system shell — bootstrap binaries in filesDir
+        // Use Android's system shell — bootstrap binaries in filesDir
         // cannot be executed due to SELinux W^X enforcement (app_data_file
         // label blocks execve on Android 10+). /system/bin/sh is always
         // available and executable.
@@ -171,14 +193,14 @@ class ManagementTerminalViewModel @Inject constructor(
         val filesDir = getApplication<Application>().filesDir
         val env = bootstrapManager.processEnv() +
             mapOf(
-                // §1.66: management-shell PATH — bootstrap binDir first (the
-                // §1.57 applet layer guarantees the ls/clear/whoami/sed/…
+                // management-shell PATH — bootstrap binDir first (the
+                //  applet layer guarantees the ls/clear/whoami/sed/…
                 // symlinks), then Android's system dirs this host shell
                 // needs. Deliberately management-only: processEnv() stays
-                // the closed §1.49 host env for proot/installer invocations.
+                // the closed host env for proot/installer invocations.
                 "PATH" to "${bootstrapManager.binDir.absolutePath}:/system/bin:/system/xbin:/vendor/bin",
                 "TERM" to "xterm-256color",
-                // §26.2 (terminal audit): both terminal surfaces render through
+                //  (terminal audit): both terminal surfaces render through
                 // the same vendored terminal emulator, so the truecolour capability
                 // hint is equally true here — see PRootLauncher.buildLaunchSpec
                 // for why `TERM` cannot express it. Kept in sync with the guest
@@ -191,7 +213,7 @@ class ManagementTerminalViewModel @Inject constructor(
         return ptySessionFactory.create(
             workspaceId = "management",
             executable = sh,
-            // §1.30: lone "-l" here (the backend now prepends the executable
+            // lone "-l" here (the backend now prepends the executable
             // path as argv[0]; see TermuxPtySession).
             args = listOf("-l"),
             env = env,

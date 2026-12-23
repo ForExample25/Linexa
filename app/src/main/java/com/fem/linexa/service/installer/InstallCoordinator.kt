@@ -3,15 +3,21 @@ package com.fem.linexa.service.installer
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.annotation.StringRes
+import androidx.core.content.ContextCompat
+import com.fem.linexa.R
 import com.fem.linexa.core.format.FileSizeFormatter
+import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.core.filesystem.deleteRecursivelyAllowingReadOnly
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.data.WorkspaceContent
 import com.fem.linexa.data.resolveFeatureToggles
-import com.fem.linexa.domain.distro.ChecksumFormat
 import com.fem.linexa.domain.distro.DistroManifest
 import com.fem.linexa.domain.distro.DistroSource
+import com.fem.linexa.domain.distro.LrsProvenance
 import com.fem.linexa.domain.distro.ResolvedDownload
+import com.fem.linexa.domain.distro.staticDownload
+import com.fem.linexa.domain.process.OperationRegistry
 import com.fem.linexa.domain.workspace.DistroInfo
 import com.fem.linexa.domain.workspace.RuntimeConfig
 import com.fem.linexa.domain.workspace.TerminalSettings
@@ -20,11 +26,16 @@ import com.fem.linexa.domain.workspace.WorkspaceDeletionResult
 import com.fem.linexa.domain.workspace.WorkspaceMetadata
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.domain.workspace.WorkspaceStatus
-import com.fem.linexa.service.distro.ChecksumResolver
-import com.fem.linexa.service.distro.DistroDownloader
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessPolicy
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessProfile
 import com.fem.linexa.service.distro.DistroSourceResolverRegistry
-import com.fem.linexa.service.distro.DownloadResult
 import com.fem.linexa.service.distro.DownloadService
+import com.fem.linexa.service.distro.RootFsArchiveDownloader
+import com.fem.linexa.service.distro.RootFsArchiveRecord
+import com.fem.linexa.service.distro.RootFsArchiveRequest
+import com.fem.linexa.service.distro.RootFsArchiveState
+import com.fem.linexa.service.distro.RootFsDownloadHub
+import com.fem.linexa.service.distro.RootFsDownloadStore
 import com.fem.linexa.service.importservice.ImportService
 import com.fem.linexa.service.rootfs.BundledRootfsMetadataProvider
 import com.fem.linexa.service.rootfs.RootFsDescriptor
@@ -32,17 +43,19 @@ import com.fem.linexa.service.rootfs.RootFsMetadata
 import com.fem.linexa.service.rootfs.RootFsMetadataFile
 import com.fem.linexa.service.rootfs.profile.RootFsProfileResolver
 import com.fem.linexa.service.runtime.WorkspaceFileManager
-import com.fem.linexa.service.runtime.container.ContainerRuntime
 import com.fem.linexa.service.workspaceconfig.WorkspaceConfigParser
 import com.fem.linexa.service.workspaceconfig.launchSnapshot
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -53,7 +66,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.84: the user-facing install flow, orchestrated as ONE singleton state
+ * the user-facing install flow, orchestrated as ONE singleton state
  * machine so the screen is a thin observer and the installation logic has a
  * single owner (no two installs thrashing the same directories).
  *
@@ -77,8 +90,6 @@ class InstallCoordinator @Inject constructor(
     private val repository: WorkspaceRepository,
     private val fileManager: WorkspaceFileManager,
     private val installer: RootFsInstaller,
-    private val downloader: DistroDownloader,
-    private val checksumResolver: ChecksumResolver,
     private val resolverRegistry: DistroSourceResolverRegistry,
     private val configParser: WorkspaceConfigParser,
     /**
@@ -89,18 +100,37 @@ class InstallCoordinator @Inject constructor(
      */
     private val bundledRootfsMetadata: BundledRootfsMetadataProvider? = null,
     /**
-     * 2026-09-03 (issue #2 post-install validation): the container runtime,
-     * used ONCE per install to run the declared `linexa.health_check.command`
-     * inside the freshly activated rootfs — the "can this rootfs actually
-     * start" gate. Nullable with the same default-for-tests rationale as
-     * [bundledRootfsMetadata]; null (or an undeclared check) simply keeps the
-     * pre-existing static verification. No cycle: the runtime never depends
-     * on this coordinator.
+     * R2: the shared finalizer. It owns structural verification, recovery's
+     * boot proof, and the declared health check, then writes `Ready` plus the
+     * post-install metadata in one atomic mutation. The coordinator no longer
+     * has a private verification path or a container-runtime dependency.
      */
-    private val containerRuntime: ContainerRuntime? = null
+    private val rootFsFinalizer: RootFsFinalizer,
+    /**
+     * The process-wide operation registry. Optional only so JVM tests that do
+     * not exercise cross-screen coordination can keep their plain constructor
+     * call; production injects the singleton and every real RootFS workflow
+     * holds its global slot for its whole lifetime.
+     */
+    private val operationRegistry: OperationRegistry? = null,
+    /**
+     * Persistent archive repository. The install flow asks the foreground
+     * [DownloadService] to fill it; the screen only observes progress.
+     */
+    private val archiveStore: RootFsDownloadStore,
+    private val archiveHub: RootFsDownloadHub,
+    private val archiveDownloader: RootFsArchiveDownloader
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Local archive → installer source URI. `android.net.Uri.fromFile` is a
+     * stub in plain JVM tests, so the reuse path goes through this seam; the
+     * production value is the framework factory.
+     */
+    internal var fileUriFactory: (File) -> Uri = { Uri.fromFile(it) }
+
     private val _state = MutableStateFlow<InstallFlowState>(InstallFlowState.Idle)
     val state: StateFlow<InstallFlowState> = _state.asStateFlow()
 
@@ -109,7 +139,47 @@ class InstallCoordinator @Inject constructor(
     private var pending: Pending? = null
 
     /**
-     * RF-011: every flow gets a generation. Cancelling (or starting a new
+     * Process-registry identity of the active flow. [activeOwnerToken] is the
+     * coordinator's own write capability — screens never receive it, so a stale
+     * ViewModel cannot release or overwrite a newer flow's slot.
+     */
+    private var activeFlowId: String? = null
+    private var activeOwnerToken: String? = null
+
+    /**
+     * The selection currently owned by this coordinator. Kept separately from
+     * [pending] because [pending] only exists after analysis; without it a
+     * recreated screen during download/analysis would look like a *different*
+     * request and be rejected instead of reattaching.
+     */
+    private var activeSelection: InstallSelection? = null
+
+    /**
+     * Identity of the archive transfer this flow is waiting on (or of the
+     * completed archive it is reusing). Set as soon as a catalog archive is
+     * resolved, so cancellation can stop the *unfinished* transfer without
+     * ever touching a validated completed archive.
+     */
+    private var activeArchiveIdentity: String? = null
+
+    /**
+     * Set while the screen is being asked "use the existing download?".
+     * Completing it resumes [prepareDistroSource]; it is never used to make
+     * the download itself survive anything (that is the service's job).
+     */
+    private var reuseDecision: CompletableDeferred<ArchiveReuseDecision>? = null
+
+    /**
+     * Observer tokens (one per InstallFlowViewModel). A screen leaving does not
+     * cancel a committed install; for an uncommitted Preparing/Ready flow the
+     * coordinator waits [DETACH_CANCEL_GRACE_MS] so an Activity recreation can
+     * reattach before the flow is abandoned.
+     */
+    private val observers = mutableMapOf<String, String>()
+    private val detachJobs = mutableMapOf<String, Job>()
+
+    /**
+     * every flow gets a generation. Cancelling (or starting a new
      * flow) bumps it, so a cancelled job that is still winding down — or a
      * progress callback already queued on the dispatcher — cannot overwrite
      * the newer flow's state or the post-cancel [InstallFlowState.Idle].
@@ -127,6 +197,152 @@ class InstallCoordinator @Inject constructor(
     }
 
     /**
+     * The single state-write path for a flow job. A stale generation is
+     * discarded before it can reach either the screen or the process registry;
+     * terminal states settle ownership exactly once.
+     */
+    private fun publishFlow(generation: Long, state: InstallFlowState) {
+        if (generation != flowGeneration) return
+        _state.value = state
+        if (state is InstallFlowState.Completed) {
+            finishRegistry(
+                OperationRegistry.State.COMPLETED,
+                result = state.workspaceId
+            )
+        } else if (state is InstallFlowState.Failed) {
+            finishRegistry(
+                OperationRegistry.State.FAILED,
+                error = state.reason
+            )
+        } else {
+            syncRegistry(state)
+        }
+    }
+
+    /** Mirrors the flow's real step/progress into the process registry. */
+    private fun syncRegistry(state: InstallFlowState) {
+        val registry = operationRegistry ?: return
+        val id = activeFlowId ?: return
+        val token = activeOwnerToken ?: return
+        val phase: OperationRegistry.Phase
+        val progress: Float?
+        val activity: String?
+        val cancellable: Boolean
+        when (state) {
+            is InstallFlowState.Preparing -> {
+                phase = phaseOf(state.step)
+                progress = state.progress
+                activity = state.currentEntryName
+                cancellable = true
+            }
+            is InstallFlowState.Ready -> {
+                phase = OperationRegistry.Phase.WAITING_CONFIRMATION
+                progress = 1f
+                activity = null
+                cancellable = true
+            }
+            is InstallFlowState.ReuseAvailable -> {
+                // Not downloading yet: the user has to choose between the
+                // validated archive on disk and a fresh transfer.
+                phase = OperationRegistry.Phase.WAITING_CONFIRMATION
+                progress = null
+                activity = null
+                cancellable = true
+            }
+            is InstallFlowState.Installing -> {
+                phase = phaseOf(state.step)
+                progress = state.progress
+                activity = state.currentEntryName
+                // Verification is the post-extraction atomic consistency
+                // boundary: it must not be interrupted half-way. Earlier
+                // stages (download/analyze/extract/fix/finalize) remain
+                // cancellable through the explicit confirmation flow.
+                cancellable = state.step != InstallStep.VERIFYING
+            }
+            else -> return
+        }
+        registry.publish(
+            id = id,
+            ownerToken = token,
+            state = OperationRegistry.State.RUNNING,
+            phase = phase,
+            progress = progress,
+            currentActivity = activity,
+            cancellable = cancellable
+        )
+    }
+
+    private fun finishRegistry(
+        state: OperationRegistry.State,
+        error: String? = null,
+        result: String? = null
+    ) {
+        val id = activeFlowId
+        val token = activeOwnerToken
+        if (operationRegistry != null && id != null && token != null) {
+            operationRegistry.finish(id, token, state, error = error, result = result)
+        }
+        // Keep [activeFlowId] until the next prepare: it is the identity an
+        // observing screen uses to show its own terminal Completed/Failed
+        // state. Ownership itself is gone (token cleared, slot released).
+        activeOwnerToken = null
+        activeSelection = null
+        activeArchiveIdentity = null
+        reuseDecision = null
+    }
+
+    private fun phaseOf(step: InstallStep): OperationRegistry.Phase = when (step) {
+        InstallStep.DOWNLOADING -> OperationRegistry.Phase.DOWNLOADING
+        InstallStep.ANALYZING -> OperationRegistry.Phase.ANALYZING
+        InstallStep.EXTRACTING -> OperationRegistry.Phase.EXTRACTING
+        InstallStep.FIXING -> OperationRegistry.Phase.FIXING
+        InstallStep.FINALIZING -> OperationRegistry.Phase.FINALIZING
+        InstallStep.VERIFYING -> OperationRegistry.Phase.VERIFYING
+    }
+
+    private fun observe(observerToken: String, flowId: String) {
+        observers[observerToken] = flowId
+        detachJobs.remove(observerToken)?.cancel()
+    }
+
+    private fun hasObservers(): Boolean {
+        val flowId = activeFlowId ?: return false
+        return observers.values.any { it == flowId }
+    }
+
+    /**
+     * Releases a completed preparation nobody is looking at (e.g. a download
+     * finished after the user left the screen). The validated archive stays in
+     * [RootFsDownloadStore]; only the transient workspace/analysis staging and
+     * the process-registry slot are released, so the next install request is
+     * not rejected as Busy.
+     */
+    private fun releaseUnobservedReady(state: InstallFlowState.Ready) {
+        val flowId = activeFlowId ?: return
+        if (observers.values.any { it == flowId }) return
+        val ownerToken = activeOwnerToken
+        flowGeneration++
+        activeJob = null
+        pending = null
+        progressTracker = null
+        activeWorkspaceId = null
+        activeFlowId = null
+        activeOwnerToken = null
+        activeSelection = null
+        activeArchiveIdentity = null
+        reuseDecision?.cancel()
+        reuseDecision = null
+        _state.value = InstallFlowState.Idle
+        // Staging can contain a partially copied archive: delete it off the
+        // caller's thread (prepare() runs on the UI thread).
+        scope.launch { cleanupWorkspace(state.summary.workspaceId) }
+        if (ownerToken != null) {
+            operationRegistry?.finish(flowId, ownerToken, OperationRegistry.State.CANCELLED)
+        }
+        Logger.i(TAG, "Released unobserved Ready flow $flowId; the completed archive was kept")
+    }
+
+    /**
      * Issue #5 (2026-09-03): the shared weighted monotonic progress tracker
      * for the active flow. Recreated by [prepare]; read by the download,
      * analyze, extract, fix, finalize and verify event mappers so every
@@ -134,31 +350,88 @@ class InstallCoordinator @Inject constructor(
      */
     private var progressTracker: StagedProgressTracker? = null
 
-    /** Starts (or restarts, for a different selection) the flow. */
-    fun prepare(selection: InstallSelection) {
+    /**
+     * Starts the flow, attaches to the already-running identical flow, or
+     * reports Busy without touching the active operation.
+     *
+     * This is the RootFS exclusivity contract: a different RootFS request is
+     * rejected immediately (never queued, never auto-started later), and the
+     * active workflow keeps its state, its screen and its reservation.
+     */
+    fun prepare(
+        selection: InstallSelection,
+        observerToken: String = ""
+    ): PrepareOutcome {
         val current = _state.value
-        val alreadyRunningThis =
-            (current is InstallFlowState.Preparing || current is InstallFlowState.Ready || current is InstallFlowState.Installing) &&
-                pending?.selection?.sameAs(selection) == true
-        if (alreadyRunningThis) return
-        // Pre-release audit fix (2026-09-02, finding U6/M-3): a different
-        // selection while an install is RUNNING no longer aborts it. The old
-        // abortActive() path cancelled the in-flight job AND deleted the
-        // workspace row + staging the user had already confirmed — silently
-        // destroying a committed install, contradicting [cancel]'s own
-        // documented policy ("once Installing, an in-flight extraction is
-        // left to finish and its workspace survives"). The flow now refuses
-        // until the running install completes; the caller surfaces the
-        // existing state card.
-        if (current is InstallFlowState.Installing) {
-            Logger.w(TAG, "prepare() ignored: an install is already running for $activeWorkspaceId")
-            return
+        val sameSelection = activeSelection?.sameAs(selection) == true
+        val active = current is InstallFlowState.Preparing ||
+            current is InstallFlowState.ReuseAvailable ||
+            current is InstallFlowState.Ready ||
+            current is InstallFlowState.Installing
+
+        if (active && sameSelection) {
+            // A recreated screen (rotation, back-stack restore) attaches to the
+            // SAME operation. It never restarts the download or re-analyzes.
+            val flowId = activeFlowId ?: activeWorkspaceId.orEmpty()
+            if (observerToken.isNotBlank()) observe(observerToken, flowId)
+            return PrepareOutcome.Attached(flowId)
         }
-        if (current is InstallFlowState.Preparing || current is InstallFlowState.Ready) {
-            abortActive()
+        // A background download that completed while the user was away leaves
+        // a Ready summary nobody observes. It must not block a NEW install:
+        // release the preparation slot/workspace, but keep the archive (the
+        // whole point of the durable store) so it is offered for reuse.
+        if (active && current is InstallFlowState.Ready && !hasObservers()) {
+            releaseUnobservedReady(current)
+        }
+        val afterRelease = _state.value
+        if (afterRelease is InstallFlowState.Preparing ||
+            afterRelease is InstallFlowState.ReuseAvailable ||
+            afterRelease is InstallFlowState.Ready ||
+            afterRelease is InstallFlowState.Installing
+        ) {
+            val busy = busyFrom(afterRelease)
+            Logger.w(TAG, "prepare() rejected: another RootFS operation is active (${busy.activeTitle})")
+            // The coordinator's state belongs to the ACTIVE flow and is never
+            // overwritten by a rejected request. The requesting ViewModel owns
+            // its own busy projection, so screen A keeps showing real progress.
+            return PrepareOutcome.Busy(busy)
+        }
+        // A cancellation cleanup may still be finishing on disk. The registry
+        // still owns the slot; claim() below rejects with an honest busy state.
+        val flowId = UUID.randomUUID().toString()
+        val ownerToken = UUID.randomUUID().toString()
+        val operation = operationRegistry?.claim(
+            OperationRegistry.OperationSpec(
+                id = flowId,
+                ownerToken = ownerToken,
+                type = flowType(selection),
+                policy = OperationRegistry.Policy.FOREGROUND_ONLY,
+                title = selectionTitle(selection) ?: "RootFS",
+                description = selectionDescription(selection),
+                slot = OperationRegistry.ROOTFS_SLOT,
+                phase = if (selection is InstallSelection.Distro) {
+                    OperationRegistry.Phase.DOWNLOADING
+                } else {
+                    OperationRegistry.Phase.ANALYZING
+                },
+                cancellable = true
+            )
+        )
+        if (operation is OperationRegistry.Claim.Busy) {
+            val busy = busyFrom(operation.active)
+            Logger.w(TAG, "prepare() rejected: RootFS slot held by ${operation.active.id}")
+            return PrepareOutcome.Busy(busy)
         }
 
+        activeFlowId = flowId
+        activeOwnerToken = ownerToken
+        activeSelection = selection
+        if (observerToken.isNotBlank()) observe(observerToken, flowId)
+        operationRegistry?.registerCancelHandler(flowId, ownerToken) { cancelOwned(flowId) }
+
         pending = null
+        activeArchiveIdentity = null
+        reuseDecision = null
         val workspaceId = UUID.randomUUID().toString()
         activeWorkspaceId = workspaceId
         // Issue #5 (2026-09-03): one weighted monotonic tracker for the WHOLE
@@ -167,14 +440,15 @@ class InstallCoordinator @Inject constructor(
         progressTracker = newProgressTracker()
         val generation = ++flowGeneration
         _state.value = InstallFlowState.Preparing(initialStep(selection), 0f)
+        syncRegistry(_state.value)
 
         activeJob = scope.launch {
-            fun publish(state: InstallFlowState) = publishState(generation, state)
+            fun publish(state: InstallFlowState) = publishFlow(generation, state)
             try {
                 val source = when (selection) {
                     is InstallSelection.Distro -> {
                         publish(InstallFlowState.Preparing(InstallStep.DOWNLOADING, 0f))
-                        prepareDistroSource(workspaceId, selection.manifest)
+                        prepareDistroSource(selection.manifest, generation)
                     }
                     is InstallSelection.File -> {
                         tryTakePersistableUriPermission(selection.uri)
@@ -182,6 +456,12 @@ class InstallCoordinator @Inject constructor(
                     }
                 }
 
+                // A catalog archive has a real transfer stage. A local file
+                // has none: completing that weight unconditionally would push
+                // analysis/extraction past their bands on the UI bar.
+                if (selection is InstallSelection.Distro) {
+                    progressTracker?.complete(STAGE_DOWNLOADING)
+                }
                 publish(InstallFlowState.Preparing(InstallStep.ANALYZING, progressTracker?.update(STAGE_ANALYZING, null) ?: 0f))
                 val analysis = installer.analyze(
                     workspaceId = workspaceId,
@@ -219,11 +499,24 @@ class InstallCoordinator @Inject constructor(
 
                 when (analysis) {
                     is AnalyzeResult.Failure -> {
+                        // An archive that cannot be analyzed is not installable:
+                        // never offer it again as a reusable download. The
+                        // persistent artifact is the only thing invalidated —
+                        // no unrelated partial is touched.
+                        source.archiveIdentity?.let { identity ->
+                            archiveStore.invalidate(identity, analysis.reason)
+                        }
                         cleanupWorkspace(workspaceId)
                         publish(InstallFlowState.Failed(analysis.reason))
                     }
                     is AnalyzeResult.Success -> {
-                        val summary = buildSummary(workspaceId, selection, analysis)
+                        val summary = buildSummary(
+                            workspaceId,
+                            selection,
+                            analysis,
+                            reusedArchive = source.reused,
+                            archiveVerified = source.expectedSha256 != null
+                        )
                         pending = Pending(selection, workspaceId, summary, analysis, source.expectedSha256 != null)
                         publish(InstallFlowState.Ready(summary))
                     }
@@ -233,22 +526,40 @@ class InstallCoordinator @Inject constructor(
             } catch (e: Exception) {
                 Logger.e(TAG, "Install preparation failed", e)
                 cleanupWorkspace(workspaceId)
-                publish(InstallFlowState.Failed(e.message ?: "Preparation failed"))
+                publish(
+                    InstallFlowState.Failed(
+                        e.message ?: localized(
+                            R.string.operation_error_preparation_failed,
+                            "Preparation failed"
+                        )
+                    )
+                )
             }
         }
+        return PrepareOutcome.Started(flowId)
     }
 
     /**
      * User confirmed the [InstallFlowState.Ready] summary, optionally with an
-     * edited [containerName] (the display name of the new workspace).
-     * Commits the install.
+     * edited [containerName] (the display name of the new workspace), and
+     * chose an access [accessProfile].
+     *
+     * The profile default is [WorkspaceAccessProfile.LEGACY] on purpose: a
+     * caller that does not know about profiles must not silently assign a new
+     * one. The interactive confirmation UI always passes the user's explicit
+     * choice (Recommended is only its initial selection). The profile is
+     * carried in [Pending] and written in the same insert as the rest of the
+     * workspace metadata.
      */
-    fun confirm(containerName: String) {
+    fun confirm(
+        containerName: String,
+        accessProfile: WorkspaceAccessProfile = WorkspaceAccessProfile.LEGACY
+    ) {
         val current = _state.value
         if (current !is InstallFlowState.Ready) return
         val base = pending ?: return
         val name = containerName.trim().ifBlank { current.summary.containerCode }
-        val p = base.copy(containerName = name)
+        val p = base.copy(containerName = name, accessProfile = accessProfile)
         pending = p
 
         // Transition out of Ready SYNCHRONOUSLY: the confirmation screen pops
@@ -257,11 +568,17 @@ class InstallCoordinator @Inject constructor(
         // non-terminal flows now that Installing is cancellable too).
         _state.value = InstallFlowState.Installing(InstallStep.EXTRACTING, null)
         val generation = ++flowGeneration
+        syncRegistry(_state.value)
 
         activeJob = scope.launch {
-            fun publish(state: InstallFlowState) = publishState(generation, state)
+            fun publish(state: InstallFlowState) = publishFlow(generation, state)
+            // R2 hardening: once the finalizer has persisted Ready, this flow
+            // is committed. A later cleanup/logging failure must not reach the
+            // outer catch and rewrite the row as Broken. Declared outside the
+            // try so the catch can see it.
+            var finalizedReady = false
             try {
-                // §1.88: re-verify free space at the moment of commit — time
+                // re-verify free space at the moment of commit — time
                 // has passed since the analysis estimate and other installs may
                 // have consumed space since. Fails BEFORE the workspace row is
                 // created (no half-Importing row for a storage-rejected install).
@@ -272,7 +589,12 @@ class InstallCoordinator @Inject constructor(
                     cleanupWorkspace(p.workspaceId)
                     publish(
                         InstallFlowState.Failed(
-                            "Insufficient disk space to install: need ~${FileSizeFormatter.format(requiredFreeBytes)}, have ${FileSizeFormatter.format(availableBytes)}"
+                            localized(
+                                R.string.operation_error_insufficient_space,
+                                "Insufficient disk space to install: need ~%1\$s, have %2\$s",
+                                FileSizeFormatter.format(requiredFreeBytes),
+                                FileSizeFormatter.format(availableBytes)
+                            )
                         )
                     )
                     return@launch
@@ -309,11 +631,11 @@ class InstallCoordinator @Inject constructor(
                     )
                 }) {
                     is InstallResult.Success -> {
-                        // §1.86: never show a success card before the rootfs has been
-                        // verified on disk AND its metadata persisted as Ready. A crash
-                        // or a dead DB row here must surface as failure + a Broken
-                        // record, never as a completed install that the workspace list
-                        // cannot actually list/run.
+                        // R2: never show a success card before the rootfs has
+                        // passed the shared finalizer and `Ready` + the
+                        // post-install metadata were persisted in ONE atomic
+                        // mutation. A dead DB row or a status conflict must
+                        // surface as failure, never as a completed install.
                         publish(
                             InstallFlowState.Installing(
                                 InstallStep.VERIFYING,
@@ -321,19 +643,86 @@ class InstallCoordinator @Inject constructor(
                                 null
                             )
                         )
-                        val verifyFailure = verifyRootfs(p)
-                        if (verifyFailure != null) {
-                            Logger.w(TAG, "Rootfs verification failed for ${p.workspaceId}: $verifyFailure")
-                            repository.updateStatus(p.workspaceId, WorkspaceStatus.Broken(verifyFailure))
-                            publish(InstallFlowState.Failed(verifyFailure, workspaceId = p.workspaceId))
-                        } else if (!updateWorkspaceAfterSuccess(p, result.sha256)) {
-                            Logger.e(TAG, "Metadata persistence failed for ${p.workspaceId} — not showing success")
-                            repository.updateStatus(p.workspaceId, WorkspaceStatus.Broken("Workspace record could not be persisted"))
-                            publish(InstallFlowState.Failed("Workspace record could not be persisted", workspaceId = p.workspaceId))
+                        val currentRow = repository.getById(p.workspaceId)
+                        if (currentRow == null) {
+                            Logger.e(
+                                TAG,
+                                "Workspace row for ${p.workspaceId} vanished before finalization — not showing success"
+                            )
+                            publish(
+                                InstallFlowState.Failed(
+                                    persistenceFailureCopy(),
+                                    workspaceId = p.workspaceId
+                                )
+                            )
                         } else {
-                            fileManager.deleteDownloadCache(p.workspaceId)
-                            publish(InstallFlowState.Completed(p.workspaceId))
-                            Logger.i(TAG, "Install completed for ${p.workspaceId} (sha256=${result.sha256}, verified=${p.sha256Verified})")
+                            val metadata = successMetadataTransform(
+                                p = p,
+                                sha256 = result.sha256,
+                                baseRuntimeConfig = currentRow.runtimeConfig
+                            )
+                            when (
+                                val outcome = rootFsFinalizer.finalize(
+                                    RootFsVerificationPlan.forInstall(p.workspaceId, p.analysis),
+                                    metadata
+                                )
+                            ) {
+                                is RootFsFinalizationResult.Ready -> {
+                                    finalizedReady = true
+                                    // Best-effort: Ready is the committed
+                                    // truth. Reclaiming the archive cache must
+                                    // never turn a verified install into a
+                                    // failure (audit finding: the outer catch
+                                    // used to downgrade Ready to Broken here).
+                                    deleteDownloadCacheBestEffort(p.workspaceId)
+                                    publish(InstallFlowState.Completed(p.workspaceId))
+                                    Logger.i(
+                                        TAG,
+                                        "Install completed for ${p.workspaceId} " +
+                                            "(sha256=${result.sha256}, verified=${p.sha256Verified})"
+                                    )
+                                }
+                                is RootFsFinalizationResult.Failed -> {
+                                    Logger.w(
+                                        TAG,
+                                        "Rootfs finalization failed for ${p.workspaceId}: ${outcome.reason}"
+                                    )
+                                    publish(
+                                        InstallFlowState.Failed(
+                                            outcome.reason,
+                                            workspaceId = p.workspaceId
+                                        )
+                                    )
+                                }
+                                RootFsFinalizationResult.WorkspaceMissing -> {
+                                    Logger.e(
+                                        TAG,
+                                        "Workspace row for ${p.workspaceId} vanished during finalization"
+                                    )
+                                    publish(
+                                        InstallFlowState.Failed(
+                                            persistenceFailureCopy(),
+                                            workspaceId = p.workspaceId
+                                        )
+                                    )
+                                }
+                                is RootFsFinalizationResult.StatusConflict -> {
+                                    Logger.w(
+                                        TAG,
+                                        "Workspace ${p.workspaceId} moved to ${outcome.current} " +
+                                            "during finalization — not overwriting it"
+                                    )
+                                    publish(
+                                        InstallFlowState.Failed(
+                                            localized(
+                                                R.string.operation_error_installation_failed,
+                                                "Installation failed"
+                                            ),
+                                            workspaceId = p.workspaceId
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                     is InstallResult.Failure -> {
@@ -343,85 +732,452 @@ class InstallCoordinator @Inject constructor(
                     }
                 }
             } catch (e: CancellationException) {
-                // RF-010: a user cancel during Installing. abortActive() owns
+                // a user cancel during Installing. abortActive owns
                 // the teardown (it joins this job, then deletes the workspace
                 // row + directory) — the job itself must not write a Broken
                 // status or a Failed state on the way out.
                 throw e
             } catch (e: Exception) {
+                val reason = e.message ?: localized(
+                    R.string.operation_error_installation_failed,
+                    "Installation failed"
+                )
+                if (finalizedReady) {
+                    // The finalizer already committed Ready. Everything after
+                    // that point (cache reclamation, logging) is best-effort;
+                    // downgrading the row here would falsely mark a verified
+                    // workspace Broken.
+                    Logger.e(
+                        TAG,
+                        "Post-finalization step failed for ${p.workspaceId}; " +
+                            "the workspace is already Ready and is not downgraded",
+                        e
+                    )
+                    publish(InstallFlowState.Completed(p.workspaceId))
+                    return@launch
+                }
+                val current = try {
+                    repository.getById(p.workspaceId)
+                } catch (readError: Exception) {
+                    Logger.e(TAG, "Could not re-read ${p.workspaceId} after failure", readError)
+                    null
+                }
+                if (current?.status is WorkspaceStatus.Ready) {
+                    // A concurrent writer (or a finalizer that committed before
+                    // the exception) owns a verified row; never overwrite it.
+                    Logger.e(
+                        TAG,
+                        "Not downgrading Ready workspace ${p.workspaceId} after a failure",
+                        e
+                    )
+                    publish(InstallFlowState.Failed(reason, workspaceId = p.workspaceId))
+                    return@launch
+                }
                 Logger.e(TAG, "Install failed for ${p.workspaceId}", e)
-                repository.updateStatus(p.workspaceId, WorkspaceStatus.Broken(e.message ?: "Installation failed"))
-                publish(InstallFlowState.Failed(e.message ?: "Installation failed", workspaceId = p.workspaceId))
+                repository.updateStatus(p.workspaceId, WorkspaceStatus.Broken(reason))
+                publish(InstallFlowState.Failed(reason, workspaceId = p.workspaceId))
             }
         }
     }
 
     /**
      * Aborts a flow the user has not committed, or one they explicitly cancel
-     * while it is installing (RF-010/UX-001). The cancelled job keeps running
+     * while it is installing. The cancelled job keeps running
      * until its next suspension/cancellation check, so the workspace is
-     * deleted only after the job has finished (RF-011): deleting the
+     * deleted only after the job has finished: deleting the
      * directory underneath a still-running writer can orphan paths and
      * resurrect files inside a tree being removed.
      */
-    fun cancel() {
-        when (_state.value) {
-            is InstallFlowState.Preparing,
-            is InstallFlowState.Ready,
-            is InstallFlowState.Installing -> abortActive()
-            else -> Unit
+    fun cancel() = cancelOwned(flowId = null)
+
+    /**
+     * Explicit, owner-checked cancellation from the install screen.
+     *
+     * [flowId] null is the compatibility path used by older call sites; it
+     * cancels whatever is active. The UI always passes the flow it is looking
+     * at, so a stale screen cannot cancel a newer operation.
+     */
+    fun cancelOwned(flowId: String?): Boolean {
+        val currentFlow = activeFlowId
+        if (flowId != null && currentFlow != null && flowId != currentFlow) {
+            Logger.w(TAG, "cancelOwned($flowId) ignored: active flow is $currentFlow")
+            return false
         }
+        return when (_state.value) {
+            is InstallFlowState.Preparing,
+            is InstallFlowState.ReuseAvailable,
+            is InstallFlowState.Ready,
+            is InstallFlowState.Installing -> {
+                abortActive()
+                true
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * The current flow id, for an observing ViewModel. Null when this screen
+     * is showing a rejected/missing flow.
+     */
+    fun flowId(): String? = activeFlowId
+
+    /**
+     * Attaches a screen opened from the Activity Process Manager (install
+     * route with no selection) to the currently active flow. Returns null when
+     * there is nothing active to return to.
+     */
+    fun attachObservedFlow(observerToken: String): String? {
+        val id = activeFlowId ?: return null
+        val current = _state.value
+        if (current !is InstallFlowState.Preparing &&
+            current !is InstallFlowState.ReuseAvailable &&
+            current !is InstallFlowState.Ready &&
+            current !is InstallFlowState.Installing
+        ) {
+            return null
+        }
+        if (observerToken.isNotBlank()) observe(observerToken, id)
+        return id
+    }
+
+    /**
+     * A screen is leaving. An uncommitted flow is abandoned only after a short
+     * grace period with no observer left — that grace is what makes Activity
+     * recreation (old ViewModel clears, new one prepares the same selection)
+     * safe. A committed Installing flow is never cancelled by navigation.
+     */
+    fun detach(observerToken: String) {
+        val flowId = observers.remove(observerToken) ?: return
+        detachJobs.remove(observerToken)?.cancel()
+        if (observers.values.any { it == flowId }) return
+        val current = _state.value
+        if (current !is InstallFlowState.Preparing &&
+            current !is InstallFlowState.ReuseAvailable &&
+            current !is InstallFlowState.Ready
+        ) {
+            return
+        }
+        // The transfer belongs to the foreground DownloadService, not to this
+        // coroutine or the screen. Losing the last observer during DOWNLOADING
+        // must NOT cancel it: that is exactly what lets the user leave the
+        // install flow and keep downloading. An explicit Back/cancel still
+        // stops it through cancelOwned().
+        if (current is InstallFlowState.Preparing &&
+            current.step == InstallStep.DOWNLOADING &&
+            activeArchiveIdentity != null
+        ) {
+            return
+        }
+        if (activeFlowId != flowId) return
+        detachJobs[observerToken] = scope.launch {
+            kotlinx.coroutines.delay(DETACH_CANCEL_GRACE_MS)
+            if (observers.values.none { it == flowId }) {
+                cancelOwned(flowId)
+            }
+        }
+    }
+
+    /**
+     * Localize an operation message without letting resource resolution break
+     * the workflow.
+     *
+     * This class is also constructed in plain JVM tests with a mocked
+     * `Application` that has no resources. Localization is a presentation
+     * concern; a failure to resolve it must never abort an install or replace a
+     * real state transition with an exception. Production resolves through
+     * [linexaString]; the English fallback is only the last-resort safety net.
+     */
+    private fun localized(@StringRes resId: Int, fallback: String, vararg args: Any): String =
+        runCatching { application.linexaString(resId, *args) }
+            .getOrElse { String.format(Locale.ROOT, fallback, *args) }
+
+    private fun busyFrom(state: InstallFlowState): InstallFlowState.Busy = when (state) {
+        is InstallFlowState.Preparing -> InstallFlowState.Busy(
+            reason = reasonFor(state),
+            activeTitle = selectionTitle(pending?.selection),
+            activePhase = state.step.name
+        )
+        is InstallFlowState.Ready -> InstallFlowState.Busy(
+            reason = localized(
+                R.string.operation_busy_analysis_confirm,
+                "RootFS analysis is waiting for confirmation"
+            ),
+            activeTitle = state.summary.distroLabel,
+            activePhase = "CONFIRM"
+        )
+        is InstallFlowState.ReuseAvailable -> InstallFlowState.Busy(
+            reason = localized(
+                R.string.operation_busy_analysis_confirm,
+                "RootFS download is waiting for a choice"
+            ),
+            activeTitle = state.archive.distroLabel,
+            activePhase = "REUSE"
+        )
+        is InstallFlowState.Installing -> InstallFlowState.Busy(
+            reason = localized(
+                R.string.operation_busy_install_running,
+                "A RootFS installation is already running"
+            ),
+            activeTitle = pending?.summary?.distroLabel,
+            activePhase = state.step.name
+        )
+        else -> InstallFlowState.Busy(
+            reason = localized(
+                R.string.operation_busy_operation_running,
+                "A RootFS operation is already running"
+            )
+        )
+    }
+
+    private fun busyFrom(active: OperationRegistry.OperationSnapshot): InstallFlowState.Busy =
+        InstallFlowState.Busy(
+            reason = localized(
+                R.string.operation_busy_slot_owned,
+                "Another RootFS operation owns the installation slot"
+            ),
+            activeTitle = active.title,
+            activePhase = active.phase.name
+        )
+
+    private fun reasonFor(state: InstallFlowState.Preparing): String = when (state.step) {
+        InstallStep.DOWNLOADING -> localized(
+            R.string.operation_busy_downloading,
+            "A RootFS download is already running"
+        )
+        InstallStep.ANALYZING -> localized(
+            R.string.operation_busy_analyzing,
+            "A RootFS archive is already being analyzed"
+        )
+        InstallStep.EXTRACTING -> localized(
+            R.string.operation_busy_install_running,
+            "A RootFS installation is already running"
+        )
+        InstallStep.FIXING -> localized(
+            R.string.operation_busy_install_running,
+            "A RootFS installation is already running"
+        )
+        InstallStep.FINALIZING -> localized(
+            R.string.operation_busy_install_running,
+            "A RootFS installation is already running"
+        )
+        InstallStep.VERIFYING -> localized(
+            R.string.operation_busy_verifying,
+            "A RootFS installation is already being verified"
+        )
     }
 
     // ── preparation helpers ─────────────────────────────────────────────
 
-    private suspend fun prepareDistroSource(workspaceId: String, manifest: DistroManifest): PreparedSource {
+    private suspend fun prepareDistroSource(
+        manifest: DistroManifest,
+        generation: Long
+    ): PreparedSource {
         val resolved = resolveSource(manifest)
             ?: throw IllegalStateException("Could not resolve a download URL for ${manifest.displayName}")
-        val archiveFileName = resolved.downloadUrl.substringAfterLast('/')
-        val destination = fileManager.getDownloadCachePath(workspaceId, archiveFileName)
+        val archiveFileName = resolved.downloadUrl.substringAfterLast('/').substringBefore('?')
+        val request = RootFsArchiveRequest(
+            distroId = manifest.id,
+            displayName = manifest.displayName,
+            version = manifest.version,
+            downloadUrl = resolved.downloadUrl,
+            checksumUrl = resolved.checksumUrl,
+            checksumFormat = resolved.checksumFormat,
+            checksumLookupName = archiveFileName,
+            sha256 = resolved.sha256,
+            expectedSizeBytes = resolved.sizeBytes
+        )
+        val identity = archiveStore.identityFor(request)
+        activeArchiveIdentity = identity
+        Logger.i(TAG, "Preparing RootFS archive $identity (${manifest.displayName} ${manifest.version})")
 
-        val result = downloader.download(resolved.downloadUrl, destination) { downloaded, total ->
-            // Issue #5: the download's fraction rides the shared weighted
-            // scale (base 0, weight 0.40) instead of being its own 0..1 bar.
-            val fraction = progressTracker?.update(
-                STAGE_DOWNLOADING,
-                total?.takeIf { it > 0 }?.let { downloaded.toFloat() / it.toFloat() }
-            )
-            _state.value = InstallFlowState.Preparing(InstallStep.DOWNLOADING, fraction)
-        }
-        return when (result) {
-            is DownloadResult.Failure -> throw IllegalStateException(result.reason)
-            is DownloadResult.Success -> {
-                val expected = checksumResolver.resolve(resolved.checksumUrl, resolved.checksumFormat, archiveFileName)
-                if (expected == null) {
-                    // Pre-release audit fix (2026-09-02, finding F1): a
-                    // source that DECLARES a checksum (url + format present)
-                    // must not silently proceed unverified when the sidecar
-                    // could not be fetched/parsed — a transient network error
-                    // would otherwise convert a verified pipeline into an
-                    // untrusted one whose bytes are later executed as this
-                    // app's uid. Fail closed; only a catalog entry that
-                    // honestly declares no checksum (ChecksumFormat.NONE or
-                    // null url, e.g. Arch ARM) may proceed unverified.
-                    val declaresChecksum = resolved.checksumUrl != null &&
-                        resolved.checksumFormat != ChecksumFormat.NONE
-                    if (declaresChecksum) {
-                        throw IllegalStateException(
-                            "Could not fetch or parse the SHA-256 checksum for ${manifest.id} " +
-                                "(${resolved.checksumUrl}) — refusing to install an unverified download"
+        // A transfer already running for this identity is attached to, not
+        // restarted: the service owns it and will complete the same future.
+        val transfer = archiveHub.state.value[identity]
+        val transferRunning = transfer?.state == RootFsArchiveState.DOWNLOADING ||
+            transfer?.state == RootFsArchiveState.PAUSED
+
+        val requestDigest = request.sha256?.trim()?.takeIf { it.isNotEmpty() }
+
+        var force = false
+        if (!transferRunning) {
+            val record = archiveStore.findReady(identity)
+            // This prompt returns the completed file directly, so it must
+            // apply the same digest rule as the downloader's reuse path.
+            val digestMatches = record?.isVerifiedFor(requestDigest) ?: (requestDigest == null)
+            if (record != null && !digestMatches) {
+                Logger.w(
+                    TAG,
+                    "Cached archive $identity was verified against a different digest — downloading again"
+                )
+            }
+            if (record != null && digestMatches) {
+                val completed = archiveStore.completedFileFor(record)
+                if (completed == null) {
+                    // Metadata says ready but the file vanished underneath us.
+                    archiveStore.invalidate(identity, "Completed archive file is missing")
+                } else {
+                    publishFlow(
+                        generation,
+                        InstallFlowState.ReuseAvailable(record.toReusableArchive())
+                    )
+                    val decision = CompletableDeferred<ArchiveReuseDecision>()
+                    reuseDecision = decision
+                    val choice = try {
+                        decision.await()
+                    } finally {
+                        reuseDecision = null
+                    }
+                    if (choice == ArchiveReuseDecision.USE_EXISTING) {
+                        Logger.i(TAG, "Reusing validated RootFS archive $identity")
+                        return PreparedSource(
+                            uri = fileUriFactory(completed),
+                            expectedSha256 = record.expectedSha256.takeIf { record.checksumVerified },
+                            archiveIdentity = identity,
+                            reused = true
                         )
                     }
-                    Logger.w(TAG, "No checksum published for ${manifest.id} — proceeding unverified (catalog declares none)")
+                    force = true
                 }
-                PreparedSource(Uri.fromFile(result.file), expected)
             }
+        }
+
+        val outcome = downloadArchive(request, identity, force, generation)
+        return when (outcome) {
+            is RootFsDownloadHub.Outcome.Success -> PreparedSource(
+                uri = Uri.fromFile(outcome.file),
+                expectedSha256 = outcome.expectedSha256,
+                archiveIdentity = identity,
+                reused = outcome.reused
+            )
+            is RootFsDownloadHub.Outcome.Failure -> throw IllegalStateException(outcome.reason)
+            RootFsDownloadHub.Outcome.Cancelled -> throw IllegalStateException(
+                localized(
+                    R.string.install_download_cancelled,
+                    "Download cancelled"
+                )
+            )
+        }
+    }
+
+    /**
+     * Hands the transfer to the foreground service and waits for its outcome.
+     *
+     * The service is the executor: this coroutine is only a rendezvous waiter,
+     * so closing the install screen (or an Activity recreation) cannot cancel
+     * the transfer. If a device refuses a background foreground-service start,
+     * the exact same [RootFsArchiveDownloader] runs in-process instead of
+     * losing the download.
+     */
+    private suspend fun downloadArchive(
+        request: RootFsArchiveRequest,
+        identity: String,
+        force: Boolean,
+        generation: Long
+    ): RootFsDownloadHub.Outcome = coroutineScope {
+        publishDownloadProgress(generation, 0L, null)
+        // A live transfer is attached to — resetting the hub would drop the
+        // progress/waiters of the service that is already doing the work.
+        val live = archiveHub.state.value[identity]
+        val attach = live != null && (
+            live.state == RootFsArchiveState.DOWNLOADING ||
+                live.state == RootFsArchiveState.PAUSED
+            )
+        if (!attach) archiveHub.reset(identity)
+        val outcome = archiveHub.expect(identity)
+        val started = runCatching {
+            ContextCompat.startForegroundService(
+                application,
+                DownloadService.archiveIntent(application, request, force)
+            )
+        }.onFailure {
+            Logger.w(
+                TAG,
+                "Could not start the foreground download service (${it.message}); " +
+                    "continuing in-process so the archive is not lost"
+            )
+        }.isSuccess
+
+        if (!started) {
+            return@coroutineScope archiveDownloader.download(request, force) { downloaded, total ->
+                publishDownloadProgress(generation, downloaded, total)
+            }
+        }
+
+        val progressObserver = launch {
+            archiveHub.state.collect { transfers ->
+                val transfer = transfers[identity] ?: return@collect
+                if (transfer.state != RootFsArchiveState.DOWNLOADING) return@collect
+                publishDownloadProgress(generation, transfer.bytesDone, transfer.bytesTotal)
+            }
+        }
+        try {
+            outcome.await()
+        } finally {
+            progressObserver.cancel()
+            archiveHub.forget(identity)
+        }
+    }
+
+    private fun publishDownloadProgress(generation: Long, downloaded: Long, total: Long?) {
+        val fraction = total?.takeIf { it > 0L }
+            ?.let { (downloaded.toDouble() / it.toDouble()).toFloat().coerceIn(0f, 1f) }
+        publishFlow(
+            generation,
+            InstallFlowState.Preparing(
+                step = InstallStep.DOWNLOADING,
+                progress = progressTracker?.update(STAGE_DOWNLOADING, fraction)
+            )
+        )
+    }
+
+    /** "Use existing download" on the [InstallFlowState.ReuseAvailable] card. */
+    fun useExistingArchive(): Boolean = resolveReuseDecision(ArchiveReuseDecision.USE_EXISTING)
+
+    /** "Download again" on the [InstallFlowState.ReuseAvailable] card. */
+    fun downloadAgain(): Boolean = resolveReuseDecision(ArchiveReuseDecision.DOWNLOAD_AGAIN)
+
+    private fun resolveReuseDecision(decision: ArchiveReuseDecision): Boolean {
+        if (_state.value !is InstallFlowState.ReuseAvailable) return false
+        val waiter = reuseDecision ?: return false
+        if (!waiter.complete(decision)) return false
+        if (decision == ArchiveReuseDecision.DOWNLOAD_AGAIN) {
+            // Leave the choice card immediately; downloadArchive publishes the
+            // real transfer progress as soon as the service reports it.
+            publishFlow(
+                flowGeneration,
+                InstallFlowState.Preparing(
+                    InstallStep.DOWNLOADING,
+                    progressTracker?.update(STAGE_DOWNLOADING, 0f) ?: 0f
+                )
+            )
+        }
+        return true
+    }
+
+    /**
+     * Stops an unfinished transfer from the notification's service. Only the
+     * partial file is discarded by the service; a completed archive is never
+     * touched here (see [abortActive]).
+     */
+    private fun requestForegroundArchiveCancel(identity: String) {
+        runCatching {
+            ContextCompat.startForegroundService(
+                application,
+                DownloadService.archiveCancelIntent(application, identity)
+            )
+        }.onFailure {
+            // The service may already be gone; its partial download still
+            // resumes on the next attempt, which is safer than guessing at a
+            // file deletion from here.
+            Logger.w(
+                TAG,
+                "Could not deliver cancel to the download service for $identity: ${it.message}"
+            )
         }
     }
 
     private suspend fun resolveSource(manifest: DistroManifest): ResolvedDownload? {
         return when (val source = manifest.source) {
-            is DistroSource.Direct -> ResolvedDownload(source.downloadUrl, source.checksumUrl, source.checksumFormat)
             is DistroSource.Resolved -> {
                 val resolver = resolverRegistry.resolverFor(source.resolverId)
                 if (resolver == null) {
@@ -435,35 +1191,40 @@ class InstallCoordinator @Inject constructor(
                     null
                 }
             }
+            // Direct and LRS sources need no lookup; one shared mapping keeps
+            // the inline digest on the same path as a sidecar checksum.
+            else -> source.staticDownload()
         }
     }
 
     /**
-     * §1.88: resolves the display identity from the probe result (falling
+     * resolves the display identity from the probe result (falling
      * back to the user's selection when detection failed) and collects every
      * number the confirmation card needs — detected distro/arch, required
      * storage, required free space (extracted + archive + slack), archive
      * size, entry count, and the current free space.
      *
-     * §1.118: when the archive declared its own metadata, that declaration is
+     * when the archive declared its own metadata, that declaration is
      * already what `analysis.identity` carries (the installer prefers it over
      * the probe), and the author's suggested presentation
      * ([DeclaredPresentation]) becomes the pre-filled container name — the
      * user can still edit it, so a declaration influences the default and
      * never overrides the person installing.
      *
-     * §1.119: presentation is read from [RootFsDescriptor.presentation], not
+     * presentation is read from [RootFsDescriptor.presentation], not
      * from `descriptor.metadata`, so a legacy `.tiny.yaml` image gets its name
      * and description too. That is the *only* thing a legacy file contributes:
      * [declaredMetadata] below stays null for it, so the identity row, the
      * "read from the archive" note and every fact-consuming stage still come
      * from the probe. Reading `metadata?.presentation` here would have left
-     * §1.119's one user-visible benefit unreachable.
+     * 's one user-visible benefit unreachable.
      */
     private suspend fun buildSummary(
         workspaceId: String,
         selection: InstallSelection,
-        analysis: AnalyzeResult.Success
+        analysis: AnalyzeResult.Success,
+        reusedArchive: Boolean = false,
+        archiveVerified: Boolean = false
     ): InstallSummary {
         val identity = analysis.identity
         val (fallbackName, fallbackVersion) = when (selection) {
@@ -476,7 +1237,7 @@ class InstallCoordinator @Inject constructor(
         val archAbi = if (detected) identity.arch.abi else "arm64-v8a"
         val versionForLabel = version.takeIf { !it.isBlank() && !it.equals("unknown", ignoreCase = true) }.orEmpty()
         val declared = analysis.descriptor.metadata
-        // §1.119: whichever format supplied it (native `linexa.metadata` or a
+        // whichever format supplied it (native `linexa.metadata` or a
         // legacy `.tiny.yaml`) — see RootFsDescriptor.presentation.
         val presentation = analysis.descriptor.presentation
         val label = presentation?.displayName?.takeIf { it.isNotBlank() }
@@ -500,7 +1261,9 @@ class InstallCoordinator @Inject constructor(
             declaredMetadata = declared,
             declarationWarnings = analysis.descriptor.warnings,
             description = presentation?.description,
-            metadataSource = analysis.descriptor.source
+            metadataSource = analysis.descriptor.source,
+            reusedArchive = reusedArchive,
+            archiveVerified = archiveVerified
         )
     }
 
@@ -514,11 +1277,19 @@ class InstallCoordinator @Inject constructor(
 
     private suspend fun createWorkspaceRow(p: Pending) {
         val summary = p.summary
-        val attributes = when (val selection = p.selection) {
-            is InstallSelection.Distro -> mapOf(DownloadService.ATTR_DISTRO_ID to selection.manifest.id)
+        val installAttributes = when (val selection = p.selection) {
+            is InstallSelection.Distro ->
+                mapOf(DownloadService.ATTR_DISTRO_ID to selection.manifest.id) +
+                    LrsProvenance.attributesFor(selection.manifest)
             is InstallSelection.File -> mapOf(ImportService.ATTR_SOURCE_URI to selection.uri.toString()) +
                 detectedDistroIdAttributes(p.analysis)
         }
+        // Workspace Permission Profiles,: the profile is part of the
+        // SAME row insert as every other install attribute — never a second
+        // write and never a half-created workspace carrying the choice. The
+        // codec owns the only keys written; unrelated attributes are merged,
+        // not replaced.
+        val attributes = installAttributes + WorkspaceAccessPolicy.attributesFor(p.accessProfile)
         val avatarLetter = when (val selection = p.selection) {
             is InstallSelection.Distro -> selection.manifest.avatarLetter
             is InstallSelection.File -> summary.distroName.firstOrNull()?.toString()?.uppercase() ?: "W"
@@ -530,7 +1301,7 @@ class InstallCoordinator @Inject constructor(
         val metadata = WorkspaceMetadata(
             id = p.workspaceId,
             status = WorkspaceStatus.Importing(0f),
-            // §1.88: persist the PROBE-RESOLVED identity, not a hardcoded
+            // persist the PROBE-RESOLVED identity, not a hardcoded
             // "arm64-v8a" guess — the confirmation card showed it, so the
             // stored record must match.
             distro = DistroInfo(summary.distroName, summary.version, summary.archAbi),
@@ -541,7 +1312,14 @@ class InstallCoordinator @Inject constructor(
             createdAt = Instant.now().toEpochMilli(),
             runtimeConfig = RuntimeConfig(),
             terminalSettings = TerminalSettings(),
-            featureToggles = emptyMap(),
+            // A profiled workspace stores only explicit overrides, so creation
+            // starts empty; Legacy keeps its historical empty-at-creation map
+            // and receives the full defaults-merged map after extraction.
+            // Profile defaults are NEVER seeded here (ADR-40).
+            featureToggles = WorkspaceAccessPolicy.initialFeatureToggles(
+                profile = p.accessProfile,
+                legacyDefaults = emptyMap()
+            ),
             attributes = attributes
         )
         repository.insert(metadata)
@@ -553,7 +1331,7 @@ class InstallCoordinator @Inject constructor(
      * [DownloadService.ATTR_DISTRO_ID] key every consumer already reads.
      *
      * The analysis resolved the archive's distro (embedded profile › built-in
-     * profile › probe — §1.146's precedence) and the confirmation screen
+     * profile › probe — 's precedence) and the confirmation screen
      * rendered its branded logo from exactly that identity. The installed row
      * must carry the same reference, or the installed list drops the profile
      * the user just saw and only the next process start's backfill would
@@ -579,115 +1357,86 @@ class InstallCoordinator @Inject constructor(
 
     /**
      * Post-install metadata mirror — same shape as ImportService/DownloadService
-     * (§1.73 launch-config snapshot, §1.81 feature-toggle defaults, sha256
+     * (launch-config snapshot, feature-toggle defaults, sha256
      * attributes), so workspaces created through the confirmed UI flow carry
      * the same records as background/retry installs.
      *
-     * Returns false (and does NOT persist `Ready`) when the workspace row is
-     * missing — callers must then surface failure, never success.
+     * The transform is pure: every file read and capability probe above it runs
+     * OUTSIDE the row mutex, and the returned lambda only copies already-computed
+     * values into the row the finalizer passes in. The finalizer applies it in
+     * the same atomic mutation that writes `Ready`, so a concurrent writer can
+     * never be reverted by a separate whole-row write.
      */
-    private suspend fun updateWorkspaceAfterSuccess(p: Pending, sha256: String): Boolean {
-        val current = repository.getById(p.workspaceId) ?: return false
+    private fun successMetadataTransform(
+        p: Pending,
+        sha256: String,
+        baseRuntimeConfig: RuntimeConfig
+    ): (WorkspaceMetadata) -> WorkspaceMetadata {
         val verifiedAttr = if (p.sha256Verified) mapOf("sha256Verified" to "true") else emptyMap()
-        // Phase 05: the config.yaml reads and the desktop probe are file I/O —
-        // done OUTSIDE the row mutex; only their results go inside the atomic
-        // transform. The merge itself is now atomic, so a concurrent writer
-        // cannot be reverted by this whole-row write.
-        val mirrored = mirrorLaunchConfig(p.workspaceId, current.runtimeConfig)
-        val initialToggles = resolveInitialFeatureToggles(p.workspaceId)
+        val mirrored = mirrorLaunchConfig(p.workspaceId, baseRuntimeConfig)
+        val declaredFeatures = readDeclaredFeatureOverrides(p.workspaceId)
+        // Workspace Permission Profiles,: a Legacy workspace keeps
+        // the historical full defaults-merged map; a profiled workspace stores
+        // ONLY explicit overrides, so the resolved profile defaults must not
+        // be copied into `featureToggles` (ADR-40).
+        val legacyToggles = resolveFeatureToggles(
+            defaults = WorkspaceContent.builtinFeatureDefaults,
+            overrides = declaredFeatures
+        )
+        val initialToggles = WorkspaceAccessPolicy.initialFeatureToggles(
+            profile = p.accessProfile,
+            legacyDefaults = legacyToggles
+        )
+        // Align the confirmed install with ImportService: an explicit
+        // `linexa.features.desktop` in the archive is a real intent, not the
+        // defaults-merged `desktop=false` every workspace carries. Desktop
+        // stays capability-driven; this marker only records that a choice was
+        // made (the profile never forces or invents desktop).
+        val desktopIntent = WorkspaceCapabilities.desktopIntentAttribute(declaredFeatures)
         val desktopCapable = RootFsCapabilityProbe
             .hasDesktopCapability(fileManager.getRootfsPath(p.workspaceId))
-        val persisted = repository.mutate(p.workspaceId) { row ->
+        val catalogProvenance = (p.selection as? InstallSelection.Distro)
+            ?.let { LrsProvenance.attributesFor(it.manifest, sha256) }
+            .orEmpty()
+        return { row ->
             row.copy(
                 runtimeConfig = mirrored,
                 featureToggles = initialToggles,
                 attributes = row.attributes +
                     ("sha256" to sha256) +
                     verifiedAttr +
-                    (WorkspaceCapabilities.ATTR_DESKTOP to desktopCapable.toString())
+                    catalogProvenance +
+                    (WorkspaceCapabilities.ATTR_DESKTOP to desktopCapable.toString()) +
+                    (desktopIntent?.let {
+                        mapOf(WorkspaceCapabilities.ATTR_DESKTOP_INTENT to it)
+                    } ?: emptyMap())
             )
         }
-        // A row that vanished between the read and the write is the same
-        // failure the old `getById ?: return false` covered.
-        if (persisted == null) return false
-        // Phase 05: ONE status write (was Installed then Ready — a crash
-        // window between two writes for states every consumer treats
-        // identically: WorkspaceListPolicy, launch validation, the status map).
-        repository.updateStatus(p.workspaceId, WorkspaceStatus.Ready)
-        return true
     }
 
+    private fun persistenceFailureCopy(): String = localized(
+        R.string.operation_error_workspace_persist_failed,
+        "Workspace record could not be persisted"
+    )
+
     /**
-     * §1.86: sanity-checks that the extracted rootfs actually exists and is
-     * non-empty before the flow reports success. Returns a human-readable
-     * failure reason, or null when the rootfs is present and usable.
-     *
-     * 2026-09-03 (issue #2): two extensions, both diagnostics-forward:
-     *
-     *  1. **Declared health check.** When the winning metadata declares
-     *     `linexa.health_check.command`, it runs INSIDE the activated rootfs
-     *     (one-shot exec) before success is reported. A non-zero exit — or a
-     *     runtime that cannot even start the guest — marks the workspace
-     *     Broken with the command, its exit code and its output tail as the
-     *     diagnostic, instead of advertising a workspace that can never
-     *     start. "Installation appeared to succeed but the terminal fails"
-     *     becomes impossible for anything the declaration covers.
-     *  2. **Failure context.** Every reason string carries the distro /
-     *     version / arch / profile context (issue #12), so a log or a UI
-     *     message says WHAT failed to boot, not just that something did.
-     *
-     * @param p the pending install (carries the analysis descriptor whose
-     *   metadata declares the health check, and the identity for context).
+     * R2 hardening: `.download-cache` is legacy scratch storage, not part of
+     * the install's success contract (cf. `RootFsDownloadStore`, which owns
+     * completed archives outside the workspace). Reclaiming it after a
+     * verified `Ready` write is best-effort: a failure is logged and the
+     * install still completes. Cancellation is never swallowed.
      */
-    private suspend fun verifyRootfs(p: Pending): String? {
-        val context = "distro=${p.summary.distroName} version=${p.summary.version} " +
-            "arch=${p.summary.archAbi} profile=${p.analysis.profileId}"
-        // §1.147: the check is analysis-driven, not a fixed Debian-shaped set.
-        // The analyzer resolved which directories and shell the governing
-        // profile requires; a Fedora or Alpine activation must be verified
-        // against ITS layout, not against `bin/bash` and `usr/lib`.
-        val rootfs = fileManager.getRootfsPath(p.workspaceId)
-        val missing = p.analysis.requiredDirectories.filter { !File(rootfs, it).exists() }
-        if (missing.isNotEmpty()) {
-            return "Extracted rootfs is missing essential dirs: " +
-                "${missing.joinToString(", ")} ($context)"
-        }
-        val shellCandidates = p.analysis.shellCandidates
-        if (shellCandidates.isNotEmpty() &&
-            shellCandidates.none { File(rootfs, it.removePrefix("/")).exists() }
-        ) {
-            return "Extracted rootfs has no declared shell " +
-                "(looked for ${shellCandidates.joinToString(", ") { "/${it.removePrefix("/")}" }}) ($context)"
-        }
-        if (!fileManager.hasAnyRegularFile(p.workspaceId)) {
-            return "Extracted rootfs is empty ($context)"
-        }
-        val healthCheck = p.analysis.descriptor.metadata?.healthCheck ?: return null
-        val runtime = containerRuntime ?: return null.also {
-            Logger.i(TAG, "health check declared but no container runtime injected — skipping ($context)")
-        }
-        val rootfsPath = fileManager.getRootfsPath(p.workspaceId).absolutePath
-        Logger.i(TAG, "running declared health check for ${p.workspaceId}: '${healthCheck.command}' ($context)")
-        val result = try {
-            runtime.exec(p.workspaceId, rootfsPath, healthCheck.command)
-        } catch (e: kotlinx.coroutines.CancellationException) {
+    private fun deleteDownloadCacheBestEffort(workspaceId: String) {
+        try {
+            fileManager.deleteDownloadCache(workspaceId)
+        } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Logger.e(TAG, "health check exec threw for ${p.workspaceId}", e)
-            return "Post-install health check could not run '${healthCheck.command}': ${e.message} ($context)"
-        }
-        if (result.exitCode != 0) {
-            val tail = result.output.trim().takeLast(400).ifBlank { "<no output>" }
             Logger.w(
                 TAG,
-                "health check FAILED for ${p.workspaceId}: cmd='${healthCheck.command}' exit=${result.exitCode} " +
-                    "output=$tail ($context)"
+                "Could not reclaim .download-cache for $workspaceId; workspace remains Ready: ${e.message}"
             )
-            return "Post-install health check failed (exit ${result.exitCode}): '${healthCheck.command}' — " +
-                "$tail ($context)"
         }
-        Logger.i(TAG, "health check passed for ${p.workspaceId} ($context)")
-        return null
     }
 
     private fun mirrorLaunchConfig(workspaceId: String, base: RuntimeConfig): RuntimeConfig {
@@ -700,16 +1449,23 @@ class InstallCoordinator @Inject constructor(
         }
     }
 
-    private fun resolveInitialFeatureToggles(workspaceId: String): Map<String, Boolean> {
+    /**
+     * The raw `linexa.features` entries declared by the installed archive's
+     * `config.yaml`, or an empty map when the file is absent/unreadable.
+     *
+     * Raw on purpose: [WorkspaceAccessPolicy.initialFeatureToggles] decides
+     * whether those values become the Legacy defaults-merged map or are
+     * ignored in favour of an explicit profile, and
+     * [WorkspaceCapabilities.desktopIntentAttribute] needs the declared
+     * desktop choice rather than the defaults-merged value.
+     */
+    private fun readDeclaredFeatureOverrides(workspaceId: String): Map<String, Boolean> {
         return try {
             val config = configParser.load(File(fileManager.getWorkspaceBasePath(workspaceId), "config.yaml"))
-            resolveFeatureToggles(
-                defaults = WorkspaceContent.builtinFeatureDefaults,
-                overrides = config?.features.orEmpty()
-            )
+            config?.features.orEmpty()
         } catch (e: Exception) {
-            Logger.w(TAG, "Could not resolve feature defaults for $workspaceId: ${e.message}")
-            resolveFeatureToggles(defaults = WorkspaceContent.builtinFeatureDefaults, overrides = emptyMap())
+            Logger.w(TAG, "Could not read declared feature overrides for $workspaceId: ${e.message}")
+            emptyMap()
         }
     }
 
@@ -718,16 +1474,55 @@ class InstallCoordinator @Inject constructor(
     private fun abortActive() {
         val job = activeJob
         val workspaceId = activeWorkspaceId
-        // RF-011: invalidate every state write the cancelled job (or a
+        val flowId = activeFlowId
+        val ownerToken = activeOwnerToken
+        val currentState = _state.value
+        val archiveIdentity = activeArchiveIdentity
+        // Only an UNFINISHED transfer is stopped. Cancelling an analysis or a
+        // confirmed install must never delete the validated archive on disk.
+        val downloading = currentState is InstallFlowState.Preparing &&
+            currentState.step == InstallStep.DOWNLOADING
+        // invalidate every state write the cancelled job (or a
         // progress callback it already queued) might still perform.
         flowGeneration++
         activeJob = null
         pending = null
         progressTracker = null
         activeWorkspaceId = null
+        activeFlowId = null
+        activeOwnerToken = null
+        activeSelection = null
+        activeArchiveIdentity = null
+        reuseDecision?.cancel()
+        reuseDecision = null
+        if (downloading && archiveIdentity != null) {
+            requestForegroundArchiveCancel(archiveIdentity)
+        }
+        // The screen is left immediately (existing UX contract), but the
+        // registry slot stays owned until the cancelled worker has actually
+        // stopped and disk cleanup has finished. The next RootFS request is
+        // therefore rejected as Busy rather than racing a half-deleted tree.
+        if (flowId != null && ownerToken != null) {
+            operationRegistry?.publish(
+                id = flowId,
+                ownerToken = ownerToken,
+                state = OperationRegistry.State.CANCELLING,
+                cancellable = false,
+                currentActivity = "Cancelling and cleaning up"
+            )
+        }
         _state.value = InstallFlowState.Idle
         job?.cancel()
-        if (job == null && workspaceId == null) return
+        if (job == null && workspaceId == null) {
+            if (flowId != null && ownerToken != null) {
+                operationRegistry?.finish(
+                    flowId,
+                    ownerToken,
+                    OperationRegistry.State.CANCELLED
+                )
+            }
+            return
+        }
         scope.launch {
             // The job's blocking loops observe cancellation only at their next
             // suspension/ensureActive point; join before touching the tree it
@@ -741,6 +1536,13 @@ class InstallCoordinator @Inject constructor(
                 if (result is WorkspaceDeletionResult.DiskFailure) {
                     Logger.w(TAG, "abortActive: cleanup of $workspaceId failed: ${result.reason}")
                 }
+            }
+            if (flowId != null && ownerToken != null) {
+                operationRegistry?.finish(
+                    flowId,
+                    ownerToken,
+                    OperationRegistry.State.CANCELLED
+                )
             }
         }
     }
@@ -792,6 +1594,24 @@ class InstallCoordinator @Inject constructor(
         InstallPhase.FINALIZING -> InstallStep.FINALIZING
     }
 
+    private fun selectionTitle(selection: InstallSelection?): String? = when (selection) {
+        is InstallSelection.Distro -> listOf(selection.manifest.displayName, selection.manifest.version)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        is InstallSelection.File -> selection.distroName.takeIf { it.isNotBlank() }
+        null -> null
+    }
+
+    private fun selectionDescription(selection: InstallSelection): String = when (selection) {
+        is InstallSelection.Distro -> "RootFS download and installation"
+        is InstallSelection.File -> "Local RootFS archive analysis and installation"
+    }
+
+    private fun flowType(selection: InstallSelection): OperationRegistry.Type = when (selection) {
+        is InstallSelection.Distro -> OperationRegistry.Type.ROOTFS_DOWNLOAD
+        is InstallSelection.File -> OperationRegistry.Type.ROOTFS_ANALYZE
+    }
+
     /**
      * Issue #5: the flow's stage weights. Download 40% (network-bound, the
      * longest measurable stretch), analyze 15% (a full read of the archive),
@@ -821,7 +1641,16 @@ class InstallCoordinator @Inject constructor(
             .trim('-')
             .ifBlank { "workspace" }
 
-    private data class PreparedSource(val uri: Uri, val expectedSha256: String?)
+    private data class PreparedSource(
+        val uri: Uri,
+        val expectedSha256: String?,
+        /** Store identity when the source is a catalog archive; null for a local file. */
+        val archiveIdentity: String? = null,
+        /** True when the bytes came from a validated archive already on disk. */
+        val reused: Boolean = false
+    )
+
+    private enum class ArchiveReuseDecision { USE_EXISTING, DOWNLOAD_AGAIN }
 
     private data class Pending(
         val selection: InstallSelection,
@@ -830,11 +1659,23 @@ class InstallCoordinator @Inject constructor(
         val analysis: AnalyzeResult.Success,
         val sha256Verified: Boolean,
         /** User-editable display name; defaults to [InstallSummary.containerCode]. */
-        val containerName: String = ""
+        val containerName: String = "",
+        /**
+         * Workspace Permission Profiles,: chosen at confirmation and
+         * written with the row. Defaults to Legacy so preparation alone never
+         * assigns a profile.
+         */
+        val accessProfile: WorkspaceAccessProfile = WorkspaceAccessProfile.LEGACY
     )
 
     companion object {
         private const val TAG = "InstallCoordinator"
+
+        /**
+         * How long a detached uncommitted flow waits for another observer
+         * (Activity recreation) before it is abandoned and cleaned up.
+         */
+        private const val DETACH_CANCEL_GRACE_MS = 750L
 
         // Issue #5: stage keys shared by every event mapper in this class.
         private const val STAGE_DOWNLOADING = "downloading"
@@ -889,38 +1730,101 @@ data class InstallSummary(
     /** True when a workspace with this container name already exists. */
     val overwritesExisting: Boolean,
     /**
-     * §1.118: the archive's own validated declaration, or null when it
+     * the archive's own validated declaration, or null when it
      * carried none (the normal case for third-party rootfs tarballs).
      */
     val declaredMetadata: RootFsMetadata? = null,
     /**
-     * §1.118: declaration-vs-reality disagreements worth showing the user
+     * declaration-vs-reality disagreements worth showing the user
      * (wrong `compressed_format`, an architecture this device can't run).
      * Never fatal — see [RootFsDescriptor].
      */
     val declarationWarnings: List<String> = emptyList(),
     /**
-     * §1.118: the author's `linexa.metadata.description`, or §1.119 a legacy
+     * the author's `linexa.metadata.description`, or a legacy
      * `.tiny.yaml` `description:`. Presentation is format-independent text, so
      * this is populated from either — unlike [declaredMetadata].
      */
     val description: String? = null,
     /**
-     * §1.119: which root-level file described this image, or null when none
+     * which root-level file described this image, or null when none
      * did. Lets the confirmation screen say *which* format was read rather
      * than only that something was, and is what distinguishes a legacy image
      * (non-null [metadataSource], null [declaredMetadata]) from an undeclared
      * one (both null).
      */
-    val metadataSource: RootFsMetadataFile? = null
+    val metadataSource: RootFsMetadataFile? = null,
+    /**
+     * True when the analyzed bytes came from a previously completed download
+     * that was reused instead of transferred again.
+     */
+    val reusedArchive: Boolean = false,
+    /**
+     * True when a published SHA-256 was verified for this archive. False is
+     * honest, not suspicious: some catalogs publish no checksum at all.
+     */
+    val archiveVerified: Boolean = false
+)
+
+/**
+ * What the "already downloaded" card shows before any analysis has run.
+ * Deliberately small: it is metadata from the durable store, not install
+ * facts (those only exist after [InstallSummary]).
+ */
+data class ReusableArchive(
+    val identity: String,
+    val distroLabel: String,
+    val version: String,
+    val fileName: String,
+    val bytes: Long,
+    /** True only when a published SHA-256 was verified at commit time. */
+    val verified: Boolean,
+    val completedAtMillis: Long?
+)
+
+internal fun RootFsArchiveRecord.toReusableArchive(): ReusableArchive = ReusableArchive(
+    identity = identity,
+    distroLabel = listOf(displayName, version)
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+        .ifBlank { displayName.ifBlank { fileName } },
+    version = version,
+    fileName = fileName,
+    bytes = completedBytes ?: bytesDownloaded,
+    verified = checksumVerified,
+    completedAtMillis = completedAtMillis
 )
 
 /** The install flow state machine, driven by [InstallCoordinator]. */
 sealed interface InstallFlowState {
     data object Idle : InstallFlowState
     data class Preparing(val step: InstallStep, val progress: Float?, val currentEntryName: String? = null) : InstallFlowState
+    /**
+     * A validated archive for this exact distro/version/architecture/source is
+     * already on disk. No bytes are transferred until the user chooses.
+     */
+    data class ReuseAvailable(val archive: ReusableArchive) : InstallFlowState
     data class Ready(val summary: InstallSummary) : InstallFlowState
     data class Installing(val step: InstallStep, val progress: Float?, val currentEntryName: String? = null) : InstallFlowState
     data class Completed(val workspaceId: String) : InstallFlowState
     data class Failed(val reason: String, val workspaceId: String? = null) : InstallFlowState
+
+    /**
+     * A different RootFS workflow owns the global slot. This screen is a
+     * read-only explanation; it never retries automatically and never mutates
+     * the active operation.
+     */
+    data class Busy(
+        val reason: String,
+        val activeTitle: String? = null,
+        /** Stable phase code; the UI maps it to localized text. */
+        val activePhase: String? = null
+    ) : InstallFlowState
+}
+
+/** Result of [InstallCoordinator.prepare]. */
+sealed interface PrepareOutcome {
+    data class Started(val flowId: String) : PrepareOutcome
+    data class Attached(val flowId: String) : PrepareOutcome
+    data class Busy(val state: InstallFlowState.Busy) : PrepareOutcome
 }

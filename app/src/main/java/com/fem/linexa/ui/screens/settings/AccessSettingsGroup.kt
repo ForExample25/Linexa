@@ -9,8 +9,6 @@ import android.os.Build
 import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -46,22 +44,25 @@ import com.fem.linexa.ui.components.haven.HavenButtonSize
 import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import com.fem.linexa.ui.components.isIgnoringBatteryOptimizations
 import com.fem.linexa.ui.components.requestIgnoreBatteryOptimizations
+import com.fem.linexa.ui.permissions.notificationPermissionGranted
+import com.fem.linexa.ui.permissions.openAppNotificationSettings
+import com.fem.linexa.ui.permissions.rememberNotificationPermissionLauncher
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * UI/UX Phase 4 (1) — the device-level access settings Linexa needs, in **Global**
+ * UI/UX — the device-level access settings Linexa needs, in **Global**
  * Settings: the three app-wide permission rows plus the process-limit status row.
  *
- * The three permission rows were introduced in §1.104 on the *Workspace* Settings tab,
+ * The three permission rows were introduced in on the *Workspace* Settings tab,
  * which was wrong in a way that only becomes visible once you ask what a row does: none
  * of them is per-workspace. "All files access", the battery-optimization whitelist and
  * the notification permission are granted to the **application** by the platform —
  * turning one on inside workspace A turns it on for workspace B, and for a user with
  * no workspaces at all there was no screen on which they existed. Worse, the runtime's
- * foreground-service notification (the only way to stop a workspace, §1.100) and the
+ * foreground-service notification (the only way to stop a workspace,) and the
  * wake-lock path both depend on grants that could only be reached by first entering a
  * workspace, i.e. by first starting the thing the permission exists to keep alive.
  *
@@ -70,7 +71,7 @@ import kotlinx.coroutines.withContext
  * rows rather than being duplicated (two copies of a `Build.VERSION.SDK_INT >= 33`
  * threshold is exactly how one of them ends up wrong).
  *
- * The §1.105 crash guard moved with the code and is load-bearing: the resume observer
+ * The crash guard moved with the code and is load-bearing: the resume observer
  * binds to **compose-ui's** `LocalLifecycleOwner`
  * (`androidx.compose.ui.platform`), not to `androidx.lifecycle.compose`'s
  * identically-named-but-different CompositionLocal, which compose-ui 1.6.x
@@ -114,9 +115,7 @@ fun AccessSettingsGroup() {
             )
         }
     }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) {
+    val notificationPermissionLauncher = rememberNotificationPermissionLauncher {
         // Nothing to do: the row's state refreshes via accessRefreshKey on resume.
     }
 
@@ -328,7 +327,8 @@ internal fun fileAccessSupported(sdkInt: Int): Boolean = sdkInt >= Build.VERSION
  * POST_NOTIFICATIONS is a runtime permission only on API 33+; on older releases the
  * platform auto-grants it. Pure, so the API-gating logic is unit-testable on the JVM.
  */
-internal fun notificationsPermissionRequired(sdkInt: Int): Boolean = sdkInt >= 33
+internal fun notificationsPermissionRequired(sdkInt: Int): Boolean =
+    com.fem.linexa.ui.permissions.notificationPermissionRequired(sdkInt)
 
 /**
  * Reports granted on pre-R, where the concept does not exist: the legacy storage
@@ -343,9 +343,7 @@ private fun isAllFilesAccessGranted(): Boolean =
     }
 
 private fun notificationsGranted(context: Context): Boolean =
-    !notificationsPermissionRequired(Build.VERSION.SDK_INT) ||
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
+    notificationPermissionGranted(context)
 
 private fun readPhantomLimitRaw(context: Context): String? {
     if (Build.VERSION.SDK_INT < PhantomLimitPolicy.READABLE_API) return null
@@ -354,7 +352,7 @@ private fun readPhantomLimitRaw(context: Context): String? {
     }.getOrNull()
 }
 
-// §1.191: isIgnoringBatteryOptimizations / requestIgnoreBatteryOptimizations moved
+// isIgnoringBatteryOptimizations / requestIgnoreBatteryOptimizations moved
 // to ui/components/BatteryOptimizationAccess.kt — the per-terminal SIGKILL notice
 // offers the same exemption as a remedy, and two copies of a platform-intent
 // fallback chain is how one of them ends up wrong.
@@ -372,16 +370,6 @@ private fun openFileAccessSettings(context: Context) {
         }
     } else {
         openAppDetails(context)
-    }
-}
-
-private fun openAppNotificationSettings(context: Context) {
-    runCatching {
-        context.startActivity(
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-            }
-        )
     }
 }
 

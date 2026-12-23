@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §16.3.4 — the retry schedule of [DesktopPortPoll], asserted exactly.
+ * the retry schedule of [DesktopPortPoll], asserted exactly.
  *
  * [DesktopPortPoll.delayAfterFailure] is a pure function of elapsed time and
  * remaining budget, so the whole policy is testable with no clock, no sockets and
@@ -157,7 +157,7 @@ class DesktopPortPollTest {
 
     @Test
     fun theFinalDelayIsClampedToWhatIsLeft() {
-        // The pre-§16.3.4 loop slept a full 150 ms after an attempt begun 1 ms
+        // The pre- loop slept a full 150 ms after an attempt begun 1 ms
         // before the deadline, overshooting the advertised timeout by ~149 ms.
         assertEquals(1L, DesktopPortPoll.delayAfterFailure(elapsedMs = 4_999L, remainingMs = 1L))
         assertEquals(7L, DesktopPortPoll.delayAfterFailure(elapsedMs = 100L, remainingMs = 7L))
@@ -228,7 +228,7 @@ class DesktopPortPollTest {
 
     @Test
     fun theDenseWindowIsStrictlyBetterThanTheOldFixedInterval() {
-        // The pre-§16.3.4 policy, for comparison: a flat 150 ms. Asserted rather
+        // The pre- policy, for comparison: a flat 150 ms. Asserted rather
         // than described so the claim in DesktopPortPoll's KDoc is checked.
         val old = buildList {
             var t = 0L
@@ -261,7 +261,7 @@ class DesktopPortPollTest {
 
     @Test
     fun theConnectTimeoutIsUnchangedFromBeforeTheOptimization() {
-        // Explicitly out of scope for §16.3.4: nothing in the source justified
+        // Explicitly out of scope for: nothing in the source justified
         // touching it, and lowering it could only convert a slow success into a
         // spurious failure.
         assertEquals(300, DesktopPortPoll.CONNECT_TIMEOUT_MS)

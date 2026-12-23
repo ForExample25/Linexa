@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.67: tracee-exit parsing for the extraction failure label.
+ * tracee-exit parsing for the extraction failure label.
  *
  * The 2026-08-05 on-device report was labeled "Native extraction failed
  * (tar exit 70)", but the capture shows tar itself exited 2 ("Cannot

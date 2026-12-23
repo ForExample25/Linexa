@@ -32,11 +32,11 @@ data class DeviceInfoState(
     /**
      * Epoch ms the current content was collected at, null never set. While a
      * refresh is IN FLIGHT this keeps the previous stamp — the screen renders
-     * staleness from it instead of pretending old values are new (Phase 7).
+     * staleness from it instead of pretending old values are new.
      */
     val collectedAtEpochMs: Long?,
     val refreshing: Boolean,
-    // ── Phase 6 summary header ──
+    // ── summary header ──
     val summaryModel: String,
     val summaryAndroid: String,
     val summaryCpu: String,
@@ -91,7 +91,7 @@ data class DeviceInfoState(
     val networkType: String?,
     val networkMetered: MeteredView?,
     val networkDetailRows: List<InfoRow>,
-    // ── Capability matrix (Phase 4 "Capabilities / Availability") ──
+    // ── Capability matrix ("Capabilities / Availability") ──
     val capabilityRows: List<CapabilityRow>
 ) {
     companion object {

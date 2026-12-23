@@ -155,4 +155,73 @@ class WorkspaceSecretAttributesTest {
         assertFalse(secrets.needsStoredRow(mapOf(pwKey to "")))
         assertFalse(secrets.needsStoredRow(emptyMap()))
     }
+
+    // app launch env values ──
+
+    private val envKey = "app.builtin:claude-code.env.ANTHROPIC_API_KEY"
+    private val envMarker = "$envKey.unreadable"
+
+    @Test
+    fun appEnvValuesAreEncryptedAtRestAndRevealedAboveTheRepository() {
+        val raw = secrets.protect("ws1", mapOf(envKey to "sk-secret"), null)
+
+        assertTrue(raw.getValue(envKey).startsWith("enc:v1:"))
+        assertFalse(raw.values.any { it.contains("sk-secret") })
+        assertEquals("sk-secret", secrets.reveal("ws1", raw)[envKey])
+        assertEquals("false", secrets.reveal("ws1", raw)[envMarker])
+    }
+
+    @Test
+    fun anUnreadableAppEnvValueGetsItsOwnMarker() {
+        val raw = secrets.protect("ws1", mapOf(envKey to "sk-secret"), null)
+        val other = WorkspaceSecretAttributes(
+            SecretAttributeCodec(SecretAttributeCodecTest.SoftwareAesGcmCipher())
+        )
+
+        val revealed = other.reveal("ws1", raw)
+
+        assertEquals("", revealed[envKey])
+        assertEquals("true", revealed[envMarker])
+        // The VNC marker is unrelated and must not be invented.
+        assertFalse(revealed.containsKey(markerKey))
+    }
+
+    @Test
+    fun anUnchangedAppEnvValueKeepsItsCiphertext() {
+        val first = secrets.protect("ws1", mapOf(envKey to "sk-secret"), null)
+        val second = secrets.protect("ws1", mapOf(envKey to "sk-secret"), first)
+
+        assertEquals(first[envKey], second[envKey])
+    }
+
+    @Test
+    fun aLegacyPlaintextAppEnvValueIsEncryptedOnWriteAndMigrated() {
+        val legacy = mapOf(envKey to "sk-legacy")
+        val written = secrets.protect("ws1", legacy, legacy)
+        assertTrue(written.getValue(envKey).startsWith("enc:v1:"))
+
+        val migrated = secrets.migrate("ws1", legacy)!!
+        assertTrue(migrated.getValue(envKey).startsWith("enc:v1:"))
+        assertEquals("sk-legacy", secrets.reveal("ws1", migrated)[envKey])
+    }
+
+    @Test
+    fun needsStoredRowCoversAppEnvValues() {
+        assertTrue(secrets.needsStoredRow(mapOf(envKey to "sk-secret")))
+        assertTrue(secrets.needsStoredRow(mapOf(envKey to "", envMarker to "true")))
+        assertFalse(secrets.needsStoredRow(mapOf(envKey to "", envMarker to "false")))
+    }
+
+    @Test
+    fun launchFieldsAreNotTreatedAsSecrets() {
+        val launchKeys = mapOf(
+            "app.builtin:claude-code.launch.cwd" to "~/work",
+            "app.builtin:claude-code.launch.args" to "[\"--flag\"]",
+            "app.builtin:claude-code.launch.asRoot" to "false",
+            "app.builtin:claude-code.launch.mode" to "terminal"
+        )
+
+        assertEquals(launchKeys, secrets.protect("ws1", launchKeys, null))
+        assertEquals(launchKeys, secrets.reveal("ws1", launchKeys))
+    }
 }

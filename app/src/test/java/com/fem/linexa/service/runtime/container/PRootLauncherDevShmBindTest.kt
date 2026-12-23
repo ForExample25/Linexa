@@ -15,13 +15,13 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * F-5 (2026-08-25 audit) regression tests for the guest POSIX shm bind in
+ *  (2026-08-25 audit) regression tests for the guest POSIX shm bind in
  * [PRootLauncher.buildLaunchSpec].
  *
  * Contract: when `{rootfs}/dev/shm` is a directory, the argv gains
  * `-b {rootfs}/dev/shm:/dev/shm` DIRECTLY AFTER `-b /dev` — placement that
  * the vendored PRoot resolves in favor of the longer guest path (verified
- * empirically against the real binary; see the F-5 remediation record). When
+ * empirically against the real binary; see the remediation record). When
  * the directory does not exist, the bind is omitted (fail-open, mirroring the
  * shared-storage bind) so a rootfs whose /dev/shm could not be prepared keeps
  * the historical view instead of a bind to a missing source.

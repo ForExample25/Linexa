@@ -5,14 +5,14 @@ import com.fem.linexa.service.runtime.pty.PtySession
 import java.time.Instant
 
 /**
- * The runtime-owned record of one open terminal in a Workspace (§1.97/W2,
- * audit §9.3).
+ * The runtime-owned record of one open terminal in a Workspace (
+ * audit).
  *
  * Owned by [WorkspaceTerminalManager]; keyed by `(workspaceId, terminalId)`.
  * [state] is the terminal's process state ([TerminalState]), deliberately
  * distinct from the workspace-level [com.fem.linexa.domain.runtime.RuntimeState]
- * tracked by [RuntimeSession] — two separate state machines (§1.16). UI
- * attachment is not modelled here (§9.2).
+ * tracked by [RuntimeSession] — two separate state machines. UI
+ * attachment is not modelled here.
  */
 data class TerminalSession(
     val workspaceId: String,

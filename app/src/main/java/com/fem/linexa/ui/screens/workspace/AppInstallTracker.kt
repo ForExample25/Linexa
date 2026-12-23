@@ -9,16 +9,19 @@ import com.fem.linexa.domain.packagemanager.PackageShell
 import com.fem.linexa.service.installer.AppInstallCoordinator
 import com.fem.linexa.service.installer.AppInstallMeasurements
 import com.fem.linexa.service.installer.AppInstallProbe
+import com.fem.linexa.service.installer.AppPendingMarkerStore
 import com.fem.linexa.service.runtime.RuntimeBinder
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Measures and holds the launcher's apps' INSTALLED states for one workspace
@@ -58,7 +61,8 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class AppInstallTracker @Inject constructor(
     private val coordinator: AppInstallCoordinator,
-    private val probe: AppInstallProbe
+    private val probe: AppInstallProbe,
+    private val pendingMarkers: AppPendingMarkerStore
 ) : ViewModel() {
 
     /** One app's measured install state. */
@@ -128,7 +132,7 @@ class AppInstallTracker @Inject constructor(
      *   completions and workspace changes pass `true`.
      */
     /**
-     * DRA-004 closure instrumentation: real guest probes started. Internal so
+     * real guest probes started. Internal so
      * the device audit test can assert throttling without parsing logs.
      */
     @Volatile
@@ -161,8 +165,12 @@ class AppInstallTracker @Inject constructor(
         probeJob?.cancel()
         lastProbeAtMs = now
         executedProbes++
+        // markers are epoch-based; elapsedRealtime above is only the
+        // throttle clock. Capture the wall-clock start so cleanup cannot erase
+        // a marker written by a job that begins while this probe runs.
+        val probeStartedAtEpochMs = System.currentTimeMillis()
         _probing.value = true
-        // DRA-004 closure instrumentation: exactly one START line per guest
+        // exactly one START line per guest
         // package-manager measurement, so one Apps entry / tab switch can be
         // counted from logcat. END closes the pair; SKIP lines explain every
         // suppressed call.
@@ -174,7 +182,16 @@ class AppInstallTracker @Inject constructor(
         probeJob = viewModelScope.launch {
             try {
                 val measured = measureAll(b, ws)
-                if (generation == probeGeneration) _states.value = measured
+                if (generation == probeGeneration) {
+                    _states.value = measured
+                    // this probe is the reconciliation. Once it has
+                    // measured the corpus, the durable "interrupted" marker
+                    // for every covered app is resolved (even when the probe
+                    // itself could only say UNKNOWN — keeping it would block
+                    // Install forever). A job that started after this probe
+                    // began is left alone by the timestamp guard.
+                    clearPendingMarkers(ws, probeStartedAtEpochMs)
+                }
                 Logger.d(
                     TAG,
                     "probe END ws=$ws generation=$generation states=${measured.size} " +
@@ -212,7 +229,8 @@ class AppInstallTracker @Inject constructor(
                     if (!job.isTerminal || !handledTerminalJobs.add(job.jobId)) continue
                     terminalSeen = true
                     when (job.result) {
-                        AppInstallCoordinator.JobState.Result.INSTALLED ->
+                        AppInstallCoordinator.JobState.Result.INSTALLED,
+                        AppInstallCoordinator.JobState.Result.UPDATED ->
                             _states.update { it + (job.app.id to InstalledState.INSTALLED) }
                         AppInstallCoordinator.JobState.Result.REMOVED ->
                             _states.update { it + (job.app.id to InstalledState.NOT_INSTALLED) }
@@ -227,6 +245,27 @@ class AppInstallTracker @Inject constructor(
     /** The app's current measured state, or UNKNOWN when never probed. */
     fun stateOf(app: LauncherApp): InstalledState =
         _states.value[app.id] ?: InstalledState.UNKNOWN
+
+    /**
+     * resolves the durable pending markers covered by a completed
+     * probe. Apps with a live job are skipped (that job owns its marker), and
+     * [beforeEpochMs] protects a marker written after this probe started.
+     */
+    private suspend fun clearPendingMarkers(workspaceId: String, beforeEpochMs: Long) {
+        val appIds = currentApps
+            .map { it.id }
+            .filterNot { coordinator.isJobActive(workspaceId, it) }
+        if (appIds.isEmpty()) return
+        try {
+            withContext(Dispatchers.IO) {
+                pendingMarkers.clear(workspaceId, appIds, beforeEpochMs)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "pending marker cleanup failed: ${e.message}")
+        }
+    }
 
     // ── measurement ────────────────────────────────────────────────────────
 

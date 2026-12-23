@@ -7,13 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 — what the Global Settings rows say.
+ * UI/UX — what the Global Settings rows say.
  *
  * Same reason [com.fem.linexa.ui.components.WorkspaceCardContent] has tests
- * (§1.127(c)): the cases that matter are decided by data the developer's own device
+ * ((c)): the cases that matter are decided by data the developer's own device
  * happens to have, so leaving these decisions inside composables means verifying them
  * by looking at one install's screenshot. There is no Compose UI harness in this repo
- * (§1.124(a)), which is why the decisions are a pure type in the first place.
+ * ((a)), which is why the decisions are a pure type in the first place.
  *
  * The font-row tests this class used to carry were removed with the row itself in
  * the 2026-08-29 terminal migration: the terminal owns its appearance, its size is

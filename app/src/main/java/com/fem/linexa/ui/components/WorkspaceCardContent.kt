@@ -3,7 +3,7 @@ package com.fem.linexa.ui.components
 import com.fem.linexa.data.Workspace
 
 /**
- * UI Phase 2 — everything the redesigned Home Workspace card *says*, computed
+ * UI — everything the redesigned Home Workspace card *says*, computed
  * as a pure function of the [Workspace] it renders.
  *
  * Why this exists as a type rather than as string building inside the
@@ -11,12 +11,12 @@ import com.fem.linexa.data.Workspace
  * own workspace name, the distribution's name, its version, its short code, the
  * image's prose description, the total size) where it previously showed two, and
  * most of them are *optional* in ways that only occur on real data: a workspace
- * installed before §1.118 has no declared description and no codename, an
+ * installed before has no declared description and no codename, an
  * imported archive has no catalog code, and `DistroInfo.version` is the literal
  * string `"unknown"` for an undetected import (see
  * `InstallCoordinator.buildSummary`). Composing that inside `@Composable`
  * functions would make every one of those cases unverifiable — this repo has no
- * Compose UI test harness and no Robolectric (§1.124(a)) — so the rules would
+ * Compose UI test harness and no Robolectric ((a)) — so the rules would
  * only be checked by looking at a screenshot of whichever workspace the
  * developer happened to have installed.
  *
@@ -28,7 +28,7 @@ data class WorkspaceCardContent(
      * The card's main title: the **user's** workspace name, always.
      *
      * Never the image's declared `display_name`. That value is only the
-     * pre-filled, editable name on the install screen (§1.119), so once a
+     * pre-filled, editable name on the install screen, so once a
      * workspace exists the name the user accepted or typed is the only correct
      * title — showing the archive author's suggestion instead would make the
      * Rename action look like it did nothing.
@@ -78,8 +78,8 @@ data class WorkspaceCardContent(
      * The image's own prose description, or null when it declared none.
      *
      * Null is the normal case, not a defect: only an archive carrying
-     * `linexa.metadata.description` (§1.118) or a legacy `.tiny.yaml`
-     * `description:` (§1.119) has one, and the card must not fabricate prose for
+     * `linexa.metadata.description` or a legacy `.tiny.yaml`
+     * `description:` has one, and the card must not fabricate prose for
      * every other workspace by restating facts it already displays.
      */
     val description: String?,
@@ -145,7 +145,7 @@ data class WorkspaceCardContent(
         /**
          * The version half of the identity line: `13`, `13 (trixie)`, or just
          * `trixie` when the release has a codename but no version number
-         * (§1.118 — `distro.version` is legitimately null for rolling
+         * (— `distro.version` is legitimately null for rolling
          * releases). Null when neither is present or the version is one of
          * [UNINFORMATIVE_VERSIONS].
          *
@@ -168,7 +168,7 @@ data class WorkspaceCardContent(
          *
          * A codename with no version still renders — `Arch Linux ARM (rolling)`
          * is meaningful, and a rolling release legitimately has no version
-         * number at all (§1.118: `distro.version` is null for exactly that
+         * number at all (`distro.version` is null for exactly that
          * reason). A codename identical to the version is dropped, since some
          * images declare `version: trixie`.
          */

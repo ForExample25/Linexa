@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.Flow
  * interface only if it would be wrong for two workspaces to disagree about it.
  * Per-workspace state lives in the Room workspace row instead (`featureToggles`,
  * the distro fields, status), and per-workspace *guest* configuration lives in
- * that workspace's `config.yaml` (§1.26). Values are kept small and typed; add new
+ * that workspace's `config.yaml`. Values are kept small and typed; add new
  * keys here rather than reading SharedPreferences directly in composables.
  *
  * The **terminal font size is deliberately absent** (2026-08-29 terminal
@@ -71,11 +71,33 @@ interface SettingsRepository {
 
     suspend fun setColorTheme(theme: ColorTheme)
 
+    // ── Design style ───────────────────────────────────────────────────────
+
+    /**
+     * The chosen design system. See [DesignStyle] — the default is
+     * `PROMPT_NATIVE`, and this is independent of both [observeThemeMode] (the
+     * light/dark axis) and [observeColorTheme] (the accent axis). Changing one
+     * must never reset another, and changing the style never touches any
+     * application data.
+     */
+    fun observeDesignStyle(): Flow<DesignStyle>
+
+    /**
+     * The chosen design style, read synchronously.
+     *
+     * Same rationale as [currentThemeMode] and [currentColorTheme]:
+     * `LinexaTheme` must know the style before the first frame — a suspend read
+     * would flash the wrong design on every cold start.
+     */
+    fun currentDesignStyle(): DesignStyle
+
+    suspend fun setDesignStyle(style: DesignStyle)
+
     // ── Language ───────────────────────────────────────────────────────────
 
     /**
      * The app-language preference: system-following by default, or an explicit
-     * English/Persian override.
+     * language override (English, Persian, Chinese, Hindi or Russian).
      *
      * Observed so the root composable can re-render the whole UI — strings,
      * layout direction and the language selector itself — the moment the user
@@ -115,32 +137,48 @@ interface SettingsRepository {
 
     suspend fun setTerminalToolbar(settings: TerminalToolbarSettings)
 
-    // ── What's New ─────────────────────────────────────────────────────────
+    // ── Terminal capacity ──────────────────────────────────────────────────
 
     /**
-     * The `versionCode` whose changelog the user has already seen, or
-     * [com.fem.linexa.domain.whatsnew.WhatsNewDecision.NOTHING_ACKNOWLEDGED] when
-     * nothing has been recorded yet.
-     *
-     * The *entire* persisted state of the What's New feature — one Int. There is
-     * deliberately no "has dismissed" boolean and no per-version set: a single
-     * high-water mark answers every question the feature asks ("is the running build
-     * newer than what they have seen?"), and it cannot drift out of sync with itself
-     * the way a flag plus a version could. It also means dismissing one version can
-     * never disable the feature, because the next release's code is simply higher.
-     *
-     * Observed rather than read once, so acknowledging the card removes it from Home
-     * immediately through the same flow the rest of this interface uses.
+     * the configured per-workspace terminal cap. Observed so a changed
+     * setting updates the `n/N` mirrors without restarting the workspace.
      */
-    fun observeLastAcknowledgedWhatsNewVersion(): Flow<Int>
+    fun observeTerminalLimit(): Flow<Int>
 
     /**
-     * Record [versionCode] as seen.
-     *
-     * Called both when the user dismisses the card and, silently, to establish the
-     * baseline on a fresh install (see `WhatsNewDecision.Outcome.EstablishBaseline`).
-     * One writer for both, because "the newest version the user need not be told
-     * about" is one fact regardless of how it came to be true.
+     * The cap for a non-suspend caller (the manager's capacity check and the
+     * UI's first frame), backed by the same in-memory value as the flow.
      */
-    suspend fun setLastAcknowledgedWhatsNewVersion(versionCode: Int)
+    fun currentTerminalLimit(): Int
+
+    /**
+     * Persists [limit] after clamping it into
+     * [com.fem.linexa.domain.runtime.TerminalLimits.MIN_PER_WORKSPACE]..
+     * [com.fem.linexa.domain.runtime.TerminalLimits.MAX_PER_WORKSPACE].
+     */
+    suspend fun setTerminalLimit(limit: Int)
+
+    // ── First-run Intro ────────────────────────────────────────────────────
+
+    /**
+     * Whether the first-run Intro has been completed or passed.
+     *
+     * A one-bit fact, not a "current step": the Intro is a gate that is either
+     * behind the user or not. Observed rather than read once so completing it
+     * removes the overlay through the same flow every other setting uses.
+     */
+    fun observeIntroSeen(): Flow<Boolean>
+
+    /**
+     * The flag, read synchronously for the first frame.
+     *
+     * The Intro overlay must be decided before the Home list paints, otherwise
+     * a fresh install flashes the workspace screen for a frame and then covers
+     * it. Backed by the same in-memory value as [observeIntroSeen], so this
+     * never touches disk on the main thread.
+     */
+    fun currentIntroSeen(): Boolean
+
+    suspend fun setIntroSeen(seen: Boolean)
+
 }

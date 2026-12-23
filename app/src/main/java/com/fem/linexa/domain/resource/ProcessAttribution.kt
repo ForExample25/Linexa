@@ -104,8 +104,11 @@ object ProcessAttribution {
         if (raw.contains('\u0000')) {
             raw.split('\u0000').filter { it.isNotEmpty() }
         } else {
-            raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            raw.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
         }
+
+    /** Hoisted so hot `/proc` attribution calls do not compile a regex per PID. */
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     private fun normalizeMarker(raw: String): String? {
         val marker = raw.trim()

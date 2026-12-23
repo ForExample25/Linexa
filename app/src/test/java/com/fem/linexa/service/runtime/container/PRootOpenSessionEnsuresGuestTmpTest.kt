@@ -18,7 +18,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.80 regression tests for the "apt update → unable to mkstemp
+ *  regression tests for the "apt update → unable to mkstemp
  * /tmp/apt.sig (2: No such file or directory)" runtime bug, through the
  * REAL [PRootContainerRuntime] against the fake PRoot stand-in
  * ([FakeProot]) and a fake busybox that really applies `chmod 1777`.

@@ -3,7 +3,7 @@ package com.fem.linexa.ui.screens.packagemanager
 import com.fem.linexa.domain.packagemanager.PackageOperationCoordinator
 
 /**
- * PKG-1 — the queue state the Package Manager screen renders.
+ * the queue state the Package Manager screen renders.
  *
  * This is a read-only projection of [PackageOperationCoordinator.Snapshot].
  * There is no second queue, no scheduling and no polling: the ViewModel

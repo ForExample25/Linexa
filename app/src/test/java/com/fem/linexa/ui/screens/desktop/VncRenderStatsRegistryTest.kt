@@ -11,15 +11,15 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.165 — JVM tests for the diagnostics surface: [VncRenderStatsRegistry] and
+ * JVM tests for the diagnostics surface: [VncRenderStatsRegistry] and
  * [VncRenderStatsReport].
  *
  * These are worth testing for the same reason [VncRenderStatsTest] is: the whole
  * point of the surface is that a human reads a number off it and draws a conclusion
- * about §16.1/§16.2, and a readout that mislabels a counter, reports a rate over the
+ * about, and a readout that mislabels a counter, reports a rate over the
  * wrong window, or shows a stale session's numbers as live would produce a *confident
  * wrong* conclusion with nothing on screen to contradict it. The composable itself is
- * untestable here (no Compose harness, §1.124(a)); everything it displays is in these
+ * untestable here (no Compose harness, (a)); everything it displays is in these
  * two pure types precisely so that it can be.
  */
 class VncRenderStatsRegistryTest {
@@ -79,7 +79,7 @@ class VncRenderStatsRegistryTest {
 
     @Test
     fun retiringFreezesTheFinalNumbersAndStopsReportingLive() {
-        // Leaving the desktop screen disposes the client (§1.140), which is exactly
+        // Leaving the desktop screen disposes the client, which is exactly
         // when the user goes to read the result. Without retention there would be
         // nothing there.
         val stats = stats()
@@ -294,7 +294,7 @@ class VncRenderStatsRegistryTest {
 
     @Test
     fun theAcknowledgementRowStatesTheCurrentSemanticsOfANoOp() {
-        // §1.154 changed what a no-op means. Read under §1.147's semantics the same
+        //  changed what a no-op means. Read under 's semantics the same
         // number looks like a fault, which is the misreading the verification brief
         // explicitly warned against.
         val stats = stats()

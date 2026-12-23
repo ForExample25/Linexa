@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 8 (§1.138) — JVM tests for [VncComposingText].
+ * UI/UX — JVM tests for [VncComposingText].
  *
  * The defect being pinned here is invisible to a test of `keysymsFor` (which was
  * correct): an IME re-sends the **entire** composing region on every change, so

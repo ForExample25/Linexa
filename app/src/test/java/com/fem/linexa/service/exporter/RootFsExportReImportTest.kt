@@ -24,7 +24,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * § export — the re-importability contract, end to end at the boundary the
+ * the re-importability contract, end to end at the boundary the
  * unit tests can reach: a backup produced by [TarRootFsExporter] is fed back
  * through the *same* primitives the install pipeline uses, and must produce
  * the same declaration the original workspace had.

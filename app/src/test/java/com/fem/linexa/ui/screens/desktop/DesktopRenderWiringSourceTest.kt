@@ -8,34 +8,34 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.147 structural guard for the desktop's **render** path, revised by §1.150 and
- * §1.152.
+ *  structural guard for the desktop's **render** path, revised by and
+ *
  *
  * [VncDirtyRegionTest] covers the bookkeeping, which is pure. The half that is
  * not pure — `VncSurfaceView`'s upload — cannot be unit-tested in this repo:
  * `Bitmap.setPixels`, `Choreographer` and `invalidate(Rect)` are Android
  * framework calls with no JVM implementation, and there is no Robolectric or
- * Compose harness here (§1.124(a)). The alternative to a source test is no
+ * Compose harness here ((a)). The alternative to a source test is no
  * coverage at all of the wiring, which is precisely where this class of defect
- * lives: every pre-§1.147 render cost compiled perfectly and could only be seen
+ * lives: every pre- render cost compiled perfectly and could only be seen
  * on a device.
  *
- * Same technique and rationale as [DesktopInputWiringSourceTest] (§1.138),
- * `AboutWiringSourceTest` (§1.130) and `DebugInfoWiringSourceTest` (§1.137).
+ * Same technique and rationale as [DesktopInputWiringSourceTest],
+ * `AboutWiringSourceTest` and `DebugInfoWiringSourceTest`.
  *
  * The asserted properties are the ones whose loss silently restores the old
  * behaviour:
  *
- *  - the upload is dispatched on frame arrival, not deferred to a vsync (§1.152);
+ *  - the upload is dispatched on frame arrival, not deferred to a vsync;
  *  - a burst of updates still collapses to one copy at a time;
  *  - the upload is scoped to the dirty region, with the frame width as stride;
  *  - the acknowledgement loop is closed, or the region only ever grows;
  *  - a resize and an undescribed frame both upload in full;
  *  - the copy runs off Main and the swap runs on it;
- *  - the receive loop and the input writes are not dispatched on Main (§1.153);
- *  - the three counters that make any of the above measurable exist (§1.153);
+ *  - the receive loop and the input writes are not dispatched on Main;
+ *  - the three counters that make any of the above measurable exist;
  *  - those counters are reachable from a UI without adb, and reaching them costs the
- *    frame path nothing (§1.165).
+ *  frame path nothing.
  */
 class DesktopRenderWiringSourceTest {
 
@@ -62,12 +62,12 @@ class DesktopRenderWiringSourceTest {
     private val viewer: String get() = source("VncViewer.kt")
     private val client: String get() = source("VncClient.kt")
 
-    /** §1.153 — the screen owns the client's construction, and therefore its scope. */
+    /** the screen owns the client's construction, and therefore its scope. */
     private val screen: String get() = source("DesktopScreen.kt")
 
     /**
      * The body of `uploadPendingFrame` and the two halves it dispatches to
-     * (`copyRegionIntoBuffer`, `promoteUploadedFrame`) — §1.150 split one function
+     * (`copyRegionIntoBuffer`, `promoteUploadedFrame`) — split one function
      * into three, but the upload *decision* is still exactly this span.
      */
     private val uploadBody: String
@@ -75,13 +75,13 @@ class DesktopRenderWiringSourceTest {
             .substringAfter("private fun uploadPendingFrame()")
             .substringBefore("private fun uploadRegion(")
 
-    // ── dispatch latency (§1.152) ────────────────────────────────────────
+    // ── dispatch latency ────────────────────────────────────────
 
     @Test
     fun theUploadIsNotDeferredToAVsync() {
-        // §1.147 posted the upload to a Choreographer frame callback, which was
+        //  posted the upload to a Choreographer frame callback, which was
         // correct while the copy ran inline: the callback runs in the ANIMATION phase
-        // and the traversal later in the SAME vsync drew the result. §1.150 moved the
+        // and the traversal later in the SAME vsync drew the result. moved the
         // copy to a worker, and that broke the ordering silently — the callback now
         // only dispatches, the copy finishes after that vsync's traversal, and the
         // promotion's invalidate() can only be served by the NEXT vsync. Every update
@@ -117,7 +117,7 @@ class DesktopRenderWiringSourceTest {
     @Test
     fun submittingAFrameDoesNotCopyPixelsOnTheCallersThread() {
         // submitFrame runs on Main (the frame collector posts it). It may DISPATCH the
-        // copy — that is §1.152 — but it must never perform one: that is the §1.150
+        // copy — that is — but it must never perform one: that is the
         // cost, and it would be back on Main.
         val submitBody = surfaceView
             .substringAfter("fun submitFrame(frame: VncFrame)")
@@ -140,7 +140,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun aBurstOfFramesStillCollapsesToOneCopyAtATime() {
-        // This is what replaced the vsync gate. Without it §1.152 would dispatch one
+        // This is what replaced the vsync gate. Without it would dispatch one
         // copy per RFB update — two threads inside setPixels on one bitmap, and the
         // very cost the pacing existed to remove.
         assertTrue(
@@ -167,7 +167,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun theSocketDoesNotHoldBackSmallWrites() {
-        // §1.152. Every message this client sends is tiny and latency-critical — a
+        //  Every message this client sends is tiny and latency-critical — a
         // PointerEvent is 6 bytes, a KeyEvent 8, a FramebufferUpdateRequest 10 — and
         // Nagle's algorithm holds a small write until the previous segment is
         // acknowledged. A deferred pointer write delays the server's cursor repaint,
@@ -229,7 +229,7 @@ class DesktopRenderWiringSourceTest {
         // The region-scoped invalidate(l, t, r, b) is deprecated *because* the
         // platform has ignored its rectangle since API 21 and computes its own
         // damage. minSdk is 28, so calling it would buy nothing and only look like
-        // an optimisation. §1.147's saving is the upload, not the draw.
+        // an optimisation. 's saving is the upload, not the draw.
         assertTrue(
             "the upload must request a redraw",
             uploadBody.contains("requestRedraw()")
@@ -285,7 +285,7 @@ class DesktopRenderWiringSourceTest {
     @Test
     fun theProducerRecordsEveryRectangleItComposes() {
         // A rectangle blitted but not recorded is a permanently stale area of the
-        // screen — the §1.114 defect class in a new place.
+        // screen — the defect class in a new place.
         val rectangleBody = client
             .substringAfter("private fun readRectangle(input: BufferedInputStream): Boolean")
             .substringBefore("private fun publishFrame()")
@@ -316,7 +316,7 @@ class DesktopRenderWiringSourceTest {
     @Test
     fun everyPublishedFrameCarriesTheRegion() {
         // A frame published without one is read as "undescribed" and uploaded in
-        // full — correct, but silently back to the pre-§1.147 cost.
+        // full — correct, but silently back to the pre- cost.
         client.split("VncFrame(").drop(1).forEach { construction ->
             val args = construction.substringBefore(")")
             assertTrue(
@@ -358,7 +358,7 @@ class DesktopRenderWiringSourceTest {
     @Test
     fun theQueuedFrameDoesNotOutliveTheView() {
         // A frame held here keeps a multi-megabyte pixel array — and the client that
-        // owns it — reachable from a detached view. §1.152 removed the Choreographer
+        // owns it — reachable from a detached view. removed the Choreographer
         // callback that also had to be unposted here (it held the view strongly);
         // dropping the queued frame is the part that still applies.
         val detachBody = surfaceView.substringAfter("override fun onDetachedFromWindow()")
@@ -385,7 +385,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun theGenerationGuardStillPreventsRedundantUploads() {
-        // §1.114's rule: an unrelated invalidate must not re-copy megabytes.
+        // 's rule: an unrelated invalidate must not re-copy megabytes.
         assertTrue(
             "the upload must still skip an already-uploaded generation",
             uploadBody.contains("if (frame.generation == uploadedGeneration) return")
@@ -400,7 +400,7 @@ class DesktopRenderWiringSourceTest {
         )
     }
 
-    // ── §1.150: the copy is off the main thread ──────────────────────────
+    // the copy is off the main thread ──────────────────────────
 
     /** The body of the copy itself, which must be the only thing off Main. */
     private val copyBody: String
@@ -415,7 +415,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun thePixelCopyIsDispatchedToAWorkerThread() {
-        // The whole point of §1.150. §1.147 measured setPixels at up to 8.3 MB per
+        // The whole point of measured setPixels at up to 8.3 MB per
         // frame and explicitly left it on Main; if the dispatch goes, that cost is
         // silently back and nothing else in this file would notice.
         assertTrue(
@@ -482,7 +482,7 @@ class DesktopRenderWiringSourceTest {
     @Test
     fun asecondCopyIsNotDispatchedWhileOneIsInFlight() {
         // Two workers on one back buffer, or a copy into the buffer a pending swap
-        // is about to show. Since §1.152 removed the vsync gate this is also the only
+        // is about to show. Since removed the vsync gate this is also the only
         // thing coalescing a burst — see aBurstOfFramesStillCollapsesToOneCopyAtATime.
         assertTrue(
             "the upload must bail out while a copy is running: $uploadBody",
@@ -550,7 +550,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun theAcknowledgementStillFollowsTheCopyAcrossTheThreadHop() {
-        // §1.147's rule survives the split: the producer may only release a dirty
+        // 's rule survives the split: the producer may only release a dirty
         // region once the pixels are actually on a bitmap, which is now one thread
         // and one post later.
         val copyAt = uploadBody.indexOf("copyRegionIntoBuffer(target, frame, region)")
@@ -587,11 +587,11 @@ class DesktopRenderWiringSourceTest {
         )
     }
 
-    // ── §1.153: the receive loop and the input writes are off the UI thread ──
+    // the receive loop and the input writes are off the UI thread ──
 
     @Test
     fun theClientDoesNotTakeTheCompositionsScope() {
-        // The strongest finding of the §1.153 audit, and the one that compiles
+        // The strongest finding of the audit, and the one that compiles
         // perfectly either way. `rememberCoroutineScope()` is dispatched on
         // AndroidUiDispatcher.Main, so a client constructed from it read every RFB
         // message and wrote every pointer event through the Main queue — behind the
@@ -645,11 +645,15 @@ class DesktopRenderWiringSourceTest {
             readBody.contains("withContext(")
         )
         val requestBody = client
-            .substringAfter("private suspend fun requestFramebufferUpdate(incremental: Boolean)")
+            .substringAfter("private fun requestFramebufferUpdate(incremental: Boolean)")
             .substringBefore("/**")
         assertFalse(
             "and neither must the per-update request: $requestBody",
             requestBody.contains("withContext(")
+        )
+        assertTrue(
+            "the per-update request is a non-suspending write guarded by the update lock: $requestBody",
+            requestBody.contains("synchronized(updateLock)")
         )
     }
 
@@ -658,7 +662,7 @@ class DesktopRenderWiringSourceTest {
         // The other half of the same defect: a pointer move whose send waits for Main
         // delays the server's cursor repaint, which delays the FramebufferUpdate the
         // render path is waiting to draw — so the finger and the cursor diverge. This
-        // is what §1.152's tcpNoDelay could not fix, because the delay was before the
+        // is what 's tcpNoDelay could not fix, because the delay was before the
         // write and not inside it.
         //
         // The dispatcher is named on each `launch` rather than inherited so that a
@@ -682,14 +686,183 @@ class DesktopRenderWiringSourceTest {
                 .filterNot { it.trimStart().startsWith("//") }
                 .joinToString("\n")
             assertTrue(
-                "$signature must launch on IO: $body",
-                body.contains("scope.launch(Dispatchers.IO)")
+                "$signature must launch on the serialized writer lane: $body",
+                body.contains("scope.launch(writer)")
             )
             assertFalse(
                 "$signature must not nest a withContext inside its launch: $body",
                 body.contains("withContext(")
             )
         }
+    }
+
+    @Test
+    fun theInputWritesShareOneSerializedWriterLane() {
+        // One limitedParallelism(1) view of IO keeps pointer/key/wheel writes
+        // in FIFO order, so a key release cannot overtake its press and a click
+        // cannot overtake the move that positioned it, while still staying off Main.
+        val writerDeclaration = client
+            .substringAfter("@OptIn(ExperimentalCoroutinesApi::class)")
+            .substringBefore("private var socket: Socket?")
+        assertTrue(
+            "the client must own one single-lane IO writer: $writerDeclaration",
+            writerDeclaration.contains("private val writer = Dispatchers.IO.limitedParallelism(1)")
+        )
+        listOf(
+            "fun sendKeysym(keysym: Int, pressed: Boolean)",
+            "fun sendWheel(x: Int, y: Int, deltaY: Float)",
+            "fun sendPointerEvent(x: Int, y: Int, buttonMask: Int)"
+        ).forEach { signature ->
+            val body = client
+                .substringAfter(signature)
+                .substringBefore("\n    }")
+                .lines()
+                .filterNot { it.trimStart().startsWith("//") }
+                .joinToString("\n")
+            assertTrue(
+                "$signature must launch on the shared writer lane: $body",
+                body.contains("scope.launch(writer)")
+            )
+        }
+    }
+
+    @Test
+    fun theViewerStreamsFramesStraightToTheSurfaceWithoutRecomposing() {
+        // A VncFrame is published per RFB update. Reading it in composition
+        // recomposed the whole viewer (and AndroidView parent) per frame; only
+        // the boolean “is there anything to draw yet” belongs in composition,
+        // while the frame itself is streamed straight into submitFrame.
+        assertTrue(
+            "the viewer must stream frames directly from frame + isConnected: $viewer",
+            viewer.contains("combine(vncClient.frame, vncClient.isConnected)")
+        )
+        assertTrue(
+            "and hand each connected frame to the surface: $viewer",
+            viewer.contains("surface.submitFrame(frame)")
+        )
+        assertTrue(
+            "while a disconnected/cleared stream empties the surface: $viewer",
+            viewer.contains("surface.clearFrame()")
+        )
+        assertTrue(
+            "hasFrame must be a derived distinct boolean, not the frame itself: $viewer",
+            viewer.contains("vncClient.frame.map { it != null }.distinctUntilChanged()")
+        )
+        assertTrue(
+            "and its initial value must reflect an existing frame: $viewer",
+            viewer.contains(".collectAsState(initial = vncClient.frame.value != null)")
+        )
+        assertFalse(
+            "composition must not collect the full frame state: $viewer",
+            Regex("""val\s+\w+\s+by\s+vncClient\.frame\.collectAsState\(""").containsMatchIn(viewer)
+        )
+    }
+
+    @Test
+    fun theDesktopLifecyclePausesAndResumesUpdateRequests() {
+        // Backgrounding must stop demanding frames while leaving the socket and
+        // desktop session connected; returning sends exactly one incremental
+        // request unless a previous one is still outstanding.
+        assertTrue(
+            "DesktopScreen must observe ON_STOP and pause requests: $screen",
+            screen.contains("Lifecycle.Event.ON_STOP -> vncClient.pauseUpdates()")
+        )
+        assertTrue(
+            "and ON_START must resume them: $screen",
+            screen.contains("Lifecycle.Event.ON_START -> vncClient.resumeUpdates()")
+        )
+        assertTrue(
+            "through a DisposableEffect keyed on the lifecycle owner and client: $screen",
+            screen.contains("DisposableEffect(lifecycleOwner, vncClient)") &&
+                screen.contains("lifecycleOwner.lifecycle.addObserver(observer)") &&
+                screen.contains("lifecycleOwner.lifecycle.removeObserver(observer)")
+        )
+        val pauseBody = client
+            .substringAfter("fun pauseUpdates()")
+            .substringBefore("/**")
+        assertTrue(
+            "pauseUpdates must set the paused flag under the update lock: $pauseBody",
+            pauseBody.contains("synchronized(updateLock) { updatesPaused = true }")
+        )
+        val resumeBody = client
+            .substringAfter("fun resumeUpdates()")
+            .substringBefore("/**")
+        assertTrue(
+            "resumeUpdates must be idempotent: $resumeBody",
+            resumeBody.contains("if (!updatesPaused) return")
+        )
+        assertTrue(
+            "must only request when connected, not already outstanding, and with an output: $resumeBody",
+            resumeBody.contains("shouldSend = _isConnected.value && !updateRequestOutstanding && outputStream != null")
+        )
+        assertTrue(
+            "and must send exactly one incremental request off the lock: $resumeBody",
+            resumeBody.contains("requestFramebufferUpdate(incremental = true)")
+        )
+        val requestBody = client
+            .substringAfter("private fun requestFramebufferUpdate(incremental: Boolean)")
+            .substringBefore("/**")
+        assertTrue(
+            "incremental requests must be refused while paused: $requestBody",
+            requestBody.contains("if (incremental && updatesPaused) return")
+        )
+        assertTrue(
+            "and a sent request must be marked outstanding: $requestBody",
+            requestBody.contains("updateRequestOutstanding = true")
+        )
+        val readBody = client
+            .substringAfter("private suspend fun readServerMessage()")
+            .substringBefore("private fun readRectangle(")
+        assertTrue(
+            "the server's FramebufferUpdate clears outstanding before requesting the next: $readBody",
+            readBody.contains("updateRequestOutstanding = false")
+        )
+        val disconnectBody = client
+            .substringAfter("fun disconnect()")
+            .substringBefore("private fun closeSocketQuietly()")
+        assertTrue(
+            "disconnect must reset both pause/outstanding flags: $disconnectBody",
+            disconnectBody.contains("updatesPaused = false") &&
+                disconnectBody.contains("updateRequestOutstanding = false")
+        )
+    }
+
+    @Test
+    fun theSurfaceSelectsAndReallocatesRgb565Bitmaps() {
+        // Smooth mode's 16-bit option must actually allocate RGB_565 buffers and
+        // reallocate when the frame format changes, or it buys only wire bytes.
+        assertTrue(
+            "the surface must remember the current bitmap format: $surfaceView",
+            surfaceView.contains("private var bufferedRgb565 = false")
+        )
+        assertTrue(
+            "uploadPendingFrame must reallocate on a format mismatch: $uploadBody",
+            uploadBody.contains("frame.rgb565 != bufferedRgb565")
+        )
+        assertTrue(
+            "and allocate the matching config: $surfaceView",
+            surfaceView.contains("val config = if (rgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888")
+        )
+        assertTrue(
+            "allocateBuffers must record the selected format: $surfaceView",
+            surfaceView.contains("bufferedRgb565 = rgb565")
+        )
+        assertTrue(
+            "clearFrame must reset the cached format: $surfaceView",
+            surfaceView.contains("bufferedRgb565 = false")
+        )
+    }
+
+    @Test
+    fun theScreenConnectsWithTheSavedRgb565Setting() {
+        assertTrue(
+            "DesktopScreen must pass the configured rgb565 flag on both connect paths: $screen",
+            screen.split("useRgb565 = viewModel.rgb565").size - 1 >= 2
+        )
+        assertTrue(
+            "the ViewModel must expose the persisted flag: $screen",
+            screen.contains("useRgb565 = viewModel.rgb565")
+        )
     }
 
     @Test
@@ -722,7 +895,7 @@ class DesktopRenderWiringSourceTest {
         )
     }
 
-    // ── §1.153: the render path is measurable ────────────────────────────
+    // the render path is measurable ────────────────────────────
 
     @Test
     fun theThreeCountersAreWired() {
@@ -783,7 +956,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun theMeasurementIsGatedOnTheUsersDebugSetting() {
-        // Phase 7's rule, and it matters most here: this is the frame path, and an
+        // 's rule, and it matters most here: this is the frame path, and an
         // ungated log per update would be a new instance of the cost the audit was
         // investigating. Asserted on the stats class itself rather than at the call
         // sites, because the call sites are deliberately unconditional — the gate is
@@ -828,11 +1001,11 @@ class DesktopRenderWiringSourceTest {
         )
     }
 
-    // ── §1.165: the counters are readable on-device, not only loggable ────
+    // the counters are readable on-device, not only loggable ────
 
     @Test
     fun theConnectingClientPublishesItsCountersForTheDebugPanel() {
-        // §1.153's counters were unreadable without adb — Logger's only outlets are
+        // 's counters were unreadable without adb — Logger's only outlets are
         // logcat (restricted to the app's own UID) and an app-private file — which is
         // what blocked the device-verification pass. The registry is the fix, and it is
         // useless unless the client actually registers.
@@ -853,7 +1026,7 @@ class DesktopRenderWiringSourceTest {
 
     @Test
     fun disconnectFreezesTheFinalNumbersForTheDebugPanel() {
-        // Leaving the desktop disposes the client (§1.140), which is exactly when the
+        // Leaving the desktop disposes the client, which is exactly when the
         // user goes to read the scenario they just ran. Retiring also freezes the
         // elapsed window — read live afterwards it would keep growing and flatter every
         // derived rate.

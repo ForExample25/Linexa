@@ -13,43 +13,44 @@ import com.fem.linexa.service.runtime.container.ContainerRuntime
 import com.fem.linexa.service.runtime.features.GuestFeatureHost
 import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.service.runtime.pty.PtySessionSource
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Binder for RuntimeService (§1.4).
+ * Binder for RuntimeService.
  * ViewModels bind to the service through this and expose operations.
  *
- * §1.20: this class' public surface (method names/signatures) is
- * deliberately unchanged from the pre-§1.20 version even though the
+ * this class' public surface (method names/signatures) is
+ * deliberately unchanged from the pre- version even though the
  * implementation now goes through [ContainerRuntime]/[PtySession] instead
  * of the old `PRootBridge` — every existing ViewModel/Feature/PackageManager
- * caller (18+ call sites) keeps working without modification. §1.58 removed
+ * caller (18+ call sites) keeps working without modification. removed
  * the line-oriented `writeInput` bridge: the Terminal writes to the pty
  * through the emulator's own session (see [getPtySession], used by
  * `TerminalScreen`/`RealTerminalView`).
  *
- * §1.97/W2: per-terminal operations (open/close/resolve, [terminalStates])
+ * per-terminal operations (open/close/resolve, [terminalStates])
  * route through [WorkspaceTerminalManager].
  *
- * §1.97/W3: [PtySessionSource] now also exposes the per-terminal resolution
+ * [PtySessionSource] now also exposes the per-terminal resolution
  * ([terminalStates], [getPtySession] (workspaceId, terminalId)); the
  * workspace-keyed [getPtySession] stays as the single-terminal "T0" compat
- * seam (audit §18 W3 rollback).
+ * seam (audit W3 rollback).
  *
- * §1.109: also implements [GuestFeatureHost] — the narrow exec + guest-daemon
+ * also implements [GuestFeatureHost] — the narrow exec + guest-daemon
  * subset the workspace feature layer
  * ([com.fem.linexa.service.runtime.features.WorkspaceFeatureSupervisor]) needs.
  * No new capability is added; the interface exists so the feature supervisor
  * can be JVM-tested against a fake instead of this `android.os.Binder`.
  *
- * §1.110: that implementation is now *delegated* to the injected
+ * that implementation is now *delegated* to the injected
  * [com.fem.linexa.service.runtime.features.RuntimeGuestFeatureHost] singleton
  * instead of being duplicated here, so the Features tab (which reaches the
  * feature layer through this binder) and the workspace launch path (which has
  * no binder) act on exactly the same host.
  *
- * §9A (Phase 9, OPT-ARCH-001): also implements the domain port
+ * also implements the domain port
  * [CommandExecutor] — the two exec methods the domain layer actually calls
  * (the package-manager detector + six providers, the file-manager interface +
  * impl). This is an interface refinement, not a new capability: the same
@@ -64,7 +65,7 @@ class RuntimeBinder internal constructor(
     private val workspaceTerminalManager: WorkspaceTerminalManager,
     private val guestFeatureHost: GuestFeatureHost,
     val events: SharedFlow<RuntimeEvent>,
-    /** Transformation spec §6/§29: component degradations, per workspace. */
+    /** Transformation spec: component degradations, per workspace. */
     private val healthRegistry: WorkspaceHealthRegistry,
 ) : Binder(), PtySessionSource, GuestFeatureHost by guestFeatureHost, CommandExecutor {
 
@@ -73,10 +74,10 @@ class RuntimeBinder internal constructor(
         get() = sessionManager.sessionStates
 
     /**
-     * Transformation spec §6/§29: observe every workspace's component
+     * Transformation spec: observe every workspace's component
      * degradations (feature failures, unexpected daemon exits). Empty map
      * entries mean healthy — a non-empty entry is a "running but degraded"
-     * fact the UI must render (§29: no logcat-diving for basic state).
+     * fact the UI must render (no logcat-diving for basic state).
      */
     val workspaceHealth: StateFlow<Map<String, Map<String, RuntimeDegradation>>>
         get() = healthRegistry.health
@@ -96,12 +97,12 @@ class RuntimeBinder internal constructor(
     }
 
     /**
-     * §1.92: like [execCommand], but streams each output line to [onLine] as
+     * like [execCommand], but streams each output line to [onLine] as
      * it is produced. Used by the Package Manager for long-running
      * operations (install/remove/update/upgrade/refresh) so the UI can show
      * live progress. Uses the generous operation timeout by default.
      *
-     * §9A: overrides the [CommandExecutor] port — the default timeout is
+     * overrides the [CommandExecutor] port — the default timeout is
      * inherited from the port's declaration
      * ([CommandExecutor.DEFAULT_OPERATION_TIMEOUT_SECONDS], pinned equal to
      * the container seam's `OPERATION_TIMEOUT_SECONDS` by `DomainPortsTest`),
@@ -120,21 +121,21 @@ class RuntimeBinder internal constructor(
     }
 
     /**
-     * §1.83 guest-daemon host + one-shot [GuestFeatureHost.execCommand] +
+     *  guest-daemon host + one-shot [GuestFeatureHost.execCommand] +
      * [GuestFeatureHost.hasActiveSession] are supplied by the delegated
-     * [guestFeatureHost] (§1.110) — the same singleton the workspace launch path
+     * [guestFeatureHost] — the same singleton the workspace launch path
      * reconciles features through. Nothing is reimplemented here; this comment
      * exists so the missing method bodies read as deliberate.
      */
 
     /** Check if a workspace's session is running.
      *
-     * §P0-fix (audit G8): this used to answer on T0 alone, which lied after
-     * T0 was closed and replaced (§1.106) — a perfectly running workspace
+     *  (audit G8): this used to answer on T0 alone, which lied after
+     * T0 was closed and replaced — a perfectly running workspace
      * reported "not running". The truthful answer is the workspace's own
      * lifecycle state: the runtime is running exactly when the session state
      * says Starting/Running (the state that is only ever set after the pty
-     * child was verified alive, §1.76).
+     * child was verified alive,).
      */
     fun isProcessRunning(workspaceId: String): Boolean {
         return when (sessionManager.getState(workspaceId)) {
@@ -143,10 +144,10 @@ class RuntimeBinder internal constructor(
         }
     }
 
-    // ── §1.97/W2 per-terminal operations (multi-terminal UI lands in W3) ──
+    // ── per-terminal operations (multi-terminal UI lands in W3) ──
 
     /**
-     * §1.97/W2: observe per-terminal process state, keyed workspace → terminal
+     * observe per-terminal process state, keyed workspace → terminal
      * id ([TerminalState] — separate from workspace [RuntimeState]).
      */
     override val terminalStates: StateFlow<Map<String, Map<String, TerminalState>>>
@@ -161,43 +162,77 @@ class RuntimeBinder internal constructor(
         get() = workspaceTerminalManager.terminalSessions
 
     /**
-     * §1.97/W2: open a fresh terminal in [workspaceId] (allocates the next
-     * per-workspace terminal id, §9.1) and return its id. W3 UI will call this
-     * for "new terminal"; the current single-terminal path opens "T0" through
-     * RuntimeService directly.
+     * Explicitly open a fresh terminal in [workspaceId] and return its id.
+     *
+     * Part 15–17: the workspace has no terminal until somebody calls this (or
+     * [openRootTerminal]). The request is captured against the workspace's
+     * current session epoch *before* any suspension, then validated, limited
+     * and slot-reserved atomically inside
+     * [WorkspaceTerminalManager.openNewTerminal].
+     *
+     * @throws com.fem.linexa.domain.runtime.TerminalLimitReachedException the
+     *   workspace already holds the maximum number of terminals.
+     * @throws com.fem.linexa.domain.runtime.WorkspaceNotRunningException the
+     *   workspace is stopped/stopping, or the request is stale.
      */
-    suspend fun openTerminal(workspaceId: String): String {
+    suspend fun openTerminal(
+        workspaceId: String,
+        persistenceRequest: Boolean = false
+    ): String {
+        val epoch = workspaceTerminalManager.sessionEpoch(workspaceId)
         val rootfsPath = fileManager.getRootfsPath(workspaceId).absolutePath
-        val terminalId = workspaceTerminalManager.nextTerminalId(workspaceId)
-        workspaceTerminalManager.openTerminal(workspaceId, rootfsPath, terminalId)
-        return terminalId
+        return workspaceTerminalManager.openNewTerminal(
+            workspaceId,
+            rootfsPath,
+            expectedEpoch = epoch,
+            persistenceRequest = persistenceRequest
+        )
     }
 
     /**
      * Issue #1 (2026-09-03): opens a terminal session as the emulated ROOT
      * account — the explicit elevation surface for operations that
      * require root (`as_root: true` metadata shortcuts, "Root Shell"
-     * cards). Distinct terminal id namespace is unnecessary: the normal
-     * allocator keeps sessions apart by id.
+     * cards). Same limit/session rules as [openTerminal]; a root terminal
+     * occupies an ordinary slot.
      */
-    suspend fun openRootTerminal(workspaceId: String): String {
+    suspend fun openRootTerminal(
+        workspaceId: String,
+        persistenceRequest: Boolean = false
+    ): String {
+        val epoch = workspaceTerminalManager.sessionEpoch(workspaceId)
         val rootfsPath = fileManager.getRootfsPath(workspaceId).absolutePath
-        val terminalId = workspaceTerminalManager.nextTerminalId(workspaceId)
-        workspaceTerminalManager.openTerminal(workspaceId, rootfsPath, terminalId, asRoot = true)
-        return terminalId
+        return workspaceTerminalManager.openNewTerminal(
+            workspaceId,
+            rootfsPath,
+            asRoot = true,
+            expectedEpoch = epoch,
+            persistenceRequest = persistenceRequest
+        )
     }
 
     /**
-     * §1.97/W2: close exactly one terminal of [workspaceId]. Idempotent.
-     *
-     * §1.106: returns the id of the replacement terminal that was opened
-     * because this close would otherwise have left the Running workspace with
-     * zero terminals (Termux-like semantics), or null when siblings remained.
-     * The Terminal screen switches to a returned id so closing the last session
-     * lands on a live terminal instead of the "unavailable" placeholder.
+     * The per-workspace terminal cap the runtime enforces right now (Part 17,
+     * ). Backed by settings, so the value changes without a restart.
      */
-    suspend fun closeTerminal(workspaceId: String, terminalId: String): String? =
+    val maxTerminalsPerWorkspace: Int get() = workspaceTerminalManager.maxTerminalsPerWorkspace
+
+    /**
+     * The same cap as a flow, for UI mirrors (`n/N`) that must update while a
+     * screen is open. The manager remains the only enforcer; this is display
+     * data.
+     */
+    val terminalLimit: Flow<Int> get() = workspaceTerminalManager.terminalLimit
+
+    /**
+     * close exactly one terminal of [workspaceId]. Idempotent.
+     *
+     * Part 15: closing the last terminal leaves the workspace running with zero
+     * terminals; nothing is opened in its place and no id is returned.
+     */
+    suspend fun closeTerminal(workspaceId: String, terminalId: String) {
         workspaceTerminalManager.closeTerminal(workspaceId, terminalId)
+    }
 
     /**
      * Finding 011: restart an errored terminal under the same id. The
@@ -237,7 +272,7 @@ class RuntimeBinder internal constructor(
     }
 
     /**
-     * §1.103: the terminal the runtime notification's Open action should
+     * the terminal the runtime notification's Open action should
      * restore for [workspaceId] — the last-active (most recently viewed /
      * opened) open terminal. See [WorkspaceTerminalManager.lastActiveTerminalId].
      */
@@ -245,7 +280,7 @@ class RuntimeBinder internal constructor(
         workspaceTerminalManager.lastActiveTerminalId(workspaceId)
 
     /**
-     * §1.103: record that the user is currently viewing [terminalId] of
+     * record that the user is currently viewing [terminalId] of
      * [workspaceId], so the notification's Open action restores the
      * last-active session. Called by the Terminal screen on attach/switch.
      */
@@ -253,19 +288,20 @@ class RuntimeBinder internal constructor(
         workspaceTerminalManager.markTerminalActive(workspaceId, terminalId)
     }
 
-    /** §1.97/W2: the live pty for one terminal of [workspaceId], if open. */
+    /** the live pty for one terminal of [workspaceId], if open. */
     override fun getPtySession(workspaceId: String, terminalId: String): PtySession? =
         workspaceTerminalManager.getPtySession(workspaceId, terminalId)
 
     /**
-     * The live pty session for a workspace, if any (§1.20). The Terminal
+     * The live pty session for a workspace, if any. The Terminal
      * screen hosts a real `TerminalView` attached to this session — this is
-     * the authoritative rendering path since §1.58 (the line-oriented
+     * the authoritative rendering path since (the line-oriented
      * events bridge is gone).
      *
-     * §1.97/W1: the UI seam stays workspace-keyed; this resolves the
-     * workspace's default terminal (T0). Per-terminal resolution lands in
-     * W3 when the UI is multi-terminal.
+     * the UI seam stays workspace-keyed; this resolves the
+     * workspace's default terminal id (T0) and is therefore null when the
+     * workspace has no such terminal (Part 15: terminals are optional — callers
+     * must use the per-terminal overload).
      */
     override fun getPtySession(workspaceId: String): PtySession? {
         val s = containerRuntime.getTerminal(workspaceId, DEFAULT_TERMINAL_ID)

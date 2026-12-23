@@ -6,12 +6,12 @@ import com.fem.linexa.service.rootfs.RootFsDescriptor
 import com.fem.linexa.service.rootfs.RootFsMetadata
 
 /**
- * §1.146 — turns an archive's **existing** `.linexa.yaml` declaration into a
+ * turns an archive's **existing** `.linexa.yaml` declaration into a
  * [RootFsProfile].
  *
  * ## Why this reuses `.linexa.yaml` instead of adding a profile file
  *
- * §1.118/§1.119 already established one root-level declaration convention
+ *  already established one root-level declaration convention
  * (`.linexa.yaml` → `linexa.yaml` → `config.yaml` → `.tiny.yaml`, priority
  * ordered by [com.fem.linexa.service.rootfs.RootFsMetadataFile]), already
  * parse it, already validate it fail-hard, and already persist the native
@@ -53,10 +53,10 @@ object EmbeddedProfileAdapter {
      * when the archive declared no native metadata.
      *
      * A legacy `.tiny.yaml` yields null by construction: it declares neither
-     * `distro.id` nor `architecture` (§1.119), so there is nothing to derive
+     * `distro.id` nor `architecture`, so there is nothing to derive
      * from and detection must fall through to the built-in profiles exactly as
      * it did before. That is not a limitation of this adapter — inventing an
-     * identity for a Tiny Container image is the precise failure mode §1.118
+     * identity for a Tiny Container image is the precise failure mode
      * was built to prevent.
      *
      * @param builtIns used to inherit rules for the declared distribution.

@@ -22,7 +22,7 @@ class ReleaseNotesCatalogTest {
 
     @Test
     fun theRunningBuildHasAChangelogEntry() {
-        // The versionCode is pinned per release (1002 for 0.2.0), so both variants
+        // The versionCode is pinned per release (1003 for 0.3.0), so both variants
         // carry the same code and this check is meaningful in debug unit tests too.
         // The whole feature is inert without it: `BuildConfig` IS available to unit
         // tests for the values it holds as constants — it is the *variant-generated

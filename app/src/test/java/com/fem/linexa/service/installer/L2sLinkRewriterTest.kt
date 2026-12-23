@@ -21,7 +21,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.168 — regression tests for [L2sLinkRewriter], the pass that makes PRoot's
+ * regression tests for [L2sLinkRewriter], the pass that makes PRoot's
  * `--link2symlink` hardlink emulation survive the staging → live rename.
  *
  * ## The bug these lock down
@@ -626,6 +626,171 @@ class L2sLinkRewriterTest {
         assertTrue(
             "no rewrite temporaries may remain: ${leftoverTemps(staging)}",
             leftoverTemps(staging).isEmpty()
+        )
+    }
+
+    // ── pre-baked artifacts: a rootfs built under PRoot somewhere else ─────
+
+    /**
+     * The Debian 13 (trixie) image built in Termux, reproduced exactly.
+     *
+     * That image's debootstrap second stage ran under `proot --link2symlink`
+     * *at build time*, so the archive it was packaged into already contains the
+     * emulation trios — with targets that name the Termux build directory:
+     *
+     * ```
+     * usr/bin/perl -> /home/builder/projects/Rootfs/
+     *                 debian13-arm64-rootfs/usr/bin/.l2s.perl.dpkg-new0002
+     * ```
+     *
+     * Nothing in the importing app wrote those paths, and no PRoot runs during
+     * import for them: they are TAR metadata (verified by extracting the same
+     * archive with plain GNU tar — the targets come out byte-identical). The
+     * pass must still repair them, because the relationship they encode is
+     * entirely inside the rootfs: PRoot always places a sentinel and its data
+     * file beside the file being linked (`move_and_symlink_path()`).
+     *
+     * The assertions are made after the activation rename, like every other
+     * lifecycle test here, so a "repair" that merely re-anchored the link to
+     * staging would still fail.
+     */
+    @Test
+    fun aPreBakedArtifactFromAForeignHostRootIsRepaired() {
+        val staging = staging()
+        val foreignRoot = "/home/builder/projects/Rootfs/debian13-arm64-rootfs"
+
+        val bin = File(staging, "usr/bin").apply { mkdirs() }
+        val perlData = ".l2s.perl.dpkg-new0002.0002"
+        val perlSentinel = ".l2s.perl.dpkg-new0002"
+        File(bin, perlData).writeText("#!/bin/sh\necho perl\n")
+        Files.createSymbolicLink(File(bin, perlSentinel).toPath(), Paths.get("$foreignRoot/usr/bin/$perlData"))
+        for (member in listOf("perl", "perl5.40.1")) {
+            Files.createSymbolicLink(File(bin, member).toPath(), Paths.get("$foreignRoot/usr/bin/$perlSentinel"))
+        }
+
+        val dpkg = File(staging, "var/lib/dpkg").apply { mkdirs() }
+        File(dpkg, ".l2s.status0001.0001").writeText("Package: base-files\n")
+        Files.createSymbolicLink(
+            File(dpkg, ".l2s.status0001").toPath(),
+            Paths.get("$foreignRoot/var/lib/dpkg/.l2s.status0001.0001")
+        )
+        Files.createSymbolicLink(
+            File(dpkg, "status-old").toPath(),
+            Paths.get("$foreignRoot/var/lib/dpkg/.l2s.status0001")
+        )
+
+        // Precondition: this is the shape that aborted the real install.
+        assertTrue(
+            "the fixture must carry the Termux host path",
+            linkTarget(staging, "usr/bin/perl").startsWith(foreignRoot)
+        )
+
+        assertNull(
+            "a rootfs built under PRoot elsewhere must be importable",
+            rewriter.rewrite(staging, workspaceId)
+        )
+        assertTrue("activation must succeed", fileManager.activateStagedRootfs(workspaceId))
+
+        val rootfs = live()
+        assertTrue("perl must resolve after activation", File(rootfs, "usr/bin/perl").exists())
+        assertEquals("#!/bin/sh\necho perl\n", File(rootfs, "usr/bin/perl").readText())
+        assertEquals(
+            "both names of the family must still reach one file",
+            File(rootfs, "usr/bin/perl").canonicalPath,
+            File(rootfs, "usr/bin/perl5.40.1").canonicalPath
+        )
+        assertTrue("dpkg's backup must resolve", File(rootfs, "var/lib/dpkg/status-old").exists())
+        assertEquals("Package: base-files\n", File(rootfs, "var/lib/dpkg/status-old").readText())
+        for (link in listOf("usr/bin/perl", "usr/bin/.l2s.perl.dpkg-new0002", "var/lib/dpkg/status-old")) {
+            assertFalse(
+                "$link must not keep a host path",
+                linkTarget(rootfs, link).contains("com.termux")
+            )
+        }
+    }
+
+    /**
+     * A member whose data file lives in a different directory — the one case a
+     * naive "look beside the link" repair would get wrong. PRoot names the
+     * sentinel after the *linked file*, so the sentinel sits beside the data
+     * file, not beside every member that points at it.
+     *
+     * The member here sorts before the sentinel, so the resolution also has to
+     * cope with a forward reference within a single pass.
+     */
+    @Test
+    fun aPreBakedCrossDirectoryMemberResolvesThroughItsSentinel() {
+        val staging = staging()
+        val foreignRoot = "/home/builder/projects/Rootfs/some-other-rootfs"
+
+        File(staging, "usr/lib").mkdirs()
+        File(staging, "usr/bin").mkdirs()
+        File(staging, "usr/lib/.l2s.libc.so0001.0002").writeText("libc-payload")
+        Files.createSymbolicLink(
+            File(staging, "usr/lib/.l2s.libc.so0001").toPath(),
+            Paths.get("$foreignRoot/usr/lib/.l2s.libc.so0001.0002")
+        )
+        // 'aaa' sorts before '.l2s...' only if '.' is ignored; it does not, but
+        // the fixed-point resolution is what is under test either way.
+        Files.createSymbolicLink(
+            File(staging, "usr/bin/aaa-alias").toPath(),
+            Paths.get("$foreignRoot/usr/lib/.l2s.libc.so0001")
+        )
+
+        assertNull(rewriter.rewrite(staging, workspaceId))
+        assertTrue(fileManager.activateStagedRootfs(workspaceId))
+
+        val rootfs = live()
+        val target = linkTarget(rootfs, "usr/bin/aaa-alias")
+        assertTrue("a cross-directory member must climb with '..', got '$target'", target.startsWith(".."))
+        assertEquals("libc-payload", File(rootfs, "usr/bin/aaa-alias").readText())
+        assertEquals(
+            File(rootfs, "usr/lib/.l2s.libc.so0001").canonicalPath,
+            File(rootfs, "usr/bin/aaa-alias").canonicalPath
+        )
+    }
+
+    /**
+     * The guest-absolute spelling of the same relationship. A rootfs built by a
+     * tool that recorded `/usr/lib/.l2s.x0001` (rather than the host path) is
+     * just as legitimate, and the same sibling rule resolves it.
+     */
+    @Test
+    fun aGuestAbsoluteL2sTargetIsRepaired() {
+        val staging = staging()
+        val lib = File(staging, "usr/lib").apply { mkdirs() }
+        File(lib, ".l2s.libfoo0001.0002").writeText("foo-payload")
+        Files.createSymbolicLink(File(lib, ".l2s.libfoo0001").toPath(), Paths.get("/usr/lib/.l2s.libfoo0001.0002"))
+        Files.createSymbolicLink(File(lib, "libfoo.so").toPath(), Paths.get("/usr/lib/.l2s.libfoo0001"))
+
+        assertNull(rewriter.rewrite(staging, workspaceId))
+        assertTrue(fileManager.activateStagedRootfs(workspaceId))
+        assertEquals("foo-payload", File(live(), "usr/lib/libfoo.so").readText())
+    }
+
+    /**
+     * The repair must stay fail-closed. A foreign-host artifact whose sibling
+     * does not exist in *this* tree and whose guest-absolute spelling is not
+     * present either has no in-root meaning, so the install is refused rather
+     * than promoted with a dangling link.
+     */
+    @Test
+    fun aPreBakedArtifactWithNoInRootCounterpartStillFails() {
+        val staging = staging()
+        val bin = File(staging, "usr/bin").apply { mkdirs() }
+        val foreignRoot = "/home/builder/projects/Rootfs/gone-rootfs"
+        // The data file is deliberately absent from this tree.
+        Files.createSymbolicLink(
+            File(bin, "perl").toPath(),
+            Paths.get("$foreignRoot/usr/bin/.l2s.perl.dpkg-new0002")
+        )
+
+        val failure = rewriter.rewrite(staging, workspaceId)
+
+        assertNotNull("an unresolvable pre-baked artifact must fail the pass", failure)
+        assertTrue(
+            "the message must explain the link points outside the rootfs, got: $failure",
+            failure!!.contains("points outside")
         )
     }
 

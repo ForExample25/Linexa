@@ -47,11 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,22 +61,24 @@ import com.fem.linexa.ui.components.haven.rememberMotionItems
 import com.fem.linexa.R
 import com.fem.linexa.core.format.FileSizeFormatter
 import com.fem.linexa.data.Workspace
-import com.fem.linexa.domain.distro.DistroCatalog
 import com.fem.linexa.domain.distro.DistroManifest
+import com.fem.linexa.domain.distro.groupDistrosByFamily
 import com.fem.linexa.domain.workspace.WorkspaceListOptions
 import com.fem.linexa.domain.workspace.WorkspaceListPolicy
 import com.fem.linexa.domain.workspace.WorkspaceSort
 import com.fem.linexa.domain.workspace.WorkspaceStatusFilter
-import com.fem.linexa.domain.whatsnew.ReleaseDateLabel
-import com.fem.linexa.domain.whatsnew.ReleaseNotesCatalog
 import com.fem.linexa.service.exporter.ExportCredentialPolicy
 import com.fem.linexa.service.exporter.ExportFlowState
 import com.fem.linexa.service.runtime.pty.PtySession
 import com.fem.linexa.ui.components.DistroIdentity
-import com.fem.linexa.ui.components.haven.HBanner
 import com.fem.linexa.ui.components.haven.HavenDestination
 import com.fem.linexa.ui.components.haven.HavenScreen
 import com.fem.linexa.ui.components.haven.HButton
+import com.fem.linexa.ui.components.haven.HCard
+import com.fem.linexa.ui.components.haven.HExpandablePanel
+import com.fem.linexa.ui.components.haven.HHairline
+import com.fem.linexa.ui.components.haven.HSectionHeader
+import com.fem.linexa.ui.components.haven.HTextButton
 import com.fem.linexa.ui.components.haven.HavenButtonSize
 import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import com.fem.linexa.ui.theme.haven.HavenDim
@@ -88,9 +87,8 @@ import com.fem.linexa.ui.components.haven.HPill
 import com.fem.linexa.ui.theme.haven.HavenType
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.components.haven.HBottomNav
+import com.fem.linexa.ui.components.haven.CommandFilterEffect
 import com.fem.linexa.ui.components.haven.havenTabSwipe
-import com.fem.linexa.ui.components.haven.HCatChip
-import com.fem.linexa.ui.components.haven.HCatKindOf
 import com.fem.linexa.ui.components.haven.HChip
 import com.fem.linexa.ui.components.haven.HChipRow
 import com.fem.linexa.ui.components.haven.HChevron
@@ -115,6 +113,7 @@ import com.fem.linexa.ui.components.haven.LocalHavenMotions
 import com.fem.linexa.ui.components.haven.havenPressScale
 import com.fem.linexa.ui.components.haven.HStorageBar
 import com.fem.linexa.ui.components.haven.workspaceStatusPresentation
+import com.fem.linexa.ui.screens.intro.IntroPath
 import com.fem.linexa.ui.screens.terminal.HavenManagementTerminalPanel
 import com.fem.linexa.ui.screens.terminal.ManagementTerminalViewModel
 import com.fem.linexa.ui.theme.haven.HavenType as HType
@@ -123,12 +122,12 @@ import com.fem.linexa.ui.theme.haven.HavenType as HType
  * The Workspaces tab — HAVEN home (concept section 01).
  *
  * Quiet header (eyebrow "LINEXA", h1 "Workspaces N", Management-Terminal and
- * accent + circle actions — no FAB), the dismissible tinted What's New banner,
- * and the workspace cards: glyph, name, distro · size meta, dot + one-word
- * status, optional 3px storage bar, ⋯ menu (Rename / Export / Delete) and a
- * chevron. Empty / loading / error states are the shared Haven shapes.
+ * accent + circle actions — no FAB) and the workspace cards: glyph, name,
+ * distro · size meta, dot + one-word status, optional 3px storage bar, ⋯ menu
+ * (Rename / Export / Delete) and a chevron. Empty / loading / error states are
+ * the shared Haven shapes.
  *
- * § export: the card menu's Export entry opens the system save picker
+ * the card menu's Export entry opens the system save picker
  * ([androidx.activity.result.contract.ActivityResultContracts.CreateDocument],
  * the same pattern the file manager's export uses) and the resulting flow —
  * progress, completion, failure — renders here as [HDialog]s over the list,
@@ -140,6 +139,8 @@ fun WorkspacesScreen(
     onInstallDistro: (String) -> Unit,
     onInstallFile: (uri: String, name: String, version: String) -> Unit,
     onSelectTab: (HavenDestination) -> Unit,
+    introPath: IntroPath? = null,
+    onIntroPathHandled: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
     terminalViewModel: ManagementTerminalViewModel = hiltViewModel(),
     exportViewModel: ExportFlowViewModel = hiltViewModel()
@@ -149,12 +150,12 @@ fun WorkspacesScreen(
     // it and must not change as the user narrows the list. The list itself renders
     // `visibleWorkspaces` (search + filter + sort applied) — see HomeViewModel.
     val workspaces by viewModel.workspacesUi.collectAsState()
+    val catalogDistros by viewModel.catalogDistros.collectAsState()
     val visibleWorkspaces by viewModel.visibleWorkspaces.collectAsState()
     val listOptions by viewModel.listOptions.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val terminalSession by terminalViewModel.session.collectAsState()
     val deleteError by viewModel.deleteError.collectAsState()
-    val whatsNew by viewModel.whatsNew.collectAsState()
     val exportState by exportViewModel.state.collectAsState()
 
     var terminalOpen by rememberSaveable { mutableStateOf(false) }
@@ -165,14 +166,31 @@ fun WorkspacesScreen(
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var deletingWorkspace by remember { mutableStateOf<Workspace?>(null) }
     var menuForWorkspace by remember { mutableStateOf<String?>(null) }
-    // § export: the workspace whose export destination is being picked — SAF
+    // the workspace whose export destination is being picked — SAF
     // returns only a Uri, so the target must be remembered across the launcher
     // (the same pattern the file manager's export uses).
     var exportTarget by remember { mutableStateOf<Workspace?>(null) }
-    // § export: a refused pre-gate (running workspace, no rootfs, …) surfaces
+    // a refused pre-gate (running workspace, no rootfs, …) surfaces
     // here instead of opening a destination pick that could never succeed.
     var exportBlockReason by remember { mutableStateOf<String?>(null) }
-    // § export: the workspace waiting on the credential warning (finding 022),
+    // The Intro's final page promises a specific way in: Guided opens the
+    // distro catalog, "I know Linux" opens the RootFS import pane. Home owns
+    // these sheets, so the one-shot path is consumed here and cleared above.
+    LaunchedEffect(introPath) {
+        when (introPath) {
+            IntroPath.GUIDED -> {
+                showImportSheet = true
+                showDistroCatalog = true
+            }
+            IntroPath.MANUAL -> {
+                showImportSheet = true
+                showDistroCatalog = false
+            }
+            null -> Unit
+        }
+        if (introPath != null) onIntroPathHandled()
+    }
+    // the workspace waiting on the credential warning (finding 022),
     // and the policy the user chose for the destination pick that follows. The
     // policy must outlive the picker because SAF returns only a Uri.
     var pendingCredentialWorkspace by remember { mutableStateOf<Workspace?>(null) }
@@ -183,6 +201,11 @@ fun WorkspacesScreen(
     LaunchedEffect(terminalOpen) {
         if (terminalOpen) terminalViewModel.start()
     }
+
+    // P4/D1: the Prompt Native command bar is a navigation/filter palette. When
+    // it is visible, plain text filters this screen's existing list query — the
+    // bar owns no state of its own. Registering is a no-op for Haven.
+    CommandFilterEffect(viewModel::onQueryChange)
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -195,7 +218,7 @@ fun WorkspacesScreen(
         showImportSheet = false
     }
 
-    // § export — the backup destination. CreateDocument creates the document
+    // the backup destination. CreateDocument creates the document
     // immediately and hands back the write Uri; the packing starts only here,
     // on the result, so a cancelled pick leaves nothing behind.
     val exportLauncher = rememberLauncherForActivityResult(
@@ -209,7 +232,7 @@ fun WorkspacesScreen(
         }
     }
 
-    // § export: both answers to the credential warning lead to the same
+    // both answers to the credential warning lead to the same
     // destination picker; only the policy carried into the export differs.
     val launchExportPicker: (Workspace, ExportCredentialPolicy) -> Unit = { workspace, policy ->
         pendingCredentialWorkspace = null
@@ -230,7 +253,8 @@ fun WorkspacesScreen(
                 selected = HavenDestination.WORKSPACES,
                 onSelect = onSelectTab,
                 modifier = Modifier.graphicsLayer { alpha = if (terminalOpen) 0f else 1f },
-                workspaceCount = workspaces.size.takeIf { it > 0 }
+                workspaceCount = workspaces.size.takeIf { it > 0 },
+                enabled = !terminalOpen
             )
         }
     ) { padding ->
@@ -287,9 +311,6 @@ fun WorkspacesScreen(
                         is HomeUiState.Empty -> {
                             HavenWorkspaceList(
                                 workspaces = emptyList(),
-                                whatsNew = whatsNew,
-                                onToggleWhatsNew = viewModel::toggleWhatsNewExpanded,
-                                onDismissWhatsNew = viewModel::acknowledgeWhatsNew,
                                 onOpen = {},
                                 onMenu = { _, _ -> },
                                 footVersion = null,
@@ -309,9 +330,6 @@ fun WorkspacesScreen(
                         }
                         is HomeUiState.HasWorkspaces -> HavenWorkspaceList(
                             workspaces = visibleWorkspaces,
-                            whatsNew = whatsNew,
-                            onToggleWhatsNew = viewModel::toggleWhatsNewExpanded,
-                            onDismissWhatsNew = viewModel::acknowledgeWhatsNew,
                             onOpen = onOpenWorkspace,
                             onMenu = { workspace, action ->
                                 when (action) {
@@ -391,7 +409,7 @@ fun WorkspacesScreen(
             // concept's terminal is a page: its own session bar is the only
             // chrome; the surface clears the status bar itself).
             //
-            // 2026-08-31 (Phase 1, full-available-area fix): the overlay is a
+            // 2026-08-31 (full-available-area fix): the overlay is a
             // SIBLING of the Scaffold-padded box, not a child of it. Inside
             // that box the Material3 Scaffold's content padding (status-bar
             // top inset + the bottom-bar band, kept composed under alpha 0)
@@ -410,6 +428,10 @@ fun WorkspacesScreen(
                 HavenManagementTerminalPanel(
                     session = terminalSession,
                     onDismiss = { terminalOpen = false },
+                    onClose = {
+                        terminalOpen = false
+                        terminalViewModel.close()
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -432,9 +454,9 @@ fun WorkspacesScreen(
         ) {
             if (showDistroCatalog) {
                 DistroCatalogPane(
-                    distros = DistroCatalog.all,
+                    distros = catalogDistros,
                     onDistroSelected = { distro ->
-                        onInstallDistro(distro.id)
+                        onInstallDistro(distro.selectionId)
                         showImportSheet = false
                         showDistroCatalog = false
                     },
@@ -546,7 +568,7 @@ fun WorkspacesScreen(
         }
     }
 
-    // ── § export — progress, completion, failure ─────────────────────────
+    // ── — progress, completion, failure ─────────────────────────
     //
     // One dialog per outcome, all HDialog (the Home kit's dialog shape):
     // progress is non-dismissable while the packing runs (the install flow
@@ -637,7 +659,7 @@ fun WorkspacesScreen(
         ExportFlowState.Idle -> Unit
     }
 
-    // § export: the pre-gate's refusal — shown instead of a destination pick
+    // the pre-gate's refusal — shown instead of a destination pick
     // that could never have succeeded.
     exportBlockReason?.let { reason ->
         HDialog(
@@ -772,28 +794,24 @@ private fun queryDisplayName(context: Context, uri: Uri): String? {
 }
 
 /**
- * The workspace list body shared by every state: banner (when present), cards,
- * the empty state and the footbrand. The loaded state renders inside one
- * LazyColumn so the cards, banner and footbrand scroll identically.
+ * The workspace list body shared by every state: cards, the empty state and
+ * the footbrand. The loaded state renders inside one LazyColumn so the cards
+ * and footbrand scroll identically.
  *
  * 2026-09-05 ("not workspace yet" sits too high): the EMPTY state no longer
  * renders as a LazyColumn item. A LazyColumn stacks items from the top and
  * has no remaining-height concept for a middle item, so the icon + title +
  * subtitle block hugged the page header no matter the screen size. When
- * [workspaces] is empty the body is instead a full-height column: the What's
- * New banner (when present) stays at the top, and the empty indicator centers
- * itself in the remaining main content area — between the page header and the
- * bottom navigation — through ordinary layout weights, so it follows system
- * insets, app bars and screen size with no hardcoded coordinates. The loaded
- * state below is byte-for-byte unchanged.
+ * [workspaces] is empty the body is instead a full-height column: the empty
+ * indicator centers itself in the main content area — between the page header
+ * and the bottom navigation — through ordinary layout weights, so it follows
+ * system insets, app bars and screen size with no hardcoded coordinates. The
+ * loaded state below is byte-for-byte unchanged.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun HavenWorkspaceList(
     workspaces: List<Workspace>,
-    whatsNew: WhatsNewUiState?,
-    onToggleWhatsNew: () -> Unit,
-    onDismissWhatsNew: () -> Unit,
     onOpen: (Workspace) -> Unit,
     onMenu: (Workspace, WorkspaceMenuAction) -> Unit,
     footVersion: String?,
@@ -817,24 +835,9 @@ private fun HavenWorkspaceList(
                 .padding(horizontal = HavenDim.screenH),
             verticalArrangement = Arrangement.spacedBy(HavenDim.cardGap)
         ) {
-            if (whatsNew != null) {
-                if (whatsNew.expanded) {
-                    HavenWhatsNewFullCard(
-                        notes = whatsNew.notes,
-                        onDismiss = onDismissWhatsNew,
-                        onCollapse = onToggleWhatsNew
-                    )
-                } else {
-                    HavenWhatsNewBanner(
-                        notes = whatsNew.notes,
-                        onDismiss = onDismissWhatsNew,
-                        onViewAll = onToggleWhatsNew
-                    )
-                }
-            }
-            // weight(1f) = exactly the space below the header (and banner):
-            // the empty indicator is centered in it, so it reads as centered
-            // in the main content area for every screen size and orientation.
+            // weight(1f) = exactly the space below the header: the empty
+            // indicator is centered in it, so it reads as centered in the main
+            // content area for every screen size and orientation.
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center
@@ -865,29 +868,8 @@ private fun HavenWorkspaceList(
         ),
         verticalArrangement = Arrangement.spacedBy(HavenDim.cardGap)
     ) {
-        if (whatsNew != null) {
-            item(key = "whats-new-${whatsNew.notes.versionCode}") {
-                // Collapsed → the tinted banner (summary or first change).
-                // Expanded ("View all") → the full card with every change on
-                // its own category chip, as the concept's What's New frame.
-                if (whatsNew.expanded) {
-                    HavenWhatsNewFullCard(
-                        notes = whatsNew.notes,
-                        onDismiss = onDismissWhatsNew,
-                        onCollapse = onToggleWhatsNew
-                    )
-                } else {
-                    HavenWhatsNewBanner(
-                        notes = whatsNew.notes,
-                        onDismiss = onDismissWhatsNew,
-                        onViewAll = onToggleWhatsNew
-                    )
-                }
-            }
-        }
-
         // P3: search / status filter / sort. A list item (not a pinned bar) so it scrolls
-        // away like the What's New banner and costs no permanent screen height; it keeps its
+        // away and costs no permanent screen height; it keeps its
         // key while results change, so typing never loses focus.
         if (toolbar != null) {
             item(key = "list-toolbar") { toolbar() }
@@ -1087,275 +1069,6 @@ fun HavenWorkspaceCard(
     }
 }
 
-/** `.banner` — the tinted What's New card with dismiss + View all. */
-@Composable
-private fun HavenWhatsNewBanner(
-    notes: com.fem.linexa.domain.whatsnew.ReleaseNotes,
-    onDismiss: () -> Unit,
-    onViewAll: () -> Unit
-) {
-    val h = HavenTheme.colors
-    val locale = LocalConfiguration.current.locales[0]
-    val dateLabel = ReleaseDateLabel.format(notes.releaseDate, locale)
-    HBanner {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.haven_whats_new),
-                        style = HavenType.desc.copy(fontWeight = FontWeight.SemiBold, fontSize = androidx.compose.ui.unit.TextUnit(14f, androidx.compose.ui.unit.TextUnitType.Sp)),
-                        color = h.text
-                    )
-                    if (notes.isBeta) {
-                        HPill(
-                            text = stringResource(R.string.whats_new_beta),
-                            color = h.amber,
-                            container = h.surface
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 3.dp)
-                ) {
-                    Text(
-                        text = "${notes.versionName} (${notes.versionCode})",
-                        style = HavenType.descMono,
-                        color = h.text2
-                    )
-                    dateLabel?.let {
-                        Text(
-                            text = stringResource(R.string.whats_new_released, it),
-                            style = HavenType.small,
-                            color = h.muted
-                        )
-                    }
-                }
-                if (notes.summary != null) {
-                    Text(
-                        text = notes.summary,
-                        style = HavenType.desc,
-                        color = h.text2,
-                        modifier = Modifier.padding(top = 5.dp)
-                    )
-                } else {
-                    notes.changes.firstOrNull()?.let { change ->
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(top = 5.dp)
-                        ) {
-                            HCatChip(kind = HCatKindOf(change.category))
-                            Text(
-                                text = change.text,
-                                style = HavenType.desc,
-                                color = h.text2
-                            )
-                        }
-                    }
-                }
-            }
-            HIconGhost(
-                iconRes = R.drawable.ic_haven_close,
-                contentDescription = stringResource(R.string.haven_dismiss),
-                onClick = onDismiss,
-                small = true
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(top = 8.dp)
-        ) {
-            HButton(
-                label = stringResource(R.string.haven_got_it),
-                onClick = onDismiss,
-                variant = HavenButtonVariant.GHOST,
-                size = HavenButtonSize.SMALL
-            )
-            HButton(
-                label = stringResource(R.string.haven_view_all),
-                onClick = onViewAll,
-                variant = HavenButtonVariant.GHOST,
-                size = HavenButtonSize.SMALL,
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_haven_chevron),
-                        contentDescription = null,
-                        tint = HavenTheme.colors.text2,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            )
-        }
-    }
-}
-
-/** The expanded What's New card — every change on its own category chip. */
-@Composable
-private fun HavenWhatsNewFullCard(
-    notes: com.fem.linexa.domain.whatsnew.ReleaseNotes,
-    onDismiss: () -> Unit,
-    onCollapse: () -> Unit
-) {
-    val h = HavenTheme.colors
-    val locale = LocalConfiguration.current.locales[0]
-    val dateLabel = ReleaseDateLabel.format(notes.releaseDate, locale)
-    val previous = remember(notes.versionCode) {
-        ReleaseNotesCatalog.previousVersions(notes.versionCode)
-    }
-    var historyExpanded by rememberSaveable(notes.versionCode) { mutableStateOf(false) }
-    com.fem.linexa.ui.components.haven.HCard {
-        Row(verticalAlignment = Alignment.Top) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.haven_whats_new),
-                        style = HavenType.title,
-                        color = h.text
-                    )
-                    if (notes.isBeta) {
-                        HPill(
-                            text = stringResource(R.string.whats_new_beta),
-                            color = h.amber,
-                            container = h.surface
-                        )
-                    }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(top = 4.dp)
-                ) {
-                    Text(
-                        text = "${notes.versionName} (${notes.versionCode})",
-                        style = HavenType.descMono,
-                        color = h.text2
-                    )
-                    dateLabel?.let {
-                        Text(
-                            text = stringResource(R.string.whats_new_released, it),
-                            style = HavenType.small,
-                            color = h.muted
-                        )
-                    }
-                }
-            }
-            HIconGhost(
-                iconRes = R.drawable.ic_haven_close,
-                contentDescription = stringResource(R.string.haven_dismiss),
-                onClick = onDismiss,
-                small = true
-            )
-        }
-        Column(modifier = Modifier.padding(top = 8.dp)) {
-            notes.changes.forEachIndexed { index, change ->
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(vertical = 13.dp)
-                ) {
-                    HCatChip(kind = HCatKindOf(change.category))
-                    Text(
-                        text = change.text,
-                        style = HavenType.desc.copy(
-                            fontSize = androidx.compose.ui.unit.TextUnit(13.5f, androidx.compose.ui.unit.TextUnitType.Sp)
-                        ),
-                        color = h.text,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (index < notes.changes.lastIndex) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(HavenDim.hairline)
-                            .background(h.border)
-                    )
-                }
-            }
-        }
-        if (previous.isNotEmpty()) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp)
-                    .height(HavenDim.hairline)
-                    .background(h.border)
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { historyExpanded = !historyExpanded }
-                    .padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.whats_new_previous_title),
-                    style = HavenType.desc.copy(fontWeight = FontWeight.Medium),
-                    color = h.text,
-                    modifier = Modifier.weight(1f)
-                )
-                HChevron(expanded = historyExpanded)
-            }
-            if (historyExpanded) {
-                previous.forEach { older ->
-                    val olderDate = ReleaseDateLabel.format(older.releaseDate, locale)
-                    Column(modifier = Modifier.padding(bottom = 12.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "${older.versionName} (${older.versionCode})",
-                                style = HavenType.descMono,
-                                color = h.text2
-                            )
-                            if (older.isBeta) {
-                                HPill(
-                                    text = stringResource(R.string.whats_new_beta),
-                                    color = h.amber,
-                                    container = h.surface
-                                )
-                            }
-                            olderDate?.let {
-                                Text(
-                                    text = stringResource(R.string.whats_new_released, it),
-                                    style = HavenType.small,
-                                    color = h.muted
-                                )
-                            }
-                        }
-                        older.summary?.let {
-                            Text(
-                                text = it,
-                                style = HavenType.desc,
-                                color = h.text2,
-                                modifier = Modifier.padding(top = 3.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-        HButton(
-            label = stringResource(R.string.haven_got_it),
-            onClick = onDismiss,
-            variant = HavenButtonVariant.PRIMARY,
-            block = true,
-            modifier = Modifier.padding(top = 10.dp)
-        )
-    }
-}
-
-
 /** Import pane — two quiet rows, one decision each (concept frame `sh-import`). */
 @Composable
 private fun ImportPane(
@@ -1401,18 +1114,30 @@ private fun ImportPane(
     }
 }
 
-/** Distro catalog pane — version · size in mono, pushed in from the right. */
+/**
+ * Distro catalog pane — family groups, aligned identities, structured release
+ * metadata and an explicit Install action per entry.
+ *
+ * The catalog can publish more than one release for a family (Debian 12 and
+ * Debian 13), so entries are grouped for reading while every manifest remains
+ * rendered and independently selectable. Locked entries stay visible in place,
+ * dimmed, with the same layout and a disabled Install action.
+ */
 @Composable
-private fun DistroCatalogPane(
+internal fun DistroCatalogPane(
     distros: List<DistroManifest>,
     onDistroSelected: (DistroManifest) -> Unit,
     onBack: () -> Unit
 ) {
     val h = HavenTheme.colors
+    val groups = groupDistrosByFamily(distros)
+    val multiRelease = groups.filter { it.isMultiRelease }
+    val singles = groups.filterNot { it.isMultiRelease }
+
     Column(modifier = Modifier.padding(horizontal = 12.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             HIconCircle(
                 iconRes = R.drawable.ic_haven_arrow_back,
@@ -1421,10 +1146,10 @@ private fun DistroCatalogPane(
                 size = 34
             )
             Spacer(modifier = Modifier.size(10.dp))
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.home_choose_distro),
-                    style = HType.titleLg.copy(fontSize = androidx.compose.ui.unit.TextUnit(17f, androidx.compose.ui.unit.TextUnitType.Sp)),
+                    style = HType.titleLg.copy(fontSize = androidx.compose.ui.unit.TextUnit(19f, androidx.compose.ui.unit.TextUnitType.Sp)),
                     color = h.text
                 )
                 Text(
@@ -1434,46 +1159,235 @@ private fun DistroCatalogPane(
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        // 2026-09-01 gate: ALL catalog entries render, but locked ones
-        // (manifest.enabled == false) are dimmed, show a lock badge and
-        // ignore taps — Debian/Ubuntu are the only install targets for now.
-        distros.forEach { distro ->
-            val locked = !distro.enabled
-            HRow(
-                title = distro.displayName,
-                description = "${distro.version} · ${distro.approxDownloadSizeLabel}",
-                descriptionMono = true,
-                enabled = !locked,
-                onClick = { if (!locked) onDistroSelected(distro) },
-                leading = {
-                    DistroIdentity(
-                        distroId = distro.id,
-                        letter = distro.avatarLetter,
-                        color = try {
-                            androidx.compose.ui.graphics.Color(
-                                android.graphics.Color.parseColor(distro.avatarColorHex)
-                            )
-                        } catch (_: IllegalArgumentException) {
-                            h.primary
-                        },
-                        size = HavenDim.glyphSm
-                    )
-                },
-                trailing = {
-                    if (locked) {
-                        Text(
-                            text = stringResource(R.string.home_distro_locked),
-                            style = HavenType.desc,
-                            color = h.muted,
-                            modifier = Modifier.padding(end = 6.dp)
-                        )
-                    } else {
-                        HChevron()
-                    }
-                }
+            HPill(
+                text = stringResource(R.string.catalog_count, distros.size),
+                withDot = false,
+                compact = true
             )
         }
+        Spacer(modifier = Modifier.height(6.dp))
+
+        multiRelease.forEach { family ->
+            HSectionHeader(
+                title = family.displayName,
+                trailing = {
+                    Text(
+                        text = stringResource(
+                            R.string.catalog_release_count,
+                            family.entries.size
+                        ),
+                        style = HavenType.small,
+                        color = h.muted
+                    )
+                }
+            )
+            HCard(grouped = true, tight = true) {
+                family.entries.forEachIndexed { index, distro ->
+                    if (index > 0) HHairline()
+                    DistroReleaseRow(
+                        distro = distro,
+                        onSelected = { onDistroSelected(distro) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (singles.isNotEmpty()) {
+            HCard(grouped = true, tight = true) {
+                singles.forEachIndexed { index, family ->
+                    if (index > 0) HHairline()
+                    DistroReleaseRow(
+                        distro = family.entries.first(),
+                        onSelected = {
+                            onDistroSelected(family.entries.first())
+                        }
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = stringResource(R.string.haven_import_note),
+            style = HavenType.small,
+            color = h.muted,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun DistroReleaseRow(
+    distro: DistroManifest,
+    onSelected: () -> Unit
+) {
+    val h = HavenTheme.colors
+    val locked = !distro.enabled
+    val hasDetails = distro.catalogId != null
+    var expanded by rememberSaveable(distro.selectionId) { mutableStateOf(false) }
+
+    val metadata = listOfNotNull(
+        distro.version.takeIf { it.isNotBlank() },
+        distro.architecture.takeIf { it.isNotBlank() },
+        distro.approxDownloadSizeLabel.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (locked) 0.55f else 1f }
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            DistroIdentity(
+                distroId = distro.id,
+                letter = distro.avatarLetter,
+                color = try {
+                    androidx.compose.ui.graphics.Color(
+                        android.graphics.Color.parseColor(distro.avatarColorHex)
+                    )
+                } catch (_: IllegalArgumentException) {
+                    h.primary
+                },
+                size = HavenDim.glyphSm
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = distro.displayName,
+                    style = HavenType.rowTitle,
+                    color = h.text
+                )
+                if (distro.catalogId == null || locked) {
+                    Row(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (distro.catalogId == null) {
+                            HPill(
+                                text = stringResource(R.string.catalog_bundled),
+                                withDot = false,
+                                compact = true
+                            )
+                        }
+                        if (locked) {
+                            Text(
+                                text = stringResource(R.string.home_distro_locked),
+                                style = HavenType.small,
+                                color = h.muted
+                            )
+                        }
+                    }
+                }
+                if (metadata.isNotBlank()) {
+                    Text(
+                        text = metadata,
+                        style = HavenType.descMono,
+                        color = h.text2,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+                distro.description?.takeIf { it.isNotBlank() }?.let { description ->
+                    Text(
+                        text = description,
+                        style = HavenType.desc,
+                        color = h.text2,
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+                distro.compatibility?.takeIf { it.isNotBlank() }?.let { compatibility ->
+                    Text(
+                        text = compatibility,
+                        style = HavenType.small,
+                        color = h.primary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hasDetails) {
+                HTextButton(
+                    label = stringResource(
+                        if (expanded) R.string.install_details_hide
+                        else R.string.install_details_show
+                    ),
+                    onClick = { expanded = !expanded },
+                    compact = true
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            HButton(
+                label = stringResource(R.string.catalog_install),
+                onClick = onSelected,
+                enabled = !locked,
+                size = HavenButtonSize.SMALL
+            )
+        }
+
+        HExpandablePanel(expanded = expanded && hasDetails) {
+            HHairline(modifier = Modifier.padding(top = 8.dp))
+            CatalogDetailRow(
+                R.string.install_distribution,
+                listOfNotNull(
+                    distro.displayName,
+                    distro.version.takeIf { it.isNotBlank() }
+                ).distinct().joinToString(" · ")
+            )
+            CatalogDetailRow(R.string.install_architecture, distro.architecture)
+            listOfNotNull(
+                distro.downloadSizeBytes?.let(FileSizeFormatter::format),
+                distro.approxDownloadSizeLabel.takeIf { it.isNotBlank() }
+            ).firstOrNull()?.let {
+                CatalogDetailRow(R.string.install_archive_size, it)
+            }
+            distro.buildId?.takeIf { it.isNotBlank() }?.let {
+                CatalogDetailRow(R.string.install_details_build, it)
+            }
+            distro.publisher?.takeIf { it.isNotBlank() }?.let {
+                CatalogDetailRow(R.string.install_details_publisher, it)
+            }
+            distro.compatibility?.takeIf { it.isNotBlank() }?.let { compatibility ->
+                CatalogDetailRow(
+                    R.string.install_readiness_compatibility,
+                    listOfNotNull(
+                        compatibility,
+                        distro.compatibilityNotes?.takeIf { it.isNotBlank() }
+                    ).joinToString(" — ")
+                )
+            }
+            distro.releaseNotes?.takeIf { it.isNotBlank() }?.let {
+                CatalogDetailRow(R.string.install_details_notes, it)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogDetailRow(labelRes: Int, value: String) {
+    val h = HavenTheme.colors
+    Column(modifier = Modifier.padding(top = 8.dp)) {
+        Text(
+            text = stringResource(labelRes),
+            style = HavenType.small,
+            color = h.muted
+        )
+        Text(
+            text = value,
+            style = HavenType.desc,
+            color = h.text2,
+            modifier = Modifier.padding(top = 2.dp)
+        )
     }
 }

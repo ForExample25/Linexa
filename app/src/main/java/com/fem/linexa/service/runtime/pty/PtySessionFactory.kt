@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.pty
 
 /**
- * Creates [PtySession]s. The factory seam (§1.20) exists so
+ * Creates [PtySession]s. The factory seam exists so
  * [com.fem.linexa.service.runtime.container.PRootContainerRuntime]
  * never constructs a [TermuxPtySession] — or imports anything from the
  * terminal implementation (`com.termux.*`, the vendored Apache-2.0 modules) —
@@ -12,7 +12,7 @@ interface PtySessionFactory {
     /**
      * Allocate a real pty and start [executable] with [args] inside it.
      *
-     * §1.30 exec convention: [args] are the *arguments only* — the
+     *  exec convention: [args] are the *arguments only* — the
      * implementation always prepends [executable] as the child's argv[0]
      * (see [TermuxPtySession]). Do NOT include argv[0] in [args]: the
      * session's native `execvp(executable, argv)` builds argv verbatim from

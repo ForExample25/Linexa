@@ -20,7 +20,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.148 unit tests for [RootfsFixupService] — the two real-archive failure
+ *  unit tests for [RootfsFixupService] — the two real-archive failure
  * modes that broke Fedora and Arch installs:
  *
  *  1. **mode-0000 account files.** Fedora 44 ships `/etc/shadow` and
@@ -79,11 +79,11 @@ class RootfsFixupServiceTest {
         return RootfsFixupService(
             BootstrapManager(app),
             DiagnosticLogManager(app),
-            // Transformation spec §19/§20: the seed comes from the host's live
+            // Transformation spec: the seed comes from the host's live
             // DNS. The fake reports a deterministic pair so the seeded content
             // is assertable; no hardcoded resolver exists in production anymore.
             com.fem.linexa.domain.network.HostDnsProvider { FAKE_HOST_DNS },
-            // RFS-01/RFS-08: the production fixup path consumes this seam
+            // the production fixup path consumes this seam
             // instead of Process.myUid()/Os.getgid(), so these tests run on a
             // plain JVM and exercise the gid actually written to the guest.
             FixedIdentityProvider(identity)
@@ -290,7 +290,7 @@ class RootfsFixupServiceTest {
         assertTrue(File(File(staging, "etc"), "shadow").readText().lineSequence().any { it.startsWith("aid_") })
     }
 
-    // ── 3. RFS-01 identity provider (no host passwd dependency) ──────────
+    // ── 3. identity provider (no host passwd dependency) ──────────
 
     /**
      * The audit-device shape: app UID/GID absent from host `/etc/passwd`.
@@ -362,7 +362,7 @@ class RootfsFixupServiceTest {
         )
     }
 
-    // ── 4. RFS-03 no-follow account files ─────────────────────────────────
+    // ── 4. no-follow account files ─────────────────────────────────
 
     /**
      * `etc/passwd` extracted as a symlink to a host victim used to be chmod'ed

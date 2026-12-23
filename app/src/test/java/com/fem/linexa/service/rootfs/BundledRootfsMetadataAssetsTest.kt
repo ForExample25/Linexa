@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.147 — every bundled `.linexa.yaml` is schema-valid and self-consistent.
+ * every bundled `.linexa.yaml` is schema-valid and self-consistent.
  *
  * `BundledRootfsMetadataProviderVersionTest` pins Debian and Ubuntu one by one.
  * That is exactly the shape of test that lets a newly added Alpine/Fedora/Arch

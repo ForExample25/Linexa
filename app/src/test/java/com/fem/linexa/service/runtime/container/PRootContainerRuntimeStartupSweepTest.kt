@@ -5,7 +5,6 @@ import com.fem.linexa.test.support.ProotRuntimeTestHarness
 import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -13,21 +12,22 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.97/W5 — [PRootContainerRuntime.startupRecoverySweep] unit tests against
+ * [PRootContainerRuntime.startupRecoverySweep] unit tests against
  * the REAL runtime and REAL on-disk artifacts through the fake-PRoot harness.
  *
- * A fresh process owns no live sessions, so the sweep's contract is: release
- * every stale `PROOT_TMP_DIR` scope under the shared parent and clean every
- * leftover tmux socket, without touching any live workspace file (rootfs,
- * download cache) and without throwing. Each case seeds real files in the
+ * a fresh process cannot prove that a previous process's scratch,
+ * tmux socket or shutdown marker is unreferenced, so the sweep is strictly
+ * non-destructive. It inventories and preserves every artifact, reports the
+ * retained counts, and never throws. Each case seeds real files in the
  * harness's cache/files dirs and asserts both the report counts and the
  * on-disk truth.
  *
  * Covered:
  *  - no stale state ⇒ no-op (0/0/0);
- *  - stale per-terminal + one-shot scopes are released;
- *  - cleanup is idempotent (second sweep is a no-op);
- *  - stale tmux socket files are removed;
+ *  - stale PROOT_TMP_DIR scopes are retained and counted;
+ *  - repeated sweeps are safe and preserve everything;
+ *  - stale tmux socket files are retained and counted;
+ *  - `.shutdown-pending` markers are counted as unresolved and preserved;
  *  - live workspace files (rootfs, .download-cache) are never touched.
  */
 class PRootContainerRuntimeStartupSweepTest {
@@ -65,6 +65,12 @@ class PRootContainerRuntimeStartupSweepTest {
         File(workspaceDir, ".tmux.sock").writeText("stale socket")
     }
 
+    private fun seedShutdownMarker(workspaceId: String) {
+        val workspaceDir = File(harness.filesDir, "workspaces/$workspaceId")
+        require(workspaceDir.mkdirs()) { "could not seed workspace dir $workspaceId" }
+        File(workspaceDir, ".shutdown-pending").writeText("$workspaceId pending")
+    }
+
     private suspend fun sweep() = harness.runtime.startupRecoverySweep()
 
     @Test
@@ -74,53 +80,78 @@ class PRootContainerRuntimeStartupSweepTest {
         assertEquals(0, report.releasedScopes)
         assertEquals(0, report.staleSocketsCleaned)
         assertEquals(0, report.failures)
+        assertEquals(0, report.retainedScopes)
+        assertEquals(0, report.retainedSockets)
+        assertEquals(0, report.unresolvedMarkers)
     }
 
     @Test
-    fun sweepReleasesStaleProotTmpScopes() = runBlocking {
-        // ws-1/T0 and ws-1/T1 live under the SAME top-level child (ws-1), so
-        // releasing it sweeps both; one-shot-uuid is its own top-level child.
+    fun sweepRetainsStaleProotTmpScopesAndCountsThem() = runBlocking {
+        // ws-1/T0 and ws-1/T1 live under the SAME top-level child (ws-1);
+        // one-shot-uuid is its own top-level child.
         seedStaleScope("ws-1/T0")
         seedStaleScope("ws-1/T1")
         seedStaleScope("one-shot-uuid")
 
         val report = sweep()
 
-        assertEquals("two top-level stale scopes must be released (ws-1 + one-shot-uuid)", 2, report.releasedScopes)
-        assertFalse("ws-1/T0 must be gone", File(prootTmpParent, "ws-1/T0").exists())
-        assertFalse("ws-1/T1 must be gone", File(prootTmpParent, "ws-1/T1").exists())
-        assertFalse("one-shot scope must be gone", File(prootTmpParent, "one-shot-uuid").exists())
+        assertEquals("no scope can be confirmed safe to delete", 0, report.releasedScopes)
+        assertEquals("two unverified top-level scopes (ws-1 and one-shot-uuid) must be retained", 2, report.retainedScopes)
+        assertEquals(0, report.staleSocketsCleaned)
         assertEquals(0, report.failures)
+        assertTrue("ws-1/T0 must be preserved", File(prootTmpParent, "ws-1/T0").exists())
+        assertTrue("ws-1/T1 must be preserved", File(prootTmpParent, "ws-1/T1").exists())
+        assertTrue("one-shot scope must be preserved", File(prootTmpParent, "one-shot-uuid").exists())
     }
 
     @Test
-    fun sweepIsIdempotent() = runBlocking {
+    fun sweepCanRunRepeatedlyWithoutDeletingAnything() = runBlocking {
         seedStaleScope("ws-1/T0")
 
         val first = sweep()
         val second = sweep()
 
-        assertEquals(1, first.releasedScopes)
-        assertEquals("second sweep must be a no-op", 0, second.releasedScopes)
-        assertEquals(0, second.staleSocketsCleaned)
+        assertEquals(0, first.releasedScopes)
+        assertEquals(1, first.retainedScopes)
+        assertEquals("a repeated sweep still inventories the same artifact", 1, second.retainedScopes)
         assertEquals(0, second.failures)
+        assertTrue("repeated sweeps must not delete the scope", File(prootTmpParent, "ws-1/T0").exists())
     }
 
     @Test
-    fun sweepRemovesStaleTmuxSocketFiles() = runBlocking {
+    fun sweepRetainsStaleTmuxSocketFilesAndCountsThem() = runBlocking {
         seedStaleTmuxSocket("ws-1")
 
         val report = sweep()
 
-        assertEquals("the stale socket must count as cleaned", 1, report.staleSocketsCleaned)
-        assertFalse("the stale .tmux.sock file must be gone", File(harness.filesDir, "workspaces/ws-1/.tmux.sock").exists())
+        assertEquals("no stale socket may be deleted unverified", 0, report.staleSocketsCleaned)
+        assertEquals("the retained socket must be counted", 1, report.retainedSockets)
+        assertTrue(
+            "the stale .tmux.sock file must be preserved",
+            File(harness.filesDir, "workspaces/ws-1/.tmux.sock").exists()
+        )
         assertEquals(0, report.failures)
+    }
+
+    @Test
+    fun sweepCountsUnresolvedShutdownMarkersWithoutConsumingThem() = runBlocking {
+        seedShutdownMarker("ws-1")
+
+        val report = sweep()
+
+        assertEquals("the unresolved marker must be counted", 1, report.unresolvedMarkers)
+        assertEquals(0, report.failures)
+        assertTrue(
+            "the unresolved shutdown marker must be preserved",
+            File(harness.filesDir, "workspaces/ws-1/.shutdown-pending").exists()
+        )
     }
 
     @Test
     fun sweepNeverTouchesLiveWorkspaceFiles() = runBlocking {
         // A workspace with a real rootfs and a (kept-across-death) download
-        // cache: none of it is runtime scratch, so the sweep must leave it be.
+        // cache: none of it is runtime scratch, and neither is the stale
+        // runtime scope/socket next to it — this sweep must leave it all be.
         val workspaceDir = File(harness.filesDir, "workspaces/ws-1")
         require(workspaceDir.mkdirs()) { "could not seed workspace" }
         val rootfsFile = File(File(workspaceDir, "rootfs"), "bin/bash")
@@ -129,17 +160,23 @@ class PRootContainerRuntimeStartupSweepTest {
         val cacheFile = File(File(workspaceDir, ".download-cache"), "distro.tar.gz")
         require(cacheFile.parentFile.mkdirs()) { "could not seed download cache" }
         cacheFile.writeText("partial download")
-        // A stale runtime-scope sibling and a stale socket sibling that SHOULD go.
         seedStaleScope("ws-1/T0")
         seedStaleTmuxSocket("ws-2")
 
         val report = sweep()
 
-        assertEquals(1, report.releasedScopes)
-        assertEquals(1, report.staleSocketsCleaned)
+        assertEquals(0, report.releasedScopes)
+        assertEquals(0, report.staleSocketsCleaned)
+        assertEquals(1, report.retainedScopes)
+        assertEquals(1, report.retainedSockets)
         assertTrue("live rootfs must be untouched", rootfsFile.exists())
         assertTrue("download cache must be untouched (resume across death)", cacheFile.exists())
         assertTrue("workspace dir must still exist", workspaceDir.exists())
+        assertTrue("seeded stale scope must be preserved", File(prootTmpParent, "ws-1/T0").exists())
+        assertTrue(
+            "seeded stale socket must be preserved",
+            File(harness.filesDir, "workspaces/ws-2/.tmux.sock").exists()
+        )
         assertEquals(0, report.failures)
     }
 }

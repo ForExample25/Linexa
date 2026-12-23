@@ -227,6 +227,31 @@ DownloadService / ImportService
 self-healing before every session, exec, or daemon launch repairs `/tmp`, `/dev/shm`,
 `/run`, `/proc` snapshots, and dpkg state.
 
+### RootFS archive storage and download lifecycle
+
+Catalog downloads are not workspace scratch files. `DownloadService` owns the transfer as a
+foreground service (progress notification with pause/resume/cancel) and persists it under
+internal app storage:
+
+```
+filesDir/rootfs-downloads/
+  active/<identity>.part          resumable bytes (HTTP Range)
+  active/<identity>.part.meta     ETag/Last-Modified validator sidecar
+  completed/<identity>-<name>     validated, install-ready archive
+  metadata/<identity>.json        source identity, size, SHA-256 state, timestamps
+```
+
+`identity` is a truncated SHA-256 of distribution id, version, architecture, and source URL,
+so two catalog entries can never share an archive merely because their file names match.
+A completed archive survives leaving the install flow, Activity recreation, process death,
+and successful installation. Only an explicit user delete (`deleteArchive`) or a failed
+analysis (`invalidate`) removes it; cancelling a transfer deletes just the unfinished partial.
+The next install of the same identity finds the validated archive and offers
+"Use existing download" / "Download again", and the selection is analyzed through the same
+checksum-verified pipeline as a fresh transfer. The in-workspace `.download-cache` remains
+legacy scratch space and is cleared with the workspace. The `rootfs-downloads` tree is
+excluded from Android Auto Backup and device transfer: it is large and re-downloadable.
+
 ## 10. Behavior notes
 
 - The `rootfsPath` column is diagnostic. Production launch paths derive the rootfs location

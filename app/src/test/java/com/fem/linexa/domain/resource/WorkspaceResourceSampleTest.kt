@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * UI/UX Phase 5B — the derived fractions on a sample, and the storage reading.
+ * UI/UX — the derived fractions on a sample, and the storage reading.
  *
  * These are the arithmetic the bars' lengths come from, and every case here is
  * one where the honest answer is "unknown" and the tempting answer is a number.
@@ -118,5 +118,11 @@ class WorkspaceStorageTest {
         val storage = WorkspaceStorage(usedBytes = 3L * 1024 * 1024 * 1024, deviceFreeBytes = 5L * 1024 * 1024 * 1024)
         assertEquals("3.0 GB", storage.usedLabel)
         assertEquals("5.0 GB", storage.freeLabel)
+        assertEquals("8.0 GB", storage.totalLabel)
+    }
+
+    @Test
+    fun `total is only claimed when free space is known`() {
+        assertNull(WorkspaceStorage(usedBytes = 2_000_000L, deviceFreeBytes = null).totalLabel)
     }
 }

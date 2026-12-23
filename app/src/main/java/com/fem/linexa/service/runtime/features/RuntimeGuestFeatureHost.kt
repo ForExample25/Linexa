@@ -8,9 +8,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.110 — the process-wide [GuestFeatureHost].
+ * the process-wide [GuestFeatureHost].
  *
- * §1.109 satisfied this contract on [com.fem.linexa.service.runtime.RuntimeBinder]
+ *  satisfied this contract on [com.fem.linexa.service.runtime.RuntimeBinder]
  * because the only caller was a ViewModel holding a binder. That made the
  * *binder* the feature layer's entry point, which is wrong now that the
  * workspace launch path reconciles features too: the launch path runs inside
@@ -18,9 +18,9 @@ import javax.inject.Singleton
  * the implementation to this `@Singleton` gives both callers the same host,
  * built from the same three runtime collaborators the binder delegated to.
  *
- * Still deliberately narrow (§1.109): one-shot exec + the §1.83 daemon host +
+ * Still deliberately narrow: one-shot exec + the daemon host +
  * session liveness. Nothing here can start or stop a Workspace session — that
- * stays with the nav graph (§1.2) and [com.fem.linexa.service.runtime.RuntimeLifecycleManager].
+ * stays with the nav graph and [com.fem.linexa.service.runtime.RuntimeLifecycleManager].
  */
 @Singleton
 class RuntimeGuestFeatureHost @Inject constructor(

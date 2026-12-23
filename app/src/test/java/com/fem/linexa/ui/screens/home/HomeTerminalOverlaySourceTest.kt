@@ -12,11 +12,11 @@ import org.junit.Test
  *
  * Why a source test: the requirement is about layout topology and animation,
  * and verifying it behaviourally needs Compose UI testing or Robolectric, neither
- * of which exists in this repo (§1.124(a)). The alternative is no coverage at all
+ * of which exists in this repo ((a)). The alternative is no coverage at all
  * of the one thing this surface exists to guarantee: the terminal is a
- * full-bleed Haven layer over the tab (its own 46dp bar + floating extra keys),
- * the bottom nav stays composed and is hidden by opacity, and system back
- * dismisses the layer before leaving the tab.
+ * full-bleed Haven layer over the tab (its shared terminal window bar + extra
+ * keys), the bottom nav stays composed and is hidden by opacity, and system
+ * back dismisses the layer before leaving the tab.
  *
  * HAVEN rebuild note: the extra-keys row is now the Compose floating pill
  * ([com.fem.linexa.ui.components.haven.HavenExtraKeys]) — the library's
@@ -55,6 +55,10 @@ class HomeTerminalOverlaySourceTest {
 
     private val havenSurface: String
         get() = source("com/fem/linexa/ui/components/haven/HavenTerminal.kt")
+
+    /** The shared terminal window bar (the management panel's actual chrome). */
+    private val windowBar: String
+        get() = source("com/fem/linexa/ui/components/haven/TerminalWindowBar.kt")
 
     /** Just the [HavenTerminalSurface] function body — full-bleed pins. */
     private val surfaceFn: String
@@ -108,9 +112,13 @@ class HomeTerminalOverlaySourceTest {
         val motion = source("com/fem/linexa/ui/components/haven/Motion.kt")
         val duration = Regex("NAV_PUSH_MS = (\\d+)").find(motion)?.groupValues?.get(1)?.toIntOrNull()
         assertTrue("NAV_PUSH_MS must be declared", duration != null)
+        // 2026-12 concept pass: the overlay is the concept's page frame (`vf`,
+        // `--d3` = 300 ms), so the cap is the page band rather than the old
+        // 240 ms slide. It must still stay in that band — a page-length push,
+        // not a multi-second reveal.
         assertTrue(
-            "the overlay must arrive fast — a slow transition reads as a navigation (was $duration ms)",
-            duration!! <= 250
+            "the overlay must stay inside the page band (was $duration ms)",
+            duration!! in 200..320
         )
     }
 
@@ -162,21 +170,21 @@ class HomeTerminalOverlaySourceTest {
                 panel.contains("HavenExtraKeys(")
             )
         }
-        // The workspace terminal's keyboard is the system IME; only the
-        // management terminal needs the explicit show/hide toggle.
+        // The workspace terminal's keyboard is the system IME; both hosts now
+        // share the terminal-mark IME control (Task 5), and the management
+        // host reaches it through the same shared bar.
         assertTrue(
-            "the management panel must expose the explicit keyboard toggle on the shortcut bar",
-            mgmtPanelPill.contains("onKeyboard = {")
+            "the management panel must expose the shared terminal IME toggle from its bar",
+            mgmtPanelPill.contains("focusAndShowKeyboard()") &&
+                mgmtPanelPill.contains("TerminalImeControl(")
         )
         assertTrue(
-            // HAVEN rebuild update (pre-existing stale pin, fixed 2026-08 during
-            // the desktop work): the bar's background moved from the translucent
-            // `termBar` to opaque `surface2` — against the terminal's own default
-            // black the translucent termBar vanished (see HavenTerminal.kt's own
-            // comment at the site). The edge-to-edge + statusBarsPadding
-            // contract below is unchanged.
-            "the terminal bar extends its background behind the status bar",
-            havenSurface.contains(".background(h.surface2)\n            .statusBarsPadding()")
+            "the shared terminal bar extends its background behind the status bar",
+            windowBar.contains(".background(h.term)") && windowBar.contains(".statusBarsPadding()")
+        )
+        assertTrue(
+            "the full-screen management host opts into the status inset",
+            mgmtPanelPill.contains("applyStatusBarPadding = true")
         )
     }
 
@@ -211,7 +219,7 @@ class HomeTerminalOverlaySourceTest {
     @Test
     fun theExistingTerminalMechanismIsUnchanged() {
         // The Haven rebuild is a presentation change only: the same ViewModel
-        // session and the same pty-backed TerminalView as before (§1.20 — no
+        // session and the same pty-backed TerminalView as before (— no
         // line-buffered fallback may be introduced for a terminal).
         assertTrue("same pty view", mgmtPanel.contains("RealTerminalView("))
         assertTrue("same session source", home.contains("terminalViewModel.session"))

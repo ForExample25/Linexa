@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * § export — the backup file-name rules. The name is the only identification
+ * the backup file-name rules. The name is the only identification
  * a backup carries on the user's storage, so the tests pin exactly what goes
  * into it, what is refused, and that the same inputs always produce the same
  * name.

@@ -10,7 +10,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * UI/UX Phase 7 — the single path from the "Enable debug info" switch to the
+ * UI/UX — the single path from the "Enable debug info" switch to the
  * capture mechanisms.
  *
  * [DebugCapture] is an `object` with a `@Volatile` flag because [Logger] has
@@ -29,13 +29,13 @@ import javax.inject.Singleton
  *  * **Early enough to matter.** Capture is what a cold-start bug needs, so the
  *    mirror has to be live before the runtime does anything worth recording. It
  *    is deliberately not tied to an Activity or a ViewModel: `RuntimeService`
- *    outlives every screen (§1.100), so a gate scoped to the UI would stop
+ *  outlives every screen, so a gate scoped to the UI would stop
  *    mirroring exactly when a long-lived workspace is doing the most logging.
  *  * **Fail-closed if it is ever missing.** [DebugCapture] defaults to `false`, so
  *    a build where this gate is never started captures *nothing* rather than
  *    everything. That is the safe direction — an empty debug panel is visible and
  *    gets reported, whereas silent background logging with the switch off is
- *    precisely the condition Phase 7 exists to remove and the one a user cannot
+ *  precisely the condition exists to remove and the one a user cannot
  *    see. `DebugInfoWiringSourceTest` asserts the application actually starts it,
  *    because an unstarted gate compiles perfectly and leaves debug info
  *    permanently unavailable.
@@ -44,7 +44,7 @@ import javax.inject.Singleton
  * is not tidiness: stopping new appends still leaves up to 400 lines per workspace
  * retained for the life of the process, for a panel that is now hidden, which is
  * the "not continuously buffer logs in the background" requirement read honestly.
- * Only memory is dropped — the persisted `{workspace}/logs/` evidence (§1.53) and
+ * Only memory is dropped — the persisted `{workspace}/logs/` evidence and
  * the app log survive, because a toggle is not a delete and the app log has its
  * own explicit Clear action.
  */

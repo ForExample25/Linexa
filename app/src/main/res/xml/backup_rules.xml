@@ -18,9 +18,12 @@
     <exclude domain="database" path="linexa.db-wal" />
     <exclude domain="database" path="linexa.db-shm" />
     <exclude domain="file" path="workspaces" />
+    <exclude domain="file" path="rootfs-downloads" />
+    <exclude domain="file" path="updates" />
+    <exclude domain="file" path="workspace-sizes.properties" />
     <exclude domain="file" path="logs" />
     <exclude domain="file" path="bootstrap" />
-    <!-- F-034: every SharedPreferences file is listed explicitly. The
+    <!-- every SharedPreferences file is listed explicitly. The
          workspace database is excluded above, so restoring only some of the
          app's preferences would leave settings that reference workspaces
          which do not exist on the restored device. -->

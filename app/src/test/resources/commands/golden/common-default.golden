@@ -1,0 +1,19 @@
+# linexa resolved-catalog golden v1
+# distro=common version=default
+# generated from app/src/main/assets/commands/quick_commands.yaml
+category	id=general-system	name=System Tools	description=Portable diagnostics that work on every distribution.
+  action	id=update-system	name=Update System	description=Updates packages via whichever package manager the guest actually ships.	icon=refresh	kind=update	command=if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get upgrade -y; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; elif command -v dnf >/dev/null 2>&1; then dnf upgrade -y; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive update -y; else echo 'no supported package manager found'; fi
+  action	id=system-info	name=System Info	description=Hardware and OS overview.	icon=info	kind=check	command=command -v fastfetch >/dev/null 2>&1 && fastfetch || (echo 'fastfetch is not installed — OS release:'; cat /etc/os-release)
+  action	id=hardware-info	name=Hardware Info	description=CPU cores, clocks and memory from the Android host.	icon=cpu	kind=check	command=(lscpu 2>/dev/null || head -25 /proc/cpuinfo); echo '---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '---'; linexa-hostinfo 2>/dev/null || echo '(host feed unavailable)'
+  action	id=disk-usage	name=Disk Usage	description=Free space per mount.	icon=storage	kind=check	command=df -h --exclude-type=tmpfs --exclude-type=devtmpfs 2>/dev/null || df -h
+  action	id=memory-usage	name=Memory	description=RAM and swap usage.	icon=memory	kind=check	command=free -h 2>/dev/null || head -12 /proc/meminfo
+  action	id=network-info	name=Network Info	description=Interfaces and current IP addresses.	icon=network	kind=check	command=ip -brief address show 2>/dev/null || hostname -I
+  action	id=clear-screen	name=Clear Screen	description=Clears the terminal display.	command=clear
+category	id=general-system	name=System Tools	description=Portable diagnostics that work on every distribution.
+  action	id=update-system	name=Update System	description=Updates packages via whichever package manager the guest actually ships.	icon=refresh	kind=update	command=if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get upgrade -y; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; elif command -v dnf >/dev/null 2>&1; then dnf upgrade -y; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive update -y; else echo 'no supported package manager found'; fi
+  action	id=system-info	name=System Info	description=Hardware and OS overview.	icon=info	kind=check	command=command -v fastfetch >/dev/null 2>&1 && fastfetch || (echo 'fastfetch is not installed — OS release:'; cat /etc/os-release)
+  action	id=hardware-info	name=Hardware Info	description=CPU cores, clocks and memory from the Android host.	icon=cpu	kind=check	command=(lscpu 2>/dev/null || head -25 /proc/cpuinfo); echo '---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '---'; linexa-hostinfo 2>/dev/null || echo '(host feed unavailable)'
+  action	id=disk-usage	name=Disk Usage	description=Free space per mount.	icon=storage	kind=check	command=df -h --exclude-type=tmpfs --exclude-type=devtmpfs 2>/dev/null || df -h
+  action	id=memory-usage	name=Memory	description=RAM and swap usage.	icon=memory	kind=check	command=free -h 2>/dev/null || head -12 /proc/meminfo
+  action	id=network-info	name=Network Info	description=Interfaces and current IP addresses.	icon=network	kind=check	command=ip -brief address show 2>/dev/null || hostname -I
+  action	id=clear-screen	name=Clear Screen	description=Clears the terminal display.	command=clear

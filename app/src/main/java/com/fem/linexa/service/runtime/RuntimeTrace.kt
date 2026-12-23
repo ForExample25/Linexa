@@ -11,7 +11,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.68: in-memory + file-backed capture of the full workspace startup chain.
+ * in-memory + file-backed capture of the full workspace startup chain.
  *
  * Every hop of the runtime startup sequence records a line here with a wall-clock
  * timestamp (see the `CHAIN:` instrumentations in RuntimeService,
@@ -26,7 +26,7 @@ import javax.inject.Singleton
  * workspace (ring, newest-replaces-oldest) so a long-lived session can never grow
  * the trace unboundedly.
  *
- * **UI/UX Phase 7: every append is gated on [DebugCapture].** This class is the
+ * **UI/UX: every append is gated on [DebugCapture].** This class is the
  * app's only in-memory log buffer, and it used to fill unconditionally — ~50 call
  * sites across the runtime, up to 400 lines per workspace, never cleared for the
  * life of the process — for a panel that is hidden unless the user turned "Enable
@@ -85,7 +85,7 @@ class RuntimeTrace @Inject constructor() {
     }
 
     /**
-     * UI/UX Phase 7: drops every buffered line, for every workspace.
+     * UI/UX: drops every buffered line, for every workspace.
      *
      * Called by `DebugCaptureGate` when the user turns "Enable debug info" off.
      * Stopping new appends is not sufficient on its own: up to 400 lines per
@@ -95,7 +95,7 @@ class RuntimeTrace @Inject constructor() {
      *
      * This drops **memory only**. The persisted copies
      * (`{workspace}/logs/runtime-trace.log`, and the app log) are untouched on
-     * purpose: they are diagnostic evidence for a failed install (§1.53), a
+     * purpose: they are diagnostic evidence for a failed install, a
      * toggle is not a delete, and the app log has its own explicit Clear action
      * in Global Settings. Bumping `revision` is what makes the (now hidden) panel
      * converge on empty instead of showing a stale trace if it is reopened.

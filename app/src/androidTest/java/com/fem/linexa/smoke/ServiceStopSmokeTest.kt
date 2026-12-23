@@ -11,7 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 10B (OPT-TEST-002) smoke row 5: `RuntimeService` started with
+ * 10B smoke row 5: `RuntimeService` started with
  * [RuntimeService.ACTION_STOP] and an EXTRA_WORKSPACE_ID that names no real
  * workspace must survive the no-op stop (an explicit `return
  * START_NOT_STICKY` / safe `stopWorkspace` miss at RuntimeService.kt:250-251)

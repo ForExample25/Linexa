@@ -20,6 +20,8 @@ import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.system.Os
 import android.system.OsConstants
+import com.fem.linexa.R
+import com.fem.linexa.core.i18n.AppLocale
 import com.fem.linexa.data.resource.AndroidDeviceCpuCounterReader
 import com.fem.linexa.data.resource.CpuTopologyProvider
 import com.fem.linexa.data.resource.DeviceCpuMonitor
@@ -390,7 +392,7 @@ internal class AndroidHostInfoSources(
     }
 
     /**
-     * LINEXA-PERF-010: zone names + `type` strings change only on a kernel
+     * zone names + `type` strings change only on a kernel
      * driver reload, and the base listing is denied outright on the audited
      * device. Both facts are cached for [THERMAL_INVENTORY_TTL_MS] so a tick
      * neither re-lists `/sys/class/thermal` (twice: CPU and GPU pass) nor
@@ -479,9 +481,14 @@ internal class AndroidHostInfoSources(
     // ── Storage ────────────────────────────────────────────────────────────
 
     override fun collectStorage(): HostStorageInfo {
+        // Volume names are user-facing prose, so resolve them in the selected
+        // app language instead of hardcoding English in the data layer. The
+        // localized context is also passed to StorageVolume.getDescription so
+        // removable/other volumes use the same language, not the device's.
+        val labels = AppLocale.localizedContext(context)
         val primary = measureVolume(
             id = PRIMARY_VOLUME_ID,
-            description = "Internal storage",
+            description = labels.getString(R.string.device_storage_volume_internal),
             path = context.filesDir.absolutePath,
             kind = HostStorageVolume.Kind.INTERNAL_PRIMARY,
             state = null
@@ -491,7 +498,7 @@ internal class AndroidHostInfoSources(
         val externalAppVolume = externalFiles?.let {
             measureVolume(
                 id = APP_EXTERNAL_VOLUME_ID,
-                description = "App external storage",
+                description = labels.getString(R.string.device_storage_volume_app_external),
                 path = it.absolutePath,
                 kind = HostStorageVolume.Kind.APP_EXTERNAL,
                 state = Environment.getExternalStorageState(it)
@@ -503,7 +510,7 @@ internal class AndroidHostInfoSources(
             if (shared.exists()) {
                 measureVolume(
                     id = SHARED_BIND_VOLUME_ID,
-                    description = "Shared Storage bind source",
+                    description = labels.getString(R.string.device_storage_volume_shared_bind),
                     path = shared.absolutePath,
                     kind = HostStorageVolume.Kind.SHARED_BIND_SOURCE,
                     state = null
@@ -527,7 +534,7 @@ internal class AndroidHostInfoSources(
             measureVolume(
                 id = runCatching { volume.uuid }.getOrNull() ?: dir.absolutePath,
                 description = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    runCatching { volume.getDescription(context) }.getOrNull()
+                    runCatching { volume.getDescription(labels) }.getOrNull()
                 } else null,
                 path = dir.absolutePath,
                 kind = HostStorageVolume.Kind.OTHER,
@@ -628,7 +635,7 @@ internal class AndroidHostInfoSources(
             val method = cls.getMethod("isSELinuxEnforced")
             method.invoke(null) as? Boolean
         }.getOrNull()
-        // LINEXA-PERF-010: the platform implementation touches the `enforce`
+        // the platform implementation touches the `enforce`
         // sysfs node, which `untrusted_app` cannot read; re-running this on
         // every SYSTEM collection produced one audit denial per tick. A
         // non-null verdict is constant for the process lifetime.
@@ -951,7 +958,7 @@ internal class AndroidHostInfoSources(
     // ── Shared helpers ─────────────────────────────────────────────────────
 
     /**
-     * LINEXA-PERF-010: paths whose most recent read/list failed, with the wall
+     * paths whose most recent read/list failed, with the wall
      * time of that failure. On the audited device, reading `/proc/loadavg`,
      * `/sys/block/zram0/disksize`, the SELinux `enforce` node, and listing
      * `/sys/class/thermal` are permanently denied to `untrusted_app`, yet the
@@ -1064,7 +1071,7 @@ internal class AndroidHostInfoSources(
         private const val MAX_ONLINE_RANGE_SPAN = 10_000
 
         /**
-         * LINEXA-PERF-010: how long a failed host read/listing stays
+         * how long a failed host read/listing stays
          * "known-unavailable". Long enough that a 2 s ticker stops producing
          * kernel audit records, short enough that a policy change (OTA,
          * re-grant) is picked up within minutes without a process restart.

@@ -6,10 +6,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 8 (§1.138) — JVM tests for [DesktopWindowMode].
+ * UI/UX — JVM tests for [DesktopWindowMode].
  *
  * The pre-Phase-8 code was `if (isRunning) hide() else show()` inline in an
- * effect, which is the shape that let §1.114's missing-restore live: it *reads*
+ * effect, which is the shape that let 's missing-restore live: it *reads*
  * as though it handles both directions. Deriving the mode as a value is what makes
  * both directions assertable, so the rules go here rather than in the screen.
  */
@@ -26,7 +26,7 @@ class DesktopWindowModeTest {
 
     @Test
     fun aRunningSessionIsLandscapeBecauseTheFramebufferIs() {
-        // DesktopGeometry has taken the long edge as the width since §1.125, and the
+        // DesktopGeometry has taken the long edge as the width since, and the
         // viewer contain-scales — so a portrait window drew the desktop as a
         // letterboxed strip using roughly a fifth of the screen.
         assertTrue(DesktopWindowMode.forState(running).landscape)
@@ -117,7 +117,7 @@ class DesktopWindowModeTest {
     @Test
     fun theBarsAndTheOrientationMoveTogether() {
         // Hiding the bars without rotating would give a fullscreen portrait window
-        // still showing a letterboxed strip — the §1.125 state with less chrome.
+        // still showing a letterboxed strip — the state with less chrome.
         listOf(
             DesktopUiState.Unbound,
             DesktopUiState.Stopped,

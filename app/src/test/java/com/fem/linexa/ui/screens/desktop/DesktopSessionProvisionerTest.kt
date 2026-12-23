@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.screens.desktop
 
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.114 — JVM tests for [DesktopSessionProvisioner].
+ * JVM tests for [DesktopSessionProvisioner].
  *
  * The behaviour under test is exactly the kind that "compiles and looks right"
  * while being useless on a device: an ordering bug in the candidate preference
@@ -39,7 +40,7 @@ class DesktopSessionProvisionerTest {
 
     @Test
     fun probeInstallsNothing() {
-        // A desktop environment is the user's choice (unlike Xvnc, §1.85).
+        // A desktop environment is the user's choice (unlike Xvnc,).
         val command = DesktopSessionProvisioner.DETECT_SESSION_COMMAND
         listOf("apt", "apk", "pacman", "dnf", "zypper", "install").forEach {
             assertFalse("probe must not install: $it", command.contains(it))
@@ -136,7 +137,7 @@ class DesktopSessionProvisionerTest {
 
     @Test
     fun daemonCommandDoesNotBackgroundTheSession() {
-        // §1.83: the session must remain the initial tracee of its PRoot host;
+        // the session must remain the initial tracee of its PRoot host;
         // a self-backgrounding command would exit the tracee and, with
         // --kill-on-exit, tear the host down immediately.
         val command = DesktopSessionProvisioner.daemonCommand("/usr/bin/openbox")
@@ -157,7 +158,7 @@ class DesktopSessionProvisionerTest {
 
     @Test
     fun theDaemonNameIsDistinctFromTheXServerDaemon() {
-        // Both run concurrently under the §1.83 daemon host; one name would
+        // Both run concurrently under the daemon host; one name would
         // make the second start replace the first.
         assertFalse(DesktopSessionProvisioner.DAEMON_NAME.equals("xvnc", ignoreCase = true))
     }
@@ -177,5 +178,64 @@ class DesktopSessionProvisionerTest {
             DesktopSessionProvisioner.sessionDisplayName("/usr/bin/xterm") ==
                 DesktopSessionProvisioner.sessionDisplayName("/usr/bin/startxfce4")
         )
+    }
+
+    // ---- XFCE compositor guard (first launch only) ----
+
+    @Test
+    fun compositorSetupQueriesBeforeSettingAndOnlyCreatesTheAbsentDefault() {
+        val command = DesktopSessionProvisioner.xfceCompositorSetupCommand(":3")
+        assertTrue("must export the display xfconf's D-Bus autolaunch needs: $command",
+            command.startsWith("export DISPLAY=:3; "))
+        val guardAt = command.indexOf("command -v xfconf-query")
+        val queryAt = command.indexOf(
+            "xfconf-query -c xfwm4 -p /general/use_compositing >/dev/null 2>&1"
+        )
+        val setAt = command.indexOf(
+            "xfconf-query -c xfwm4 -p /general/use_compositing -n -t bool -s false"
+        )
+        assertTrue("missing xfconf-query must be a silent no-op: $command",
+            guardAt in 0 until queryAt)
+        assertTrue("the existing property must be queried first: $command",
+            queryAt >= 0 && setAt > queryAt)
+        assertTrue("the write must only run when the query failed: $command",
+            command.contains("if ! xfconf-query -c xfwm4 -p /general/use_compositing >/dev/null 2>&1; then"))
+        assertTrue("the boolean value must be created explicitly: $command",
+            command.contains("-n -t bool -s false"))
+        assertTrue("the setter failure must not block the desktop start: $command",
+            command.contains("-s false >/dev/null 2>&1 || true"))
+        // Never an unconditional write or a rewrite of an existing value: the
+        // setter is the only `-s` and appears exactly once.
+        assertEquals("only one property write exists: $command",
+            1, Regex("-s ").findAll(command).count())
+        assertTrue("it must be guarded by the absence check: $command",
+            command.indexOf("-s false") > command.indexOf("if ! xfconf-query"))
+    }
+
+    @Test
+    fun theViewModelRunsTheCompositorGuardBeforeEachSessionStart() {
+        var dir: File? = File(System.getProperty("user.dir"))
+        var root: File? = null
+        while (dir != null) {
+            if (File(dir, "src/main/java/com/fem/linexa/ui/screens/desktop/DesktopViewModel.kt").exists()) {
+                root = dir; break
+            }
+            dir = dir.parentFile
+        }
+        val vm = File(root!!, "src/main/java/com/fem/linexa/ui/screens/desktop/DesktopViewModel.kt").readText()
+        val calls = Regex("DesktopSessionProvisioner\\.xfceCompositorSetupCommand\\(display\\)")
+            .findAll(vm).map { it.range.first }.toList()
+        assertEquals("both VNC and X11 start paths must run the guard", 2, calls.size)
+        calls.forEach { at ->
+            val around = vm.substring(maxOf(0, at - 180), minOf(vm.length, at + 260))
+            assertTrue("the guard must be fail-open via runCatching: $around",
+                around.contains("runCatching {"))
+            assertTrue("and executed through the workspace runtime binder: $around",
+                around.contains("runtimeBinder.execCommand("))
+            val nextStart = vm.indexOf("runtimeBinder.startDaemon(", at)
+            assertTrue("the session must start after the guard: ${vm.substring(at, nextStart)}",
+                nextStart > at && vm.substring(at, nextStart)
+                    .contains("DesktopSessionProvisioner.DAEMON_NAME"))
+        }
     }
 }

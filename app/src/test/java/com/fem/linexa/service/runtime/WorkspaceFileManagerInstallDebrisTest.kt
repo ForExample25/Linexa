@@ -16,7 +16,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * RF-021 and RF-031 at the filesystem authority: crash-swap debris
+ *  and at the filesystem authority: crash-swap debris
  * (`rootfs.previous-*`), containment debris
  * (`.staging-rootfs.quarantine-*`), and the staged `config.yaml`.
  *
@@ -51,7 +51,7 @@ class WorkspaceFileManagerInstallDebrisTest {
             File(this, "file").writeText(payload)
         }
 
-    // ── RF-021: sweep ─────────────────────────────────────────────────────
+    // sweep ─────────────────────────────────────────────────────
 
     @Test
     fun sweepDeletesOnlyOldExactNameDebris() {
@@ -110,7 +110,7 @@ class WorkspaceFileManagerInstallDebrisTest {
         assertEquals("the link is unlinking debris, not a restorable tree", 1, sweep.deletedPrevious.size)
     }
 
-    // ── RF-021: activation-swap restore ───────────────────────────────────
+    // activation-swap restore ───────────────────────────────────
 
     @Test
     fun restoreUsesTheNewestPreviousTreeOnlyWhenTheLiveRootfsIsAbsent() {
@@ -149,7 +149,7 @@ class WorkspaceFileManagerInstallDebrisTest {
         assertTrue("previous must stay intact", previous.exists())
     }
 
-    // ── RF-031: staged config ─────────────────────────────────────────────
+    // staged config ─────────────────────────────────────────────
 
     @Test
     fun stagedConfigIsPromotedOnceTheLiveRootfsExists() {

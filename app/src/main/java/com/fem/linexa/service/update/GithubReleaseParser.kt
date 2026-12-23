@@ -20,8 +20,10 @@ import java.time.format.DateTimeParseException
  * than no release at all.
  *
  * The `digest` field ("sha256:<hex>") is the GitHub-provided asset integrity
- * value; it is newer than some historic assets and may be absent — nullable,
- * and the downloader treats absence as "verify size only". The `state` field
+ * value; it is newer than some historic assets and may be absent — nullable at
+ * this parse layer so an older release still lists its assets, but the
+ * downloader and validator fail closed: an asset without a well-formed digest
+ * (or a positive size) is never downloaded or installed. The `state` field
  * filters out GitHub's placeholder assets ("starter") from new releases.
  */
 internal object GithubReleaseParser {

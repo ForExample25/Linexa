@@ -5,6 +5,7 @@ import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.TweenSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -18,6 +19,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntOffset
 import com.fem.linexa.ui.components.TerminalOverlayEasing
+import com.fem.linexa.ui.theme.haven.HavenStyle
+import com.fem.linexa.ui.theme.haven.MotionFeel
 import java.lang.Math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -56,58 +59,79 @@ import kotlin.math.roundToInt
  * [HavenMotions.animationsEnabled] lets indeterminate decorations (spinners,
  * pulses) render their final, static frame instead of looping forever.
  */
+/**
+ * Concept `--spring: cubic-bezier(.34, 1.35, .64, 1)`.
+ *
+ * The y control points leave 0..1 on purpose: a sliding selection pill
+ * overshoots its target by a few percent and settles back, exactly like the
+ * concept's `.seg i` thumb and `.ni .nb` nav pill. Only [HavenMotions.segmentSpec]
+ * uses it; pages keep the non-overshooting [TerminalOverlayEasing].
+ */
+val HavenSpringEasing = CubicBezierEasing(0.34f, 1.35f, 0.64f, 1f)
+
 object HavenMotion {
-    /** Press-down scale on buttons, rows, cards and tiles. */
-    const val PRESS_MS = 90
-
-    /** Sibling swaps inside one screen — the workspace's four segments. */
-    const val SEGMENT_CHANGE_MS = 220
-
-    /** Forward/back navigation between destinations (workspace Packages/Files…). */
-    const val NAV_PUSH_MS = 240
+    /**
+     * Press-down scale on buttons, rows, cards and tiles. Concept `--d1`
+     * (140ms) — the shortest band, because the finger is already down.
+     */
+    const val PRESS_MS = 140
 
     /**
-     * A full-page container change. The workspace terminal ↔ Recent Terminals
-     * transform is a page-sized change, so it sits at the low end of the
-     * 250–300 ms page band rather than the shorter navigation band.
+     * Sibling swaps inside one screen — the workspace's four segments and
+     * every sliding indicator. Concept `--d3` (300ms) with the spring curve.
      */
-    const val PAGE_MS = 260
+    const val SEGMENT_CHANGE_MS = 300
+
+    /**
+     * Forward/back navigation between destinations (workspace Packages/Files…).
+     * Concept page band `--d3` (300ms): the incoming page slides 28dp in from
+     * the trailing edge while fading up.
+     */
+    const val NAV_PUSH_MS = 300
+
+    /**
+     * A full-page container change (terminal ↔ Recent Terminals, segment
+     * pages). Concept page band `--d3` (300ms).
+     */
+    const val PAGE_MS = 300
 
     /**
      * A shared-element-style container transform whose source and destination
      * are two different layers (terminal window → overview card and back).
-     * It is deliberately one frame longer than [NAV_PUSH_MS] so the layer
-     * being transformed has settled before the incoming layer finishes.
+     * Same page band as [PAGE_MS], so the two never disagree on one screen.
      */
-    const val CONTAINER_MS = 260
-
-    /** The fade of the page that stays put during a push/pull. */
-    const val FADE_MS = 160
-
-    /** Selection-state changes on controls (segments, chips, tab bar). */
-    const val SELECTION_MS = 180
-
-    /** Content entering a region (bounded entrances/expansions). */
-    const val ENTER_MS = 240
-
-    /** Content leaving a region. Exits are deliberately faster than entrances. */
-    const val EXIT_MS = 220
+    const val CONTAINER_MS = 300
 
     /**
-     * List/grid item entrances. Collection edits are a smaller state change
-     * than a page entrance, so they sit in the 180–220 ms list band.
+     * The fade of the page that stays put during a push/pull, and the
+     * top-level tab crossfade. Concept `vx` (160ms) — deliberately the one
+     * linear band, because a fade has no distance to ease.
      */
-    const val LIST_ITEM_ENTER_MS = 200
+    const val FADE_MS = 160
+
+    /** Selection-state changes on controls (segments, chips, tab bar). Concept `--d2`. */
+    const val SELECTION_MS = 220
+
+    /** Content entering a region (bounded entrances/expansions). Concept `--d2`. */
+    const val ENTER_MS = 220
+
+    /** Content leaving a region. Exits are deliberately faster than entrances. */
+    const val EXIT_MS = 200
+
+    /**
+     * List/grid item entrances. Concept `.li` (300ms): the item fades up 14dp
+     * on the page cadence, so a list entry and a page entry read as one motion.
+     */
+    const val LIST_ITEM_ENTER_MS = 300
 
     /** List/grid item exits. Faster than the entrance, never a frozen row. */
     const val LIST_ITEM_EXIT_MS = 160
 
     /**
-     * Per-item delay in the bounded first-composition stagger. Twenty
-     * milliseconds is one M3 stagger step: visible as a cascade, never as
-     * items waiting their turn.
+     * Per-item delay in the bounded first-composition stagger. Concept `.li`
+     * uses `--i * 32ms`: a visible cascade, still short of a waterfall.
      */
-    const val STAGGER_MS = 20
+    const val STAGGER_MS = 32
 
     /**
      * Stagger cap. Six items is the largest cascade that still finishes
@@ -178,7 +202,18 @@ data class HavenMotions(
     /** The raw animator scale (1f = full motion, 0f = removed). */
     val scale: Float,
     /** Pre-scaled per-item stagger step (0 at scale 0). */
-    val staggerStepMs: Int
+    val staggerStepMs: Int,
+    /**
+     * Style profile (P6, from the design tokens). [MotionFeel.SPRING] is
+     * Haven's eased motion, unchanged. [MotionFeel.STEPPED] keeps the same
+     * ease and durations everywhere except two selection transitions that
+     * step instead of glide: the sliding indicator ([segmentSpec], concept
+     * `--spring: steps(1,end)`) and the switch knob ([selectionSpec],
+     * `steps(2)`).
+     */
+    val feel: MotionFeel = MotionFeel.SPRING,
+    /** Cell count of the stepped switch transition. */
+    val switchSteps: Int = 0
 ) {
     /** Scaled entrance duration in milliseconds. */
     val enterMs: Int get() = enter.durationMillis
@@ -215,11 +250,23 @@ data class HavenMotions(
 
     /** Generic selection spec for values Compose types separately (Dp, IntSize…). */
     fun <T> selectionSpec(): TweenSpec<T> =
-        tween(selection.durationMillis, easing = TerminalOverlayEasing)
+        tween(
+            selection.durationMillis,
+            easing = if (feel == MotionFeel.STEPPED) SteppedEasing(switchSteps.coerceAtLeast(1)) else TerminalOverlayEasing
+        )
 
     /** Generic segment-change spec for values Compose types separately. */
     fun <T> segmentSpec(): TweenSpec<T> =
-        tween(segment.durationMillis, easing = TerminalOverlayEasing)
+        tween(
+            segment.durationMillis,
+            easing = when (feel) {
+                MotionFeel.STEPPED -> SteppedEasing(1)
+                // Concept `--spring: cubic-bezier(.34,1.35,.64,1)` — the
+                // sliding pill overshoots a touch and settles, the one place
+                // Haven spends a spring.
+                MotionFeel.SPRING -> HavenSpringEasing
+            }
+        )
 
     /** Generic push spec for values Compose types separately (fades, scale). */
     fun <T> pushSpec(): TweenSpec<T> =
@@ -342,7 +389,10 @@ fun rememberHavenMotions(): HavenMotions {
         }
     }
 
-    return remember(scale) {
+    // Read the active style's motion profile inside the composition: the
+    // value is snapshot state, so a style change rebuilds this set once.
+    val motionProfile = HavenStyle.tokens.motion
+    return remember(scale, motionProfile) {
         HavenMotions(
             push = tween(
                 durationMillis = roundPositiveMs(HavenMotion.NAV_PUSH_MS, scale),
@@ -390,8 +440,26 @@ fun rememberHavenMotions(): HavenMotions {
             ),
             animationsEnabled = scale > 0f,
             scale = scale,
-            staggerStepMs = roundPositiveMs(HavenMotion.STAGGER_MS, scale)
+            staggerStepMs = roundPositiveMs(HavenMotion.STAGGER_MS, scale),
+            feel = motionProfile.feel,
+            switchSteps = motionProfile.switchSteps
         )
+    }
+}
+
+/**
+ * CSS `steps(n, end)`: the value holds at each of n plateaus and reaches 1 at
+ * the end of the duration. Pure; unit-tested without Android.
+ */
+class SteppedEasing(private val steps: Int) : androidx.compose.animation.core.Easing {
+    init {
+        require(steps >= 1) { "steps must be >= 1" }
+    }
+
+    override fun transform(fraction: Float): Float {
+        if (fraction >= 1f) return 1f
+        if (fraction <= 0f) return 0f
+        return kotlin.math.floor(fraction * steps).toInt().toFloat() / steps
     }
 }
 

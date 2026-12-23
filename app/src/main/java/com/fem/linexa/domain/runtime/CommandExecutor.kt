@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.runtime
 
 /**
- * Phase 9A (OPT-ARCH-001) — the domain's vocabulary for "run a command inside
+ * the domain's vocabulary for "run a command inside
  * a workspace's guest".
  *
  * Before this port, every domain consumer of command execution named
@@ -25,7 +25,7 @@ package com.fem.linexa.domain.runtime
  * its existing method bodies already match both signatures, and every
  * existing caller keeps passing the same binder instance — the concrete
  * type now *is* the port, so no UI or DI call site changes). The
- * `GuestFeatureHost` seam (§1.109) is the same pattern one layer down:
+ * `GuestFeatureHost` seam is the same pattern one layer down:
  * a narrow interface naming the subset one consumer needs, JVM-testable
  * against a fake.
  */

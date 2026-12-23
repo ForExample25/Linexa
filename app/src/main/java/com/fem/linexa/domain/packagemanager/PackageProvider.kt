@@ -4,7 +4,7 @@ import com.fem.linexa.domain.runtime.CommandExecutor
 import kotlinx.coroutines.flow.Flow
 
 /**
- * §1.92 — Unified package-manager abstraction over the workspace's native
+ * Unified package-manager abstraction over the workspace's native
  * distro package manager.
  *
  * One implementation per distro family ([AptProvider], [PacmanProvider],
@@ -15,9 +15,9 @@ import kotlinx.coroutines.flow.Flow
  *
  * Every command a provider builds must go through its own shell-safety
  * guard (alnum + `+ - . _` for package names, restricted charset for search
- * queries) before it reaches the [CommandExecutor] port (§9A) — no user input is ever
- * interpolated unvalidated into a shell command (§1.14 hardening, carried
- * forward from the Phase 0 `AptPackageManager`).
+ * queries) before it reaches the [CommandExecutor] port — no user input is ever
+ * interpolated unvalidated into a shell command (hardening, carried
+ * forward from the `AptPackageManager`).
  */
 interface PackageProvider {
 
@@ -39,6 +39,11 @@ interface PackageProvider {
      * is missing. Providers with a cheaper exact query (apt's `dpkg-query`)
      * override this; the default reads [listInstalled] and treats an empty
      * result as unknown rather than as a trustworthy "nothing installed".
+     *
+     * A declared app package can be a virtual name resolved by the package
+     * manager (for example Alpine's `openssh-client` is provided by
+     * `openssh-client-default`), so an override must include the virtual
+     * names the manager reports as provided — not just real package names.
      */
     suspend fun installedNames(runtimeBinder: CommandExecutor, workspaceId: String): Set<String>? =
         listInstalled(runtimeBinder, workspaceId)

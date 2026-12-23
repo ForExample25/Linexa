@@ -10,7 +10,7 @@ import kotlin.math.roundToLong
 /**
  * Real, environment-scoped CPU accounting for the guest `/proc/stat` overlay.
  *
- * ## The problem it solves (Phase 5 of the host-bridge expansion)
+ * ## The problem it solves (of the host-bridge expansion)
  *
  * On modern Android the untrusted_app SELinux domain cannot read the HOST's
  * `/proc/stat`, so a guest that wants CPU numbers has nothing to diff and
@@ -29,7 +29,7 @@ import kotlin.math.roundToLong
  * 1. each pass reads `/proc/<pid>/stat` for the pids readable to this uid.
  *    A full `/proc` enumeration runs once per
  *    [FULL_SCAN_INTERVAL_MS]; the passes in between re-read only the set that
- *    was readable at that sweep (LINEXA-PERF-001 — on a busy device the full
+ *  was readable at that sweep (— on a busy device the full
  *    sweep is ~1 100 entries, almost all of which fail the same-uid read);
  * 2. busy ticks per PID = utime+stime+cutime+cstime — REAL scheduler
  *    accounting, including reaped children so short-lived gcc/aptd forks
@@ -61,7 +61,7 @@ import kotlin.math.roundToLong
  * factory prefers real device-wide counters and does not consult this class
  * at all; this sampler exists solely as the documented fallback whose values
  * are measurements instead of fabrications. See docs/HOST_SYSTEM_INFO.md
- * §"restricted-mode telemetry" in the expansion report.
+ *  in the expansion report.
  */
 class EnvTickSampler(
     /** Injected for tests; defaults to the real /proc mount. */
@@ -100,7 +100,7 @@ class EnvTickSampler(
     private var loadExp15m: Double? = null
 
     /**
-     * LINEXA-PERF-001: pids that were readable at the last full enumeration.
+     * pids that were readable at the last full enumeration.
      * A full `/proc` sweep opens every numeric `/proc/<pid>/stat`; on the
      * audited device that is ~1 100 entries, of which ~5 are this app's. Doing
      * that every 2 s (≈550 failed opens/s, each a syscall plus an SELinux
@@ -259,7 +259,7 @@ class EnvTickSampler(
     /**
      * One pass's readable pid set.
      *
-     * LINEXA-PERF-001: a full directory sweep is expensive on a busy device
+     * a full directory sweep is expensive on a busy device
      * (~1 100 entries on the audited phone) and almost all of it fails the
      * same-uid read. It therefore runs at most once per
      * [FULL_SCAN_INTERVAL_MS]; the passes in between re-read only the pids that
@@ -292,7 +292,7 @@ class EnvTickSampler(
         private const val MIN_INTERVAL_MS = 50L
 
         /**
-         * LINEXA-PERF-001: how often the sampler pays for a full `/proc`
+         * how often the sampler pays for a full `/proc`
          * enumeration. Between sweeps it re-reads only the pids that were
          * readable last time (see [knownPids]).
          */

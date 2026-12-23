@@ -4,21 +4,17 @@ import com.fem.linexa.core.logging.Logger
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.StateFlow
 
 /**
- * §1.112 — the guest-side consumer of the `clipboard` workspace feature toggle:
+ * the guest-side consumer of the `clipboard` workspace feature toggle:
  * a copy inside the workspace reaches the Android clipboard, and a paste inside
  * the workspace yields what the user copied on the phone.
  *
  * **Reconciliation, not event handling** — the same contract as
- * [WorkspaceFeatureSupervisor] (§1.109) and [WorkspaceNotificationSupervisor]
- * (§1.111). [reconcileClipboard] takes the *desired* state and converges to it,
- * so it is correct on a toggle tap, on workspace launch (§1.110), and after a
+ * [WorkspaceFeatureSupervisor] and [WorkspaceNotificationSupervisor]
+ * . [reconcileClipboard] takes the *desired* state and converges to it,
+ * so it is correct on a toggle tap, on workspace launch, and after a
  * `config.yaml` import that pre-enabled the feature; calling it twice is
  * harmless. Nothing here is authoritative state — desired = the persisted toggle,
  * actual = "are the shims installed / is a watcher running".
@@ -26,7 +22,7 @@ import kotlinx.coroutines.launch
  * **Two directions, two mechanisms** (the rationale is in
  * [ClipboardBridgeProvisioner]'s kdoc): guest→host is a *spool* of copy records
  * that this class drains, host→guest is a single *mirror* file this class keeps
- * current. Both live inside the rootfs, so — as in §1.111 — there is no socket,
+ * current. Both live inside the rootfs, so — as in — there is no socket,
  * no port and no bind mount, and the guest's entire capability is reading and
  * writing files in one directory.
  *
@@ -37,14 +33,17 @@ import kotlinx.coroutines.launch
  * backgrounded reads null. The listener therefore captures the case where the
  * clipboard changes while Linexa is foregrounded, and the poll re-reads on the
  * same tick as the spool drain (one `list()` plus one clipboard read) to pick up
- * whatever happened while it was not. A null read never clears the mirror: the
- * common cause is the focus restriction, and blanking a guest's paste buffer
- * because Android declined to answer would be worse than a slightly stale one.
+ * whatever happened while it was not. additionally skips both paths while
+ * the Linexa window does not have focus: a denied read costs a log line and can
+ * never succeed, so the first focused tick catches up instead. A null read never
+ * clears the mirror: the common cause is the focus restriction, and blanking a
+ * guest's paste buffer because Android declined to answer would be worse than a
+ * slightly stale one.
  *
  * **It cannot touch the Workspace lifecycle.** Its collaborators are
- * [GuestFeatureHost] (exec only — §1.109's scope limit) and [HostClipboard]
+ * [GuestFeatureHost] (exec only — 's scope limit) and [HostClipboard]
  * (primary-clip text only). There is no path from here to a pty, a terminal, or
- * a session start/stop (§1.2: the graph owns that).
+ * a session start/stop (the graph owns that).
  *
  * **Fail-open.** Every failure becomes a [ClipboardFeatureState] and a log line;
  * nothing throws except [CancellationException].
@@ -65,11 +64,23 @@ class WorkspaceClipboardSupervisor(
      * (`{workspace}/rootfs/var/spool/linexa-clip/in/clipboard`).
      */
     private val mirrorFileFor: (String) -> File,
-    private val pollIntervalMillis: Long = DEFAULT_POLL_INTERVAL_MS
+    private val pollIntervalMillis: Long = DEFAULT_POLL_INTERVAL_MS,
+    /**
+     * the shared poll loop, also the foreground signal for the API 29+
+     * focus rule. The default keeps this class usable on its own (and by the
+     * existing JVM tests); production injects the singleton so the clipboard and
+     * notification features share one cadence policy and one background backoff.
+     */
+    private val watcher: SpoolWatcher = SpoolWatcher(scope, intervalMillis = pollIntervalMillis),
+    /**
+     * the API 29+ clipboard prerequisite — the Linexa window must have
+     * focus. Separate from [SpoolWatcher.foreground] because a visible app can
+     * lose focus to a system dialog or another window, and a read in that state
+     * is denied. Defaults to the watcher's visibility signal so an instance
+     * built without Android wiring keeps its pre- behavior.
+     */
+    private val focus: StateFlow<Boolean> = watcher.foreground
 ) {
-
-    /** Live watchers, keyed by workspace. Guarded by [stateLock]. */
-    private val watchers = mutableMapOf<String, Job>()
 
     /**
      * Workspaces whose bridge is currently enabled. The clipboard is
@@ -95,7 +106,7 @@ class WorkspaceClipboardSupervisor(
      * guarantee that a poller already inside [writeMirror] has finished. Without
      * this lock a watcher could commit the mirror *after* [clearMirror] deleted
      * it, leaving a copy of the user's clipboard in the rootfs of a workspace
-     * whose Clipboard feature is off — precisely what §1.112 forbids. Every mirror
+     * whose Clipboard feature is off — precisely what forbids. Every mirror
      * write and every mirror delete therefore happens under this lock, and a write
      * additionally re-checks that the workspace is still enabled.
      */
@@ -136,7 +147,7 @@ class WorkspaceClipboardSupervisor(
      * already copied, stops the watcher and deletes the mirror.
      *
      * @param aliases which of [ClipboardBridgeProvisioner.ALIASES] to provide in
-     *   the guest (UI/UX Phase 6 — the workspace's persisted
+     *  the guest (UI/UX — the workspace's persisted
      *   [FeatureSettings.selectedAliases]). Defaults to the whole catalog, the
      *   pre-Phase-6 behaviour.
      *
@@ -146,7 +157,7 @@ class WorkspaceClipboardSupervisor(
      *   just deselected is exactly the shim that has to be removed — filtering
      *   the removal by the current selection would strand every alias the user
      *   ever turned off. That is safe to do unconditionally because the sweep is
-     *   already content-guarded on the §1.112 marker, so it can only ever delete
+     *  already content-guarded on the marker, so it can only ever delete
      *   a shim Linexa wrote.
      */
     suspend fun reconcileClipboard(
@@ -167,7 +178,7 @@ class WorkspaceClipboardSupervisor(
         aliasSelection: List<ClipboardAlias>
     ): ClipboardFeatureState {
         if (!host.hasActiveSession(workspaceId)) {
-            // Not a failure — the toggle stays on and §1.110's launch reconcile
+            // Not a failure — the toggle stays on and 's launch reconcile
             // installs the shims once a guest exists.
             return ClipboardFeatureState.Unavailable
         }
@@ -184,7 +195,7 @@ class WorkspaceClipboardSupervisor(
         // desktop's working xclip is never shadowed), and one alias failing must
         // not cost the others or the canonical shims that already installed.
         //
-        // Phase 6: the set iterated is the workspace's selection, not the whole
+        // the set iterated is the workspace's selection, not the whole
         // catalog. A deselected alias is simply never installed here; removing
         // one already present is the uninstall sweep's job (see the KDoc).
         val aliases = mutableListOf<String>()
@@ -235,9 +246,9 @@ class WorkspaceClipboardSupervisor(
     /**
      * Release [workspaceId]'s host-side state without touching the guest.
      *
-     * Called from the launch path's teardown (§1.110's `onSessionStopping`): by
+     * Called from the launch path's teardown ('s `onSessionStopping`): by
      * then the guest may already be gone, so the uninstall would only log a
-     * failure. The watcher must stop and — unlike §1.111, which deliberately
+     * failure. The watcher must stop and — unlike, which deliberately
      * leaves its shim in place — the **mirror must be deleted**, because it holds
      * a copy of the user's clipboard and a stopped workspace has no reason to
      * keep one lying in its rootfs. The shims themselves stay for the next
@@ -249,12 +260,11 @@ class WorkspaceClipboardSupervisor(
     }
 
     private fun stopWatching(workspaceId: String) {
-        val job = synchronized(stateLock) {
+        synchronized(stateLock) {
             enabledWorkspaces -= workspaceId
             mirrored.remove(workspaceId)
-            watchers.remove(workspaceId)
         }
-        job?.cancel()
+        watcher.stop(watcherKey(workspaceId))
         syncChangeListener()
     }
 
@@ -262,24 +272,23 @@ class WorkspaceClipboardSupervisor(
      * Start (or keep) the watcher for [workspaceId]. Idempotent: an
      * already-running watcher is left alone rather than replaced, so a repeated
      * enable cannot end up with two pollers draining the same spool.
+     *
+     * One tick drains the guest spool (always allowed — writing the host
+     * clipboard needs no window focus) and refreshes the mirror only while a
+     * Linexa screen is visible; [mirrorOnce] further requires the window to have
+     * focus, which is the API 29+ read prerequisite. Attempting the read in
+     * either state would just log a denial every period.
      */
     private fun startWatcher(workspaceId: String) {
-        synchronized(stateLock) {
-            val existing = watchers[workspaceId]
-            if (existing != null && existing.isActive) return
-            watchers[workspaceId] = scope.launch(Dispatchers.IO) {
-                Logger.i(TAG, "Watching clipboard bridge for $workspaceId")
-                while (isActive) {
-                    drainOnce(workspaceId)
-                    // Same tick as the drain: the change listener cannot see a
-                    // copy made while Linexa was backgrounded (API 29+ denies
-                    // the read), so the poll is what eventually picks it up.
-                    mirrorOnce(workspaceId, onlyIfEnabled = true)
-                    delay(pollIntervalMillis)
-                }
+        watcher.watch(watcherKey(workspaceId)) {
+            drainOnce(workspaceId)
+            if (watcher.isForegroundNow()) {
+                mirrorOnce(workspaceId, onlyIfEnabled = true)
             }
         }
     }
+
+    private fun watcherKey(workspaceId: String): String = "$WATCHER_KEY_PREFIX:$workspaceId"
 
     /**
      * Number of live watchers for [workspaceId] — 0 or 1, never more. Visible for
@@ -287,7 +296,7 @@ class WorkspaceClipboardSupervisor(
      * invariant that cannot be observed through clipboard writes.
      */
     internal fun activeWatcherCount(workspaceId: String): Int =
-        synchronized(stateLock) { watchers[workspaceId]?.takeIf { it.isActive } }?.let { 1 } ?: 0
+        watcher.activeWatcherCount(watcherKey(workspaceId))
 
     /**
      * Register the change listener exactly when at least one workspace has the
@@ -315,6 +324,7 @@ class WorkspaceClipboardSupervisor(
      * assertable without a live poller or an Android callback.
      */
     internal fun onPrimaryClipChanged() {
+        if (!focus.value) return
         val targets = synchronized(stateLock) { enabledWorkspaces.toList() }
         targets.forEach { mirrorOnce(it, onlyIfEnabled = true) }
     }
@@ -336,6 +346,14 @@ class WorkspaceClipboardSupervisor(
      * mirror of the user's clipboard in a workspace whose feature is off.
      */
     internal fun mirrorOnce(workspaceId: String, onlyIfEnabled: Boolean = false) {
+        // API 29+ only serves a clipboard read to an app whose window has
+        // focus. With no focused Linexa screen the read is guaranteed to be
+        // denied, so do not attempt it at all: the mirror keeps its last value
+        // and the first focused tick refreshes it.
+        if (!focus.value) {
+            Logger.d(TAG, "$workspaceId: skipping the clipboard read without window focus")
+            return
+        }
         // Read the epoch BEFORE the clipboard read: everything from here on is
         // work that a concurrent disable must be able to invalidate.
         val epoch = mirrorEpochOf(workspaceId)
@@ -491,13 +509,16 @@ class WorkspaceClipboardSupervisor(
     private companion object {
         const val TAG = "ClipboardSupervisor"
 
+        /** Namespaces this feature's keys inside the shared [SpoolWatcher]. */
+        const val WATCHER_KEY_PREFIX = "clipboard"
+
         /** Bounded length of a guest error tail carried into a UI reason. */
         const val DETAIL_CHARS = 300
 
         /**
          * Poll interval. A tick is one `list()` of a normally empty directory
          * plus one clipboard read, and a clipboard round-trip has to feel
-         * immediate to be usable, so 1s matches §1.111's spool poll.
+         * immediate to be usable, so 1s matches 's spool poll.
          */
         const val DEFAULT_POLL_INTERVAL_MS = 1_000L
 
@@ -510,9 +531,9 @@ class WorkspaceClipboardSupervisor(
 }
 
 /**
- * §1.112 — observable state of a workspace's Clipboard feature. Separate from
+ * observable state of a workspace's Clipboard feature. Separate from
  * the persisted toggle for the same reason [SshFeatureState] and
- * [NotificationFeatureState] are (§1.16's rule at feature scope): the toggle is
+ * [NotificationFeatureState] are ('s rule at feature scope): the toggle is
  * the user's *intent*, this is the actual condition.
  */
 sealed interface ClipboardFeatureState {
@@ -522,7 +543,7 @@ sealed interface ClipboardFeatureState {
 
     /**
      * The toggle is on but the workspace session isn't running, so there is no
-     * guest to install the shims into. Not an error — §1.110's launch reconcile
+     * guest to install the shims into. Not an error — 's launch reconcile
      * handles it once a session exists.
      */
     data object Unavailable : ClipboardFeatureState

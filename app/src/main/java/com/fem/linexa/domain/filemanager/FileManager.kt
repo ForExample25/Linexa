@@ -5,7 +5,7 @@ import com.fem.linexa.domain.runtime.CommandExecutor
 /**
  * One entry of a guest directory listing.
  *
- * §1.115 added [isSymlink]/[linkTarget]/[hasByteSize]: `ls -la` reports all
+ *  added [isSymlink]/[linkTarget]/[hasByteSize]: `ls -la` reports all
  * three and the old model discarded them, so a symlink was rendered as a
  * regular file whose name included `-> /target`, and a device node was
  * rendered as a 0-byte file.
@@ -28,7 +28,7 @@ data class FileInfo(
 )
 
 /**
- * §1.115 — outcome of a guest file operation.
+ * outcome of a guest file operation.
  *
  * Before this, every operation collapsed failure into a plausible-looking
  * success value: `listFiles` returned `emptyList()` (indistinguishable from an
@@ -51,8 +51,20 @@ sealed interface FileOpResult<out T> {
 }
 
 interface FileManager {
+
+    companion object {
+        /** [FileOpResult.Failure.exitCode] when a file is not valid UTF-8. */
+        const val EXIT_NOT_UTF8 = -6
+    }
+
     suspend fun listFiles(runtimeBinder: CommandExecutor, workspaceId: String, path: String): FileOpResult<List<FileInfo>>
     suspend fun readFile(runtimeBinder: CommandExecutor, workspaceId: String, path: String): FileOpResult<String>
+    /**
+     * [readFile] for content that will be saved again: it fails with
+     * [EXIT_NOT_UTF8] instead of substituting U+FFFD, because saving the
+     * substituted text would permanently change the file's bytes.
+     */
+    suspend fun readTextForEditing(runtimeBinder: CommandExecutor, workspaceId: String, path: String): FileOpResult<String>
     suspend fun writeFile(runtimeBinder: CommandExecutor, workspaceId: String, path: String, content: String): FileOpResult<Unit>
     suspend fun createDirectory(runtimeBinder: CommandExecutor, workspaceId: String, path: String): FileOpResult<Unit>
 

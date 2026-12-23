@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.attribution
 
 /**
- * §1.130 — what kind of thing a [AttributionComponent] is, and therefore *why* Linexa
+ * what kind of thing a [AttributionComponent] is, and therefore *why* Linexa
  * has an obligation for it.
  *
  * This is not decoration for the UI's benefit. The obligation differs by kind in a way
@@ -41,7 +41,7 @@ enum class AttributionKind {
  * One upstream project Linexa ships code from.
  *
  * **One entry per upstream project, not per file.** PRoot contributes two artifacts
- * (`libproot.so` and the tracee-side `lib__bin__loader__.so`, §1.77) and BusyBox
+ * (`libproot.so` and the tracee-side `lib__bin__loader__.so`,) and BusyBox
  * contributes two (`bin/busybox` plus the `libbusybox.so.1.38.0` that holds the actual
  * applets), but each is one project under one license with one source. Splitting them
  * per file would multiply the same notice and make the list read as if Linexa shipped
@@ -78,7 +78,7 @@ data class AttributionComponent(
         // Fail loudly rather than filtering the entry out. A copyleft component whose
         // source is not named is an unmet distribution obligation, and the failure mode
         // of "quietly render the other entries" is exactly the one that ships a
-        // violation — the screen would look complete. Same posture as §1.71's
+        // violation — the screen would look complete. Same posture as 's
         // bootstrap-manifest drift check, and the catalog is a compile-time constant
         // exercised by a JVM test, so a mistake fails in CI, not on a device.
         require(!(licenses.any { it.isCopyleft } && sourceUrl.isNullOrBlank())) {
@@ -93,7 +93,7 @@ data class AttributionComponent(
 }
 
 /**
- * §1.130 — every third-party project whose code Linexa distributes, with the license
+ * every third-party project whose code Linexa distributes, with the license
  * it is under and where its source is.
  *
  * **Why this is a hand-written Kotlin constant and not a generated report.** The usual
@@ -101,11 +101,11 @@ data class AttributionComponent(
  * cannot work here and would be actively misleading if it did: the majority of the
  * third-party code Linexa ships is not in the dependency graph at all. It is
  * 20 prebuilt binaries and shared objects vendored into `jniLibs/` from the
- * termux-packages lineage (§1.26/§1.77), which no dependency resolver can see. A
+ * termux-packages lineage, which no dependency resolver can see. A
  * generated list would confidently show the ten Maven coordinates and silently omit
  * PRoot, BusyBox and GNU tar — i.e. omit precisely the copyleft components whose
  * obligations are the strongest. It would also require a new plugin coordinate, which
- * the offline build cannot resolve (§1.124(b)).
+ * the offline build cannot resolve ((b)).
  *
  * The cost of hand-writing it is that it can drift from what is actually shipped. That
  * is paid down where it can be: `AttributionCatalogTest` pins every vendored entry
@@ -133,8 +133,8 @@ object AttributionCatalog {
      * The vendored native runtime — `jniLibs/`, one entry per upstream project.
      *
      * Versions are the ones in `jniLibs/BINARY-MANIFEST.md`, which is the pinning
-     * record §1.25(b) requires and the file CI already checks against the committed
-     * bytes (§1.71). Where a project contributes several files, the [AttributionComponent.note]
+     * record (b) requires and the file CI already checks against the committed
+     * bytes. Where a project contributes several files, the [AttributionComponent.note]
      * says so.
      */
     private val bundled: List<AttributionComponent> = listOf(
@@ -448,7 +448,7 @@ object AttributionCatalog {
      * The `ic_custom_*` set is material-symbols path data extracted from the IconSvg
      * collection and baked into `res/drawable/`, so the glyphs Linexa draws are covered
      * by the icon pack's license, not merely by "the Material icon set" that Compose
-     * bundles (§1.130). Every one of the 28 `ic_custom_*` drawables comes from here.
+     * bundles. Every one of the 28 `ic_custom_*` drawables comes from here.
      *
      * The `ic_distro_*` set is the distribution's *own* logo artwork (official
      * brand marks via the IconSvg library's logos/ collection), with Devicon

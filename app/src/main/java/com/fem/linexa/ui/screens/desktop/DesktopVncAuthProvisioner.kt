@@ -147,7 +147,7 @@ internal object DesktopVncAuthProvisioner {
     }
 
     /**
-     * Phase 07 (OPT-SEC-004, Step B2) + finding 007: whether a start with
+     *  + finding 007: whether a start with
      * `-SecurityTypes None` must be REFUSED outright.
      *
      * Android has no per-app loopback isolation: `-localhost yes` does not
@@ -207,7 +207,7 @@ internal object DesktopVncAuthProvisioner {
     ): Boolean = password.isEmpty() && !unreadable && !allowUnauthenticated
 
     /**
-     * Phase 07 (OPT-SEC-004, Step B3): the guest command that lists the
+     * the guest command that lists the
      * host's TCP LISTEN sockets, so the ACTUAL bind address of a started Xvnc
      * can be verified instead of assumed.
      *
@@ -246,7 +246,7 @@ internal object DesktopVncAuthProvisioner {
     }
 
     /**
-     * Phase 07 (OPT-SEC-004, Step B3) + finding 016: classify a listener
+     *  + finding 016: classify a listener
      * listing ([BIND_PROBE_COMMAND]'s output) as [LoopbackProof.Verified],
      * [LoopbackProof.Violation] or [LoopbackProof.Unverified].
      *

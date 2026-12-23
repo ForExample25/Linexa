@@ -6,8 +6,8 @@ package com.fem.linexa.domain.whatsnew
  *
  * Adding a release is a single entry appended to [entries] whose [ReleaseNotes.versionCode]
  * matches the `versionCode` in `app/build.gradle.kts`. Nothing else in the feature
- * needs touching: the card, the decision rule and the persistence are all
- * version-agnostic and read whatever this catalog says.
+ * needs touching: the Settings What's New list is version-agnostic and reads
+ * whatever this catalog says.
  *
  * Why a compiled Kotlin object rather than an asset (JSON/YAML) or a string resource
  * array. The changelog ships *with* the build it describes — it can never be out of
@@ -35,8 +35,9 @@ object ReleaseNotesCatalog {
      * changelog and appending is the natural edit.
      *
      * The published 0.1.0-beta artifact used `versionCode = 1` (the historical
-     * literal); 0.2.0 uses the pinned `1002` from `app/build.gradle.kts`.
-     * `ReleaseNotesCatalogTest` enforces the match for the running release build.
+     * literal); 0.2.0 used the pinned `1002` and 0.3.0 uses `1003` from
+     * `app/build.gradle.kts`. `ReleaseNotesCatalogTest` enforces the match for
+     * the running release build.
      */
     val entries: List<ReleaseNotes> = listOf(
         ReleaseNotes(
@@ -152,8 +153,9 @@ object ReleaseNotesCatalog {
                 ReleaseChange(
                     ChangeCategory.PERFORMANCE,
                     "Release builds now use R8 code shrinking, optimization, and " +
-                        "resource shrinking. The 0.2.0 APK is 13.5 MB versus " +
-                        "57.3 MB for 0.1.0 — 76% smaller."
+                        "resource shrinking. The recorded 0.2.0 release APK is " +
+                        "15.9 MB (15,859,505 bytes) versus 57.3 MB for 0.1.0 — " +
+                        "about 72% smaller."
                 ),
                 ReleaseChange(
                     ChangeCategory.PERFORMANCE,
@@ -164,6 +166,149 @@ object ReleaseNotesCatalog {
                     ChangeCategory.CHANGED,
                     "Linexa's own source is now consistently published under " +
                         "GPL-3.0-only; bundled components keep their own licenses."
+                )
+            )
+        ),
+        ReleaseNotes(
+            versionCode = 1003,
+            versionName = "0.3.0",
+            releaseDate = "2026-12-23",
+            isBeta = false,
+            summary = "The first stable release: a redesigned RootFS and app " +
+                "launcher, two complete design styles, eleven interface " +
+                "languages, and the guided first-run introduction.",
+            changes = listOf(
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Redesigned RootFS setup with a remote distribution catalog, " +
+                        "guided and manual install paths, multi-release entries, " +
+                        "clearer download progress, and a safer fail-closed " +
+                        "installability check."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Expanded app details for catalog applications: metadata, " +
+                        "prerequisites, install and update progress, logs, run " +
+                        "settings, installed-version checks, pending operation " +
+                        "recovery, and an AI-agent security warning."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Two complete design styles: Prompt Native (the new default) " +
+                        "and Haven Evolved, switchable instantly and independently " +
+                        "from light/dark mode and accent color."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Interface translations for eleven languages: English, " +
+                        "Persian, Simplified Chinese, Hindi, Russian, Arabic, " +
+                        "German, French, Spanish, Portuguese and Japanese, with a " +
+                        "per-app language selector and right-to-left layouts."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "A guided first-run introduction that presents the core " +
+                        "workflow and offers guided setup or manual RootFS import."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Workspace access profiles and a Permissions & Integrations " +
+                        "panel that explains and controls optional capabilities, " +
+                        "including shared-storage, clipboard and URL-opening " +
+                        "bridges."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "A safer guest URL bridge: http(s) links opened by workspaces " +
+                        "are validated by the host before the default browser is " +
+                        "launched, with a bounded queue and per-workspace rate limit."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Improved file manager transfers, editor text handling, " +
+                        "archive checks, and terminal window lifecycle behavior."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "App tiles now have a compact long-press menu: installed " +
+                        "apps offer Pin/Unpin and Uninstall, uninstalled apps " +
+                        "offer Pin/Unpin, and in-flight operations show only " +
+                        "progress. Status pills on completion cards sit below " +
+                        "the title so distro names are not squeezed."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "In-app updates now require a published file size and SHA-256 " +
+                        "digest before downloading, verify the package, signing " +
+                        "certificate, size, hash and release version before " +
+                        "handoff, and re-check the stored APK before installation."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "Desktop smooth mode: scale the VNC framebuffer to 100%, 75% " +
+                        "or 67% uniformly while preserving aspect ratio and DPI, " +
+                        "and optionally request 16-bit RGB565 frames to halve " +
+                        "wire and bitmap size. The default stays 1:1 / 32-bit."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "VNC desktop responsiveness: keyboard, pointer and wheel " +
+                        "writes share one serialized IO lane, frames stream " +
+                        "directly into the surface, Raw wire buffers are reused " +
+                        "with length-aware reads, decoding is batched, and " +
+                        "update requests pause while backgrounded without " +
+                        "closing the connection."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "Desktop preset setup: first-run XFCE starts disable the " +
+                        "compositor only when no user setting exists, and APT " +
+                        "desktop presets install explicit packages with " +
+                        "--no-install-recommends, no translation indexes, and " +
+                        "unsafe-io limited to the initial install."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "Lower background load and memory use: download and import " +
+                        "progress is persisted less often, background file-watching " +
+                        "backs off when idle, and workspace status collection does " +
+                        "less repeated work."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "The file manager asks about replacing files only when an import " +
+                        "would actually collide, and the install wizard header shows " +
+                        "the current step and failure state clearly."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "Clearer terminal keyboard toggle icon and a bottom tab strip " +
+                        "that matches the rest of the navigation."
+                ),
+                ReleaseChange(
+                    ChangeCategory.FIXED,
+                    "Updated a bundled library to address a denial-of-service " +
+                        "issue in long-input handling (commons-lang3 3.18.0)."
+                ),
+                ReleaseChange(
+                    ChangeCategory.FIXED,
+                    "Alpine package installs are now detected correctly when a " +
+                        "package name is provided by another installed package, " +
+                        "and the installed package list no longer comes back empty " +
+                        "on older apk-tools."
+                ),
+                ReleaseChange(
+                    ChangeCategory.FIXED,
+                    "Stopped workspace audio pumps no longer stay parked in a " +
+                        "blocking FIFO open, and the management terminal's Close " +
+                        "action now ends its host shell and releases its PTY " +
+                        "while Minimize keeps it running."
+                ),
+                ReleaseChange(
+                    ChangeCategory.FIXED,
+                    "Hardened runtime teardown, rootfs writes, archive validation " +
+                        "and temporary-file cleanup so failures are reported " +
+                        "instead of being treated as success."
                 )
             )
         )
@@ -183,8 +328,7 @@ object ReleaseNotesCatalog {
         entries.firstOrNull { it.versionCode == versionCode }
 
     /**
-     * Releases older than [versionCode], newest first — the "Previous releases"
-     * section of the expanded What's New card.
+     * Releases older than [versionCode], newest first.
      *
      * Entries without content are omitted, and the running release is excluded even
      * if a malformed catalog listed it twice. The result is a display list, not a

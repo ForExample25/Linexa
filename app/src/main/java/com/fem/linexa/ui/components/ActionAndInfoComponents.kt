@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.components
 
+import com.fem.linexa.ui.components.haven.havenChipShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,7 +27,7 @@ fun AccentLavenderFabColors() = ButtonDefaults.buttonColors(
 fun StatusChip(text: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(50)),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, havenChipShape()),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),

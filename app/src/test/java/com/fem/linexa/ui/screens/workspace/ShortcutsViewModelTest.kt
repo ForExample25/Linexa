@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.screens.workspace
 
+import com.fem.linexa.test.support.FakeSettingsRepository
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
 import com.fem.linexa.data.Shortcut
 import com.fem.linexa.domain.terminal.TerminalWindowIdentityRegistry
@@ -39,7 +40,7 @@ import org.mockito.ArgumentMatchers.anyString
 import org.mockito.Mockito
 
 /**
- * UI/UX Phase 5C (corrected) — [ShortcutsViewModel]'s two execution paths.
+ * UI/UX — [ShortcutsViewModel]'s two execution paths.
  *
  * The requirement being pinned here is that tapping a leaf command **creates a
  * new terminal session and runs the command in it**, rather than executing inside
@@ -50,7 +51,7 @@ import org.mockito.Mockito
  *
  * Tested against a real [RuntimeBinder] + [WorkspaceTerminalManager] over a
  * recording [ContainerRuntime] (the same harness shape as
- * `TerminalsViewModelTest`), so the §9.1 id allocator and the manager's session
+ * `TerminalsViewModelTest`), so the id allocator and the manager's session
  * registration are the real ones — the point of the change is that it reuses that
  * infrastructure instead of starting a second one.
  */
@@ -67,7 +68,9 @@ class ShortcutsViewModelTest {
         dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
         runtime = RecordingContainerRuntime()
-        manager = WorkspaceTerminalManager(runtime, RuntimeTrace())
+        manager = WorkspaceTerminalManager(runtime, RuntimeTrace(), FakeSettingsRepository())
+        // Part 15/16: creating a terminal requires a live workspace session.
+        runBlocking { manager.beginWorkspaceSession(WORKSPACE) }
         val fileManager = Mockito.mock(WorkspaceFileManager::class.java)
         Mockito.`when`(fileManager.getRootfsPath(anyString())).thenReturn(File("/tmp/rootfs"))
         binder = RuntimeBinder(
@@ -227,8 +230,8 @@ class ShortcutsViewModelTest {
     @Test
     fun aMultiLineCommandIsRefusedRatherThanWrittenToAShell() = runBlocking {
         // Both metadata paths already guarantee single-line commands so a card can
-        // show the whole thing before the user consents (§1.120(c) rejects the
-        // entry, §1.122 skips the leaf). Re-checked at the point of use because
+        // show the whole thing before the user consents ((c) rejects the
+        // entry, skips the leaf). Re-checked at the point of use because
         // here an embedded newline would be a *second command* the card never
         // displayed.
         val vm = attached()
@@ -530,7 +533,7 @@ class ShortcutsViewModelTest {
 
     @Test
     fun detachingClearsStateWithoutClosingAnySession() = runBlocking {
-        // §11 matrix: a screen's lifecycle is not a session's. The command the
+        //  matrix: a screen's lifecycle is not a session's. The command the
         // user launched must keep running after they leave the tab.
         val vm = attached()
         vm.launch(shortcut())

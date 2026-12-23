@@ -26,7 +26,7 @@ import org.junit.Test
 import org.mockito.Mockito
 
 /**
- * Phase 05 (OPT-DATA-001/002): the row mutations are serialized AND their
+ * the row mutations are serialized AND their
  * read-modify-writes are atomic.
  *
  * The interleaving that used to lose updates is reproduced deterministically

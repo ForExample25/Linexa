@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 — JVM tests for automatic package-manager detection.
+ * JVM tests for automatic package-manager detection.
  *
  * Pin the `command -v` probe → key mapping, the multi-manager precedence via
  * /etc/os-release, and the fail-closed behavior when nothing is found.
@@ -112,7 +112,7 @@ class PackageManagerDetectorTest {
         ))
     }
 
-    // ── §1.118: declared-type confirmation ──────────────────────────────
+    // declared-type confirmation ──────────────────────────────
 
     @Test
     fun everySupportedKeyMapsBackToTheBinaryTheProbeLooksFor() {

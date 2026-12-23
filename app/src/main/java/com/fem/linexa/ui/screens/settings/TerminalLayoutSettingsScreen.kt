@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.screens.settings
 
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,11 +36,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
 import com.fem.linexa.R
 import com.fem.linexa.domain.settings.RecentSessionsLayout
 import com.fem.linexa.domain.terminal.TerminalOverviewMetrics
 import com.fem.linexa.ui.components.haven.LocalHavenMotions
+import com.fem.linexa.ui.settings.AppSettingsState
+import com.fem.linexa.ui.settings.rememberAppSettingsState
 import com.fem.linexa.ui.theme.haven.HavenDim
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
@@ -56,10 +58,10 @@ import com.fem.linexa.ui.theme.haven.HavenType
 @Composable
 fun TerminalLayoutSettingsScreen(
     onBack: () -> Unit,
-    viewModel: GlobalSettingsViewModel = hiltViewModel()
+    appSettings: AppSettingsState = rememberAppSettingsState()
 ) {
     val h = HavenTheme.colors
-    val selected by viewModel.recentSessionsLayout.collectAsState()
+    val selected by appSettings.recentSessionsLayout.collectAsState()
 
     TerminalSettingsPage(
         title = stringResource(R.string.terminal_layout_title),
@@ -76,7 +78,7 @@ fun TerminalLayoutSettingsScreen(
             LayoutChoiceCard(
                 layout = RecentSessionsLayout.VERTICAL,
                 isSelected = selected == RecentSessionsLayout.VERTICAL,
-                onSelect = { viewModel.setRecentSessionsLayout(RecentSessionsLayout.VERTICAL) },
+                onSelect = { appSettings.setRecentSessionsLayout(RecentSessionsLayout.VERTICAL) },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -84,7 +86,7 @@ fun TerminalLayoutSettingsScreen(
             LayoutChoiceCard(
                 layout = RecentSessionsLayout.HORIZONTAL,
                 isSelected = selected == RecentSessionsLayout.HORIZONTAL,
-                onSelect = { viewModel.setRecentSessionsLayout(RecentSessionsLayout.HORIZONTAL) },
+                onSelect = { appSettings.setRecentSessionsLayout(RecentSessionsLayout.HORIZONTAL) },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
@@ -135,7 +137,7 @@ private fun LayoutChoiceCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(168.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 14.dp)))
                 .background(h.bg)
                 .padding(10.dp)
         ) {
@@ -275,7 +277,7 @@ private fun MiniSessionCard(
     active: Boolean = false
 ) {
     val h = HavenTheme.colors
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 7.dp))
     // This card never reads the box constraints; BoxWithConstraints only made
     // the scope available and paid for the subcomposition it enables.
     Box(modifier = modifier) {

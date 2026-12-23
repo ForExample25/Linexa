@@ -10,13 +10,13 @@ import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * 10B (OPT-TEST-002) smoke row 6 — the only device-only row: a real PRoot
+ * 10B smoke row 6 — the only device-only row: a real PRoot
  * workspace start. Deliberately gated twice so the suite stays safe on any
  * device:
  *
  * 1. Assumption gates (named, so the run report shows WHY it skipped):
  *    an `arm64-v8a` device AND the bundled PRoot loader jniLib
- *    (`lib__bin__loader__.so`, the §1.47 vendored loader that
+ *  (`lib__bin__loader__.so`, the vendored loader that
  *    [BootstrapManager] wires into `PROOT_LOADER`).
  * 2. A fixture gate: a workspace directory under the app's
  *    `files/workspaces/` carrying a `.linexa-smoke-fixture` marker is the

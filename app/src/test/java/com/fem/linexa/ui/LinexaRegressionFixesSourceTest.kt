@@ -157,15 +157,21 @@ class LinexaRegressionFixesSourceTest {
             "taps get the shared press feedback",
             nav.contains("havenPressScale(interactionSource, pressedScale = 0.96f)")
         )
-        assertTrue(
-            "the bar keeps its hairline separation",
+        assertFalse(
+            "concept `#nav` has no divider: the bar sits on the page background",
             nav.contains("drawLine(")
         )
+        // Slice to the next declaration so the 68x34 assertions cannot be
+        // satisfied by some later modifier in the file.
         val pill = chrome.substringAfter("private fun Modifier.navSelectionPill")
-            .substringBefore("private data class NavItem")
+            .substringBefore("data class NavItem")
         assertTrue(
-            "the selection capsule is inset instead of filling the cell",
-            pill.contains("val insetX") && pill.contains("val insetY")
+            "the selection capsule is the concept's 68x34 chip",
+            pill.contains("68.dp.toPx()") && pill.contains("34.dp.toPx()")
+        )
+        assertTrue(
+            "the capsule is centered inside its tab, not stretched across the cell",
+            pill.contains("(cell - pillWidth) / 2f")
         )
     }
 

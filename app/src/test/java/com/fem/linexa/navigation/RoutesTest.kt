@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * F-030 — every route argument must round-trip through its builder.
+ * every route argument must round-trip through its builder.
  *
  * The audit found raw interpolation in `Routes.workspace` and manual
  * `Uri.encode` in some builders but not others, so an id containing `/`, `?`,
@@ -40,6 +40,26 @@ class RoutesTest {
     }
 
     @Test
+    fun `a command target round-trips with the optional arguments`() {
+        assertEquals(
+            "workspace/ws-1?open=files",
+            Routes.workspace("ws-1", openTarget = "files")
+        )
+        assertEquals(
+            "workspace/ws-1?terminalId=t-1&open=term",
+            Routes.workspace("ws-1", terminalId = "t-1", openTarget = "term")
+        )
+        assertEquals(
+            "workspace/ws-1?terminalId=t-1",
+            Routes.workspace("ws-1", terminalId = "t-1")
+        )
+        assertEquals(
+            "files",
+            decode(Routes.workspace("ws-1", openTarget = "files").substringAfter("open="))
+        )
+    }
+
+    @Test
     fun `install distro round-trips`() {
         val distro = "ubuntu 24.04/arm64"
 
@@ -64,7 +84,10 @@ class RoutesTest {
 
     @Test
     fun `the route pattern keeps its placeholders`() {
-        assertEquals("workspace/{workspaceId}?terminalId={terminalId}", Routes.WORKSPACE)
+        assertEquals(
+            "workspace/{workspaceId}?terminalId={terminalId}&open={open}",
+            Routes.WORKSPACE
+        )
         assertEquals(
             "install?distroId={distroId}&uri={uri}&name={name}&version={version}",
             Routes.INSTALL

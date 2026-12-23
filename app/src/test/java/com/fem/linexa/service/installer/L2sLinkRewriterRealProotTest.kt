@@ -13,13 +13,13 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.168 — keeps [L2sExtraction] honest: the artifact shape the unit tests are
+ * keeps [L2sExtraction] honest: the artifact shape the unit tests are
  * written against must be the shape a real `proot --link2symlink tar` produces.
  *
  * [L2sLinkRewriterTest] necessarily emulates the extraction, because `src/test`
  * has neither an aarch64 `libproot.so` nor an Android runtime. That emulation is
  * a claim about production behaviour, and an unchecked claim is how a test suite
- * ends up passing against a shape that no longer exists — the §1.19 defect class
+ * ends up passing against a shape that no longer exists — the defect class
  * this project keeps running into.
  *
  * So this test runs the real thing whenever the host happens to have `proot` and

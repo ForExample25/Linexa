@@ -8,6 +8,9 @@ package com.fem.linexa.domain.terminal
  *    session: there is deliberately no decision to make, so nothing here.
  *  - Close (×) ends one terminal; the user only leaves the terminal screen when
  *    that terminal was the last open window.
+ *  - Entry never routes through Recent Sessions: the workspace Terminal action
+ *    restores a live window or creates one through [TerminalsViewModel]'s
+ *    guarded create path, so the desktop is the entry surface.
  */
 object TerminalChromePolicy {
 

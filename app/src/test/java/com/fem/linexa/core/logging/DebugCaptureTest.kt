@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 7 — the capture flag itself.
+ * UI/UX — the capture flag itself.
  *
  * Small, but the two properties asserted here are the ones the whole phase rests
  * on, and both are the kind of thing that would silently regress: the default must
@@ -53,7 +53,7 @@ class DebugCaptureTest {
     fun everyReaderObservesOneFlag() {
         // Stated as a test because the alternative design — a flag per subsystem —
         // compiles and passes every other test while leaving the app in the state
-        // Phase 7 forbids: half of it still capturing after the toggle is off.
+        //  forbids: half of it still capturing after the toggle is off.
         DebugCapture.setEnabled(true)
         val asSeenByTheSink = DebugCapture.isEnabled()
         val asSeenByTheTrace = DebugCapture.isEnabled()

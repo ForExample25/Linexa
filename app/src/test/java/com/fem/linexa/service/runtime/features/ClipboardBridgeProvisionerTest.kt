@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.112: [ClipboardBridgeProvisioner] — the pure half of the Clipboard feature.
+ * [ClipboardBridgeProvisioner] — the pure half of the Clipboard feature.
  *
  * Three things are pinned here. First the *contract with the guest*: the shims'
  * shape (POSIX-only, write-then-rename, never failing the caller) and the raw
@@ -124,7 +124,7 @@ class ClipboardBridgeProvisionerTest {
 
     @Test
     fun theBridgeLivesInsideTheRootfsSoNoBindMountOrSocketIsNeeded() {
-        // The whole security story of §1.111/§1.112: the guest's only capability
+        // The whole security story of: the guest's only capability
         // is files in one directory, reachable by the host with no extra mount.
         assertTrue(ClipboardBridgeProvisioner.OUT_GUEST_DIR.startsWith(ClipboardBridgeProvisioner.BRIDGE_GUEST_DIR))
         assertTrue(ClipboardBridgeProvisioner.IN_GUEST_DIR.startsWith(ClipboardBridgeProvisioner.BRIDGE_GUEST_DIR))
@@ -151,7 +151,7 @@ class ClipboardBridgeProvisionerTest {
 
     @Test
     fun theInstallCommandInterpolatesNoUserSuppliedString() {
-        // §1.14: every byte of this command comes from constants this object
+        // every byte of this command comes from constants this object
         // owns. Nothing derived from a workspace name, a path or guest output.
         val command = ClipboardBridgeProvisioner.installCommand()
         // A Kotlin null that slipped into an interpolation would appear as the
@@ -368,7 +368,7 @@ class ClipboardBridgeProvisionerTest {
         assertNull(ClipboardBridgeProvisioner.decodeRecord("   \n\t  ".toByteArray()))
     }
 
-    // ── guest → host sanitization (§1.14) ──
+    // ── guest → host sanitization ──
 
     @Test
     fun controlCharactersAreStrippedOnTheWayToTheHostClipboard() {

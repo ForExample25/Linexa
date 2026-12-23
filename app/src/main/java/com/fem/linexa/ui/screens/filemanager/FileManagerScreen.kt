@@ -3,6 +3,7 @@ package com.fem.linexa.ui.screens.filemanager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -10,23 +11,29 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,11 +42,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -49,74 +60,99 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.fem.linexa.ui.components.haven.ItemPhase
-import com.fem.linexa.ui.components.haven.motionItem
-import com.fem.linexa.ui.components.haven.rememberEnteringKeys
+import androidx.compose.ui.unit.sp
 import com.fem.linexa.R
 import com.fem.linexa.core.format.FileSizeFormatter
 import com.fem.linexa.domain.filemanager.FileInfo
+import com.fem.linexa.domain.filemanager.transfer.CollisionPolicy
 import com.fem.linexa.domain.resource.WorkspaceStorage
+import com.fem.linexa.service.runtime.container.WorkspaceHomeLayout
+import com.fem.linexa.service.transfer.FileTransferEngine
 import com.fem.linexa.ui.components.haven.HButton
 import com.fem.linexa.ui.components.haven.HCard
 import com.fem.linexa.ui.components.haven.HChevron
 import com.fem.linexa.ui.components.haven.HChip
-import com.fem.linexa.ui.components.haven.HCrumbs
 import com.fem.linexa.ui.components.haven.HDialog
 import com.fem.linexa.ui.components.haven.HEmpty
 import com.fem.linexa.ui.components.haven.HError
 import com.fem.linexa.ui.components.haven.HField
 import com.fem.linexa.ui.components.haven.HHairline
-import com.fem.linexa.ui.components.haven.HavenScreen
 import com.fem.linexa.ui.components.haven.HIconCircle
+import com.fem.linexa.ui.components.haven.havenShape
 import com.fem.linexa.ui.components.haven.HIconGhost
 import com.fem.linexa.ui.components.haven.HLoading
 import com.fem.linexa.ui.components.haven.HMenu
 import com.fem.linexa.ui.components.haven.HMenuItem
-import com.fem.linexa.ui.components.haven.HRow
 import com.fem.linexa.ui.components.haven.HRic
+import com.fem.linexa.ui.components.haven.HRow
+import com.fem.linexa.ui.components.haven.HSearchMorphBar
+import com.fem.linexa.ui.components.haven.HSectionHeader
 import com.fem.linexa.ui.components.haven.HSheet
 import com.fem.linexa.ui.components.haven.HSpinner
 import com.fem.linexa.ui.components.haven.HStorageBar
 import com.fem.linexa.ui.components.haven.HSubHeader
-import com.fem.linexa.ui.theme.haven.HavenDim
 import com.fem.linexa.ui.components.haven.HavenButtonSize
 import com.fem.linexa.ui.components.haven.HavenButtonVariant
-import com.fem.linexa.service.runtime.container.WorkspaceHomeLayout
+import com.fem.linexa.ui.components.haven.HavenScreen
+import com.fem.linexa.ui.components.haven.ItemPhase
+import com.fem.linexa.ui.components.haven.LocalHavenMotions
+import com.fem.linexa.ui.components.haven.havenChipShape
+import com.fem.linexa.ui.components.haven.motionItem
+import com.fem.linexa.ui.components.haven.rememberEnteringKeys
+import com.fem.linexa.ui.i18n.EmbeddedLinuxSurface
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.HavenScript
+import com.fem.linexa.ui.theme.haven.HavenStyle
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
+import com.fem.linexa.ui.theme.haven.ShapeRole
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 /**
- * File Manager — HAVEN (concept frame `fr-files`).
+ * File Manager — concept A shell (2026-12 visual pass).
  *
- * Chrome is the sub-screen header (back circle + title + workspace subtitle +
- * refresh / import / paste circle actions), concept `.crumbs` for the path,
- * and one tight [HCard] whose [HRow]s carry every entry. Issue #10
- * (2026-09-04): ONE floating plus button owns creation — tapping it expands
- * "New Folder"/"New File" options above it — and long-pressing an entry opens
- * the ZArchiver-style bottom action sheet, so rows carry no action buttons.
- * Operation feedback renders as a Haven toast pill.
+ * Two surfaces inside one screen:
+ *
+ *  - Screen A, the OVERVIEW ([showOverview]): a "Files" page header, the two
+ *    storage cards, a two-column shortcut grid (Linux places + Android phone
+ *    folders) and one compact import card.
+ *  - Screen B, a DIRECTORY: a search-morphing header, optional search filter
+ *    chips, the detail/compact/grid list, a floating view & sort panel, a
+ *    selection or clipboard dock, and a plus button with a horizontal speed
+ *    dial for creation + import.
+ *
+ * The overview is gated by explicit [FileManagerScreenState.showOverview]
+ * state, never by `currentPath == "/"` — "/" is a real navigable listing.
  *
  * Logic is untouched: same [FileManagerViewModel] wiring, same SAF launchers,
- * same BackHandler contract (back closes the in-place file viewer first).
+ * same BackHandler contract (back closes the in-place file viewer first, then
+ * search, then a floating panel, then selection, then goes up a directory).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -126,7 +162,7 @@ fun FileManagerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    // Phase 08 (audit OPT-PERF-001): ONE consolidated state collected once,
+    // ONE consolidated state collected once,
     // replacing 17 root-level `collectAsState()` subscriptions (one of them,
     // `mode`, was collected but never read anywhere in this file — the
     // browser mode drives ViewModel behavior, not this screen) plus 2 more
@@ -141,15 +177,25 @@ fun FileManagerScreen(
     // paint a wrong path: the flow starts at the normal-user default and only
     // changes once the resolved account arrives.
     val homes by viewModel.homes.collectAsState()
+    // Binary-transfer state and preview payloads are collected separately on
+    // purpose: they keep updating while this screen is not composed (a
+    // transfer outlives navigation), and folding them into the 19-flow
+    // snapshot would make every 100 ms progress tick recompose the list.
+    val transferState by viewModel.transferState.collectAsState()
+    val previewImage by viewModel.previewImage.collectAsState()
+    val previewNotice by viewModel.previewNotice.collectAsState()
     val uiState = state.uiState
     val currentPath = state.currentPath
     val androidStorage = state.androidStorage
-    var androidPlaces by androidx.compose.runtime.remember { mutableStateOf<List<com.fem.linexa.ui.screens.filemanager.FileManagerViewModel.AndroidPlace>>(emptyList()) }
+    var androidPlaces by remember { mutableStateOf<List<FileManagerViewModel.AndroidPlace>>(emptyList()) }
     val showOverview = state.showOverview
+    // Bumped by the overview refresh action so the Android folder list (which
+    // only changes on a real permission/volume change) is re-read on demand.
+    var overviewRefresh by remember { mutableStateOf(0) }
     // The overview owns the Android folder list and the StatFs reading: load
     // both whenever it is shown (they were previously only loaded after the
     // user had already switched to Android mode — i.e. never visible here).
-    LaunchedEffect(showOverview) {
+    LaunchedEffect(showOverview, overviewRefresh) {
         if (showOverview) {
             androidPlaces = viewModel.androidPlaces()
             viewModel.refreshAndroidStorage()
@@ -160,11 +206,9 @@ fun FileManagerScreen(
     // Entrance motion for rows that appear within one directory. The scope is
     // the current path: navigating folders swaps the whole list with no
     // enter/leave (that is navigation, not an edit of the collection).
-    val fileMotions = com.fem.linexa.ui.components.haven.LocalHavenMotions.current
-    val fileEntering = rememberEnteringKeys(visibleFiles, scope = currentPath) { it.path }
+    val fileMotions = LocalHavenMotions.current
     val searchQuery = state.searchQuery
     val sort = state.sort
-    val breadcrumbs = state.breadcrumbs
     val operationMessage = state.operationMessage
     val viewingFile = state.viewingFile
     val fileContent = state.fileContent
@@ -173,7 +217,85 @@ fun FileManagerScreen(
     val selectedPaths = state.selectedPaths
     val editorState = state.editorState
     val inspectedFile = state.inspectedFile
-    val pendingFirst = pendingTransfer?.first
+
+    // ── Concept A locals (UI shell only; no ViewModel behavior) ──────────
+    // View mode, hidden-file visibility, the active search quick-filter, the
+    // view & sort panel and the plus speed dial are presentation state. They
+    // intentionally do not survive leaving the screen, but the search field's
+    // open state does survive rotation (it is a rememberSaveable primitive).
+    var viewMode by remember { mutableStateOf(FileViewMode.DETAILED) }
+    var showHidden by remember { mutableStateOf(false) }
+    var quickFilter by remember { mutableStateOf(FileQuickFilter.ALL) }
+    var viewPanelOpen by remember { mutableStateOf(false) }
+    var createDialOpen by remember { mutableStateOf(false) }
+    // Two-step delete in the selection dock: the first tap arms, the second
+    // performs. Any selection change disarms it (see the effect below).
+    var deleteArmed by remember { mutableStateOf(false) }
+    var searchActive by rememberSaveable { mutableStateOf(searchQuery.isNotBlank()) }
+    val selectionMode = selectedPaths.isNotEmpty()
+    // Selection and the search field are mutually exclusive chrome: while
+    // something is selected the header belongs to the selection, so search is
+    // forced closed (its query is kept until the user clears it).
+    val searchOpen = searchActive && !selectionMode
+
+    // A different directory is a new browsing context: close the transient
+    // chrome the previous folder owned. The comparison against the remembered
+    // path keeps a rotation-restored search field open when the path did not
+    // actually change.
+    var lastVisitedPath by rememberSaveable { mutableStateOf(currentPath) }
+    LaunchedEffect(currentPath) {
+        if (lastVisitedPath != currentPath) {
+            lastVisitedPath = currentPath
+            searchActive = false
+            quickFilter = FileQuickFilter.ALL
+            deleteArmed = false
+            createDialOpen = false
+            viewPanelOpen = false
+        }
+    }
+    LaunchedEffect(showOverview) {
+        createDialOpen = false
+        viewPanelOpen = false
+    }
+    LaunchedEffect(selectedPaths.size) { deleteArmed = false }
+    LaunchedEffect(selectionMode) { if (selectionMode) searchActive = false }
+    // The displayed projection: hidden-file and quick-filter rules apply only
+    // to the rendered list, never to the ViewModel's visibleFiles source.
+    val displayFiles = remember(visibleFiles, quickFilter, showHidden) {
+        visibleFiles.filter { fileInfo ->
+            (showHidden || !fileInfo.name.startsWith('.')) &&
+                quickFilter.matches(fileInfo)
+        }
+    }
+    // The quick filters are part of the search chrome: when the field closes,
+    // the next search starts from All instead of inheriting the last chip.
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen) quickFilter = FileQuickFilter.ALL
+    }
+    val fileEntering = rememberEnteringKeys(displayFiles, scope = currentPath) { it.path }
+    // One resolver for tap semantics shared by the detail, compact and grid
+    // layouts: selecting toggles, folders navigate, editable files edit, the
+    // rest open the viewer.
+    val openEntry: (FileInfo) -> Unit = { fileInfo ->
+        if (selectionMode) {
+            viewModel.toggleSelection(fileInfo)
+        } else if (fileInfo.isDirectory) {
+            viewModel.navigateTo(fileInfo.path)
+        } else if (FileTypes.isEditable(fileInfo.name)) {
+            viewModel.editFile(fileInfo)
+        } else {
+            viewModel.viewFile(fileInfo)
+        }
+    }
+    // One refresh action for both surfaces: the listing (directory), the two
+    // storage readings and the Android folder list.
+    val refreshEverything: () -> Unit = {
+        if (!showOverview) viewModel.navigateTo(currentPath, force = true)
+        viewModel.refreshStorage()
+        viewModel.refreshAndroidStorage()
+        overviewRefresh++
+    }
+
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateFileDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf<FileInfo?>(null) }
@@ -181,7 +303,7 @@ fun FileManagerScreen(
     // Issue #10 (2026-09-04): ZArchiver-style interaction — long-pressing an
     // entry opens THIS bottom action sheet instead of per-row action buttons.
     var actionSheetFile by remember { mutableStateOf<FileInfo?>(null) }
-    // §1.115: the entry whose export destination is being picked. SAF returns
+    // the entry whose export destination is being picked. SAF returns
     // only a Uri, so the target has to be remembered across the launcher.
     var exportTarget by remember { mutableStateOf<FileInfo?>(null) }
     // HAVEN: the kit has no snackbar host, so the operation message renders as
@@ -189,17 +311,76 @@ fun FileManagerScreen(
     // exit animation after the ViewModel clears the message.
     var toastLine by remember { mutableStateOf<String?>(null) }
 
+    // 2026-12 overhaul: ONE picker for any number of files, plus a tree picker
+    // for whole folders. File names/sizes come from the providers themselves;
+    // nothing is inferred from the URI or the extension.
+    var pendingImportUris by remember { mutableStateOf<List<Uri>?>(null) }
+    var pendingImportTree by remember { mutableStateOf<Uri?>(null) }
+    // The policy dialog is only for real collisions. Until the destination
+    // check proves one exists, the picker result stays pending without
+    // showing the dialog; a clean import starts straight away.
+    var pendingImportNeedsPolicy by remember { mutableStateOf(false) }
+
     val importLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNullOrEmpty()) return@rememberLauncherForActivityResult
+        if (viewModel.importDestination() == null) {
+            Toast.makeText(context, R.string.file_manager_import_android_disabled, Toast.LENGTH_LONG)
+                .show()
+            return@rememberLauncherForActivityResult
+        }
+        pendingImportNeedsPolicy = false
+        pendingImportTree = null
+        pendingImportUris = uris
+    }
+
+    val folderImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
-        if (uri != null) {
-            val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else "imported_file"
-            } ?: "imported_file"
-            viewModel.importFile(uri, fileName, context.contentResolver)
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (viewModel.importDestination() == null) {
+            Toast.makeText(context, R.string.file_manager_import_android_disabled, Toast.LENGTH_LONG)
+                .show()
+            return@rememberLauncherForActivityResult
+        }
+        pendingImportNeedsPolicy = false
+        pendingImportUris = null
+        pendingImportTree = uri
+    }
+
+    // Decide whether the picked import actually conflicts with the
+    // destination before asking for a collision policy. Most imports have no
+    // collision and must start immediately instead of showing a misleading
+    // "File already exists" dialog.
+    LaunchedEffect(pendingImportUris, pendingImportTree) {
+        val files = pendingImportUris
+        val tree = pendingImportTree
+        if (files == null && tree == null) return@LaunchedEffect
+        val collides = runCatching {
+            viewModel.hasImportCollision(files.orEmpty(), tree)
+        }.getOrDefault(false)
+        if (collides) {
+            pendingImportNeedsPolicy = true
+        } else {
+            val started = if (tree != null) {
+                viewModel.startFolderImport(tree, CollisionPolicy.KEEP_BOTH)
+            } else {
+                viewModel.startImport(files.orEmpty(), CollisionPolicy.KEEP_BOTH)
+            }
+            pendingImportUris = null
+            pendingImportTree = null
+            if (!started) {
+                Toast.makeText(
+                    context,
+                    R.string.file_manager_transfer_failed,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
+
+    LaunchedEffect(workspaceName) { viewModel.setWorkspaceLabel(workspaceName) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
@@ -207,7 +388,7 @@ fun FileManagerScreen(
         val target = exportTarget
         exportTarget = null
         if (uri != null && target != null) {
-            viewModel.exportFile(target, uri, context.contentResolver)
+            viewModel.exportFileTo(target, uri)
         }
     }
 
@@ -220,7 +401,7 @@ fun FileManagerScreen(
         }
     }
 
-    // §1.115 + Phase 7 consistency pass: system back must agree with the header
+    //  + consistency pass: system back must agree with the header
     // back circle. Before this BackHandler, system back bypassed closeFileViewer,
     // popped the FILE_MANAGER entry, and the next re-entry landed back inside the
     // file viewer because viewingFile was still set (the ViewModel is scoped to the
@@ -277,12 +458,20 @@ fun FileManagerScreen(
                     // The subtitle is the mono `path · size` line: the size is
                     // derived from the loaded content, so it appears only once
                     // the text is actually in memory.
-                    val viewerSubtitle = remember(viewerPath, fileContent) {
+                    val viewerSubtitle = remember(viewerPath, fileContent, previewImage) {
                         buildString {
                             append(viewerPath)
-                            fileContent?.let {
-                                append(" · ")
-                                append(FileSizeFormatter.format(it.toByteArray().size.toLong()))
+                            when {
+                                previewImage != null -> {
+                                    append(" · ")
+                                    append(previewImage!!.width)
+                                    append("×")
+                                    append(previewImage!!.height)
+                                }
+                                fileContent != null -> {
+                                    append(" · ")
+                                    append(FileSizeFormatter.format(fileContent!!.toByteArray().size.toLong()))
+                                }
                             }
                         }
                     }
@@ -311,90 +500,30 @@ fun FileManagerScreen(
                     FileViewer(
                         path = viewerPath,
                         content = fileContent,
+                        image = previewImage,
+                        notice = previewNotice,
                         modifier = Modifier
                             .weight(1f)
                             .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
                     )
                 } else {
-                    val transfer = pendingTransfer
-                    val pendingSubtitle = when {
-                        transfer == null -> workspaceName
-                        transfer.items.size == 1 -> transfer.first?.name ?: workspaceName
-                        else -> pluralStringResource(
-                            R.plurals.file_manager_item_count,
-                            transfer.items.size,
-                            transfer.items.size
+                    if (showOverview) {
+                        // Concept A overview: "Files" title, the workspace name
+                        // as a mono subtitle, and one refresh action.
+                        HSubHeader(
+                            title = stringResource(R.string.fm_files_title),
+                            subtitle = workspaceName,
+                            subtitleMono = true,
+                            onBack = onBack,
+                            backContentDescription = stringResource(R.string.common_back),
+                            trailing = {
+                                HIconCircle(
+                                    iconRes = R.drawable.ic_haven_refresh,
+                                    contentDescription = stringResource(R.string.common_refresh),
+                                    onClick = refreshEverything
+                                )
+                            }
                         )
-                    }
-                    HSubHeader(
-                        title = stringResource(R.string.file_manager_title),
-                        subtitle = pendingSubtitle,
-                        onBack = { if (showOverview) onBack() else viewModel.navigateUp() },
-                        backContentDescription = stringResource(R.string.common_back),
-                        trailing = {
-                            HIconCircle(
-                                iconRes = R.drawable.ic_haven_refresh,
-                                contentDescription = stringResource(R.string.common_refresh),
-                                onClick = {
-                                    if (!showOverview) viewModel.navigateTo(currentPath, force = true)
-                                    // App-grid redesign: refresh also re-reads
-                                    // the storage card — one action, whole view.
-                                    viewModel.refreshStorage()
-                                    viewModel.refreshAndroidStorage()
-                                }
-                            )
-                            HIconCircle(
-                                iconRes = R.drawable.ic_haven_download,
-                                contentDescription = stringResource(R.string.file_manager_import),
-                                onClick = { importLauncher.launch(arrayOf("*/*")) }
-                            )
-                            // §1.115: paste is enabled + accent-tinted only when
-                            // something is pending, so the action's look tells the
-                            // user the clipboard has content rather than being a
-                            // dead icon.
-                            HIconCircle(
-                                iconRes = R.drawable.ic_haven_clipboard,
-                                contentDescription = stringResource(R.string.file_manager_paste),
-                                accent = pendingTransfer != null,
-                                enabled = pendingTransfer != null,
-                                onClick = { viewModel.pasteInto(currentPath) }
-                            )
-                        }
-                    )
-
-                    // Concept `.crumbs` — the current crumb carries the primary
-                    // tint; display labels keep the §-era "/" root convention.
-                    if (!showOverview) {
-                        val crumbLabels = breadcrumbs.mapIndexed { index, crumb ->
-                            if (index == 0) "/" else crumb.substringAfterLast('/')
-                        }
-                        HCrumbs(
-                            crumbs = crumbLabels,
-                            current = breadcrumbs.lastIndex,
-                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
-                            onCrumbClick = { index -> viewModel.navigateTo(breadcrumbs[index]) }
-                        )
-                        // FM-1: search + sort are browse-mode affordances. The
-                        // folder identity above (HSubHeader + HCrumbs) stays
-                        // visible, so the scope is never ambiguous.
-                        if (files.isNotEmpty() || searchQuery.isNotEmpty()) {
-                            BrowseToolbar(
-                                query = searchQuery,
-                                sort = sort,
-                                onQueryChange = viewModel::onSearchQueryChange,
-                                onCycleSort = viewModel::cycleSort,
-                                onToggleDirection = viewModel::toggleSortDirection
-                            )
-                        }
-                    } else {
-                        // The overview: Android storage first, the Linux
-                        // workspace second — compact, scrollable, never a
-                        // fixed-height panel stack.
-                        // Phase 08: these two used to be collected HERE (a
-                        // branch-local subscription that still invalidated the
-                        // whole screen function); they are now fields of the
-                        // consolidated [state] — no second subscription slot,
-                        // and the browse branch has no storage reads at all.
                         FileManagerOverview(
                             androidStorage = androidStorage,
                             androidPlaces = androidPlaces,
@@ -404,7 +533,7 @@ fun FileManagerScreen(
                             onOpenAndroid = { viewModel.openAndroidStorage(it) },
                             onOpenLinux = { viewModel.openLinuxPlace(it) },
                             onGrantAccess = {
-                                val pkg = android.net.Uri.parse("package:${context.packageName}")
+                                val pkg = Uri.parse("package:${context.packageName}")
                                 try {
                                     context.startActivity(
                                         android.content.Intent(
@@ -424,276 +553,194 @@ fun FileManagerScreen(
                             },
                             modifier = Modifier.weight(1f)
                         )
-                    }
-
-                    // `ui` (not `state`): the screen-level `state` is the
-                    // Phase 08 consolidated snapshot; this subject narrows it
-                    // to the browser's own sealed uiState.
-                    when (val ui = if (showOverview) null else uiState) {
-                        null -> Unit
-
-                        is FileManagerUiState.Unbound -> HLoading(
-                            fill = true,
-                            label = stringResource(R.string.file_manager_unbound)
-                        )
-
-                        is FileManagerUiState.Loading -> HLoading(fill = true)
-
-                        // §1.115: a failed listing is no longer indistinguishable
-                        // from an empty directory — the guest's reason is shown.
-                        is FileManagerUiState.Error -> HError(title = ui.message, fill = true)
-
-                        is FileManagerUiState.Ready -> when {
-                            files.isEmpty() -> HEmpty(
-                                title = stringResource(R.string.file_manager_empty),
-                                iconRes = R.drawable.ic_haven_folder,
-                                fill = true
-                            )
-
-                            // A search that matches nothing is a different
-                            // dead end from an empty folder: name the search
-                            // and offer the one action that resolves it.
-                            visibleFiles.isEmpty() && searchQuery.isNotBlank() -> HEmpty(
-                                title = stringResource(R.string.fm_no_results_title),
-                                description = stringResource(R.string.fm_no_results_description),
-                                iconRes = R.drawable.ic_haven_folder,
-                                actionLabel = stringResource(R.string.fm_no_results_clear),
-                                onAction = viewModel::clearSearch,
-                                fill = true
-                            )
-
-                            // The listing changed and the off-thread pass has
-                            // not published yet; never flash "no results" for
-                            // an empty query.
-                            visibleFiles.isEmpty() -> HLoading(fill = true)
-
-                            else -> {
-                                // Concept `.list`: one tight card, hairline-separated
-                                // rows. The card owns the remaining height and the
-                                // LazyColumn scrolls inside it, so the 20dp radius
-                                // clips the rows on both ends while items stay lazy.
-                                HCard(
-                                    tight = true,
-                                    modifier = Modifier
-                                        .padding(start = 20.dp, end = 20.dp)
-                                        .fillMaxWidth()
-                                        .weight(1f)
-                                ) {
-                                    LazyColumn(
-                                        modifier = Modifier.fillMaxSize(),
-                                        // Clears the floating New Folder pill.
-                                        contentPadding = PaddingValues(bottom = 120.dp)
-                                    ) {
-                                        itemsIndexed(visibleFiles, key = { _, item -> item.path }) { index, fileInfo ->
-                                          // Placement + fade-in for rows that
-                                          // appear (search typing, create,
-                                          // paste). Hairline rows fade only.
-                                          Column(
-                                            modifier = Modifier
-                                                .animateItemPlacement(animationSpec = fileMotions.enterSpec())
-                                                .motionItem(
-                                                    phase = if (fileEntering.containsKey(fileInfo.path)) ItemPhase.ENTERING else ItemPhase.PRESENT,
-                                                    enterOrdinal = fileEntering[fileInfo.path] ?: 0,
-                                                    scaleFrom = 1f,
-                                                    liftFrom = 0.dp
-                                                )
-                                          ) {
-                                            FileRow(
-                                                fileInfo = fileInfo,
-                                                selected = fileInfo.path in selectedPaths,
-                                                selectionMode = selectedPaths.isNotEmpty(),
-                                                onOpen = {
-                                                    if (selectedPaths.isNotEmpty()) {
-                                                        viewModel.toggleSelection(fileInfo)
-                                                    } else if (fileInfo.isDirectory) {
-                                                        viewModel.navigateTo(fileInfo.path)
-                                                    } else if (FileTypes.isEditable(fileInfo.name)) {
-                                                        // Issue #9: text/code files open
-                                                        // straight into the editor.
-                                                        viewModel.editFile(fileInfo)
-                                                    } else {
-                                                        viewModel.viewFile(fileInfo)
-                                                    }
-                                                },
-                                                // Issue #10: long-press opens the bottom
-                                                // action sheet (ZArchiver-like) — every
-                                                // operation lives there, the row itself
-                                                // stays clean.
-                                                onLongPress = { actionSheetFile = fileInfo }
-                                            )
-                                            if (index != visibleFiles.lastIndex) {
-                                                HHairline()
-                                            }
-                                          }
-                                        }
+                    } else {
+                        // Concept A directory header: up, name + mono path, a
+                        // view/sort action, and the search affordance. The
+                        // search bar morphs over the whole header when active;
+                        // while selecting, the header belongs to the selection.
+                        DirectoryHeader(
+                            title = when {
+                                currentPath == "/" -> stringResource(R.string.fm_place_root)
+                                currentPath == "/sdcard" -> stringResource(R.string.fm_android_title)
+                                else -> currentPath.substringAfterLast('/').ifEmpty {
+                                    stringResource(R.string.fm_files_title)
+                                }
+                            },
+                            path = currentPath,
+                            selectionMode = selectionMode,
+                            selectedCount = selectedPaths.size,
+                            searchOpen = searchOpen,
+                            query = searchQuery,
+                            onBack = { viewModel.navigateUp() },
+                            onSearchActiveChange = { searchActive = it },
+                            onQueryChange = viewModel::onSearchQueryChange,
+                            onClearSelection = { viewModel.clearSelection() },
+                            onSelectAll = {
+                                displayFiles.forEach { target ->
+                                    if (target.path !in selectedPaths) {
+                                        viewModel.toggleSelection(target)
                                     }
                                 }
+                            },
+                            onOpenViewPanel = { viewPanelOpen = true },
+                            backContentDescription = stringResource(R.string.common_back)
+                        )
+
+                        // A transfer is a first-class operation, not a toast:
+                        // the banner names the file in flight, its byte
+                        // progress, the file count and a cancel action, and it
+                        // stays visible across navigation because the engine
+                        // owns the state.
+                        transferState?.let { transfer ->
+                            TransferBanner(
+                                state = transfer,
+                                onCancel = viewModel::cancelTransfer,
+                                onDismiss = viewModel::dismissTransfer,
+                                modifier = Modifier.padding(
+                                    start = 20.dp,
+                                    end = 20.dp,
+                                    top = 4.dp,
+                                    bottom = 6.dp
+                                )
+                            )
+                        }
+
+                        // Concept `.chips`: the quick filters only exist while
+                        // the search field is open, and they narrow that search
+                        // by entry kind.
+                        if (searchOpen) {
+                            SearchFilterChips(
+                                active = quickFilter,
+                                onSelect = { quickFilter = it }
+                            )
+                        }
+
+                        // `ui` (not `state`): the screen-level `state` is the
+                        //  consolidated snapshot; this subject narrows
+                        // it to the browser's own sealed uiState.
+                        when (val ui = uiState) {
+                            is FileManagerUiState.Unbound -> HLoading(
+                                fill = true,
+                                label = stringResource(R.string.file_manager_unbound)
+                            )
+
+                            is FileManagerUiState.Loading -> HLoading(fill = true)
+
+                            // a failed listing is no longer
+                            // indistinguishable from an empty directory — the
+                            // guest's reason is shown.
+                            is FileManagerUiState.Error -> HError(title = ui.message, fill = true)
+
+                            is FileManagerUiState.Ready -> when {
+                                files.isEmpty() -> HEmpty(
+                                    title = stringResource(R.string.file_manager_empty),
+                                    iconRes = R.drawable.ic_haven_folder,
+                                    fill = true
+                                )
+
+                                // The listing changed and the off-thread pass
+                                // has not published yet; never flash "no
+                                // results" for an empty query.
+                                visibleFiles.isEmpty() && searchQuery.isBlank() -> HLoading(fill = true)
+
+                                // A search that matches nothing is a different
+                                // dead end from an empty folder: name the search
+                                // and offer the one action that resolves it.
+                                displayFiles.isEmpty() && searchQuery.isNotBlank() -> HEmpty(
+                                    title = stringResource(R.string.fm_no_results_title),
+                                    description = stringResource(R.string.fm_no_results_description),
+                                    iconRes = R.drawable.ic_haven_folder,
+                                    actionLabel = stringResource(R.string.fm_no_results_clear),
+                                    onAction = viewModel::clearSearch,
+                                    fill = true
+                                )
+
+                                // The quick filter can exclude every entry of a
+                                // non-empty listing; the chips above stay
+                                // visible, so this is not a dead end.
+                                displayFiles.isEmpty() -> HEmpty(
+                                    title = stringResource(R.string.file_manager_empty),
+                                    iconRes = R.drawable.ic_haven_folder,
+                                    fill = true
+                                )
+
+                                else -> FileRows(
+                                    visibleFiles = displayFiles,
+                                    selectedPaths = selectedPaths,
+                                    selectionMode = selectionMode,
+                                    viewMode = viewMode,
+                                    entering = fileEntering,
+                                    onOpen = openEntry,
+                                    onLongPress = { actionSheetFile = it },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
                         }
                     }
                 }
             }
 
-            if (editorState == null && viewingFile == null && !showOverview) {
-                if (selectedPaths.isNotEmpty()) {
-                    // Issue #9: selection action bar replaces the create pills.
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 34.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(HavenTheme.colors.surface2)
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.file_manager_selection_title, selectedPaths.size),
-                            style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
-                            color = HavenTheme.colors.text,
-                            maxLines = 2,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-                        HIconGhost(
-                            iconRes = R.drawable.ic_haven_copy,
-                            contentDescription = stringResource(R.string.file_manager_copy),
-                            onClick = { viewModel.copySelectedToClipboard() }
-                        )
-                        HIconGhost(
-                            iconRes = R.drawable.ic_haven_clipboard,
-                            contentDescription = stringResource(R.string.file_manager_cut),
-                            onClick = { viewModel.cutSelectedToClipboard() }
-                        )
-                        HIconGhost(
-                            iconRes = R.drawable.ic_haven_trash,
-                            contentDescription = stringResource(R.string.file_manager_delete_selected),
-                            tint = HavenTheme.colors.red,
-                            onClick = { viewModel.deleteSelected() }
-                        )
-                        HIconGhost(
-                            iconRes = R.drawable.ic_haven_arrow_back,
-                            contentDescription = stringResource(R.string.file_manager_selection_cancel),
-                            onClick = { viewModel.clearSelection() }
-                        )
-                    }
-                } else {
-                    // Issue #10 (2026-09-04): ONE plus button instead of two
-                    // floating pills. Tapping it expands two labeled options
-                    // above the button (New Folder / New File) and rotates the
-                    // glyph into a close — the ZArchiver "single add entry"
-                    // pattern, in HAVEN surfaces.
-                    var createMenuOpen by remember { mutableStateOf(false) }
-                    val plusRotation by animateFloatAsState(
-                        targetValue = if (createMenuOpen) 45f else 0f,
-                        animationSpec = fileMotions.selectionSpec(),
-                        label = "fileManagerFabPlus"
+            if (editorState == null && viewingFile == null) {
+                if (viewPanelOpen && !showOverview) {
+                    ViewSortOverlay(
+                        sort = sort,
+                        viewMode = viewMode,
+                        showHidden = showHidden,
+                        onViewModeChange = { viewMode = it },
+                        onToggleHidden = { showHidden = !showHidden },
+                        onSortChange = { viewModel.onSortChange(it) },
+                        onToggleDirection = { viewModel.toggleSortDirection() },
+                        onDismiss = { viewPanelOpen = false }
                     )
-                    // While the create menu is open, taps outside the options
-                    // dismiss it instead of falling through to the rows (or
-                    // header actions) underneath — the deterministic close a
-                    // floating menu owes. The scrim only exists while the
-                    // menu is open, so list scrolling is untouched otherwise,
-                    // and it composes BEFORE the pill column so the menu and
-                    // button stay on top of it.
-                    if (createMenuOpen) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null
-                                ) { createMenuOpen = false }
+                }
+
+                if (showOverview) {
+                    if (pendingTransfer != null) {
+                        ClipboardDock(
+                            onPaste = { viewModel.pasteInto(currentPath) },
+                            onCancel = { viewModel.clearPendingTransfer() }
                         )
                     }
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .padding(bottom = 34.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        AnimatedVisibility(
-                            visible = createMenuOpen,
-                            enter = fadeIn(fileMotions.enter) +
-                                expandVertically(fileMotions.enterSpec()),
-                            exit = fadeOut(fileMotions.exit) +
-                                shrinkVertically(fileMotions.exitSpec())
-                        ) {
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(HavenTheme.colors.surface2)
-                                        .clickable {
-                                            createMenuOpen = false
-                                            showCreateFolderDialog = true
-                                        }
-                                        .padding(horizontal = 22.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                ) {
-                                    Icon(
-                                        painterResource(R.drawable.ic_haven_folder),
-                                        contentDescription = null,
-                                        tint = HavenTheme.colors.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.file_manager_new_folder),
-                                        style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
-                                        color = HavenTheme.colors.text,
-                                        maxLines = 2
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(HavenTheme.colors.surface2)
-                                        .clickable {
-                                            createMenuOpen = false
-                                            showCreateFileDialog = true
-                                        }
-                                        .padding(horizontal = 22.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                ) {
-                                    Icon(
-                                        painterResource(R.drawable.ic_haven_file),
-                                        contentDescription = null,
-                                        tint = HavenTheme.colors.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = stringResource(R.string.file_manager_new_file),
-                                        style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
-                                        color = HavenTheme.colors.text,
-                                        maxLines = 2
-                                    )
-                                }
+                } else if (selectionMode) {
+                    SelectionDock(
+                        canRename = selectedPaths.size == 1,
+                        deleteArmed = deleteArmed,
+                        onCopy = { viewModel.copySelectedToClipboard() },
+                        onCut = { viewModel.cutSelectedToClipboard() },
+                        onRename = {
+                            files.firstOrNull { it.path == selectedPaths.first() }?.let {
+                                showRenameDialog = it
+                            }
+                        },
+                        onDelete = {
+                            if (deleteArmed) {
+                                viewModel.deleteSelected()
+                                deleteArmed = false
+                            } else {
+                                deleteArmed = true
                             }
                         }
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 10.dp)
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(HavenTheme.colors.primary)
-                                .clickable { createMenuOpen = !createMenuOpen },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                painterResource(R.drawable.ic_haven_add),
-                                contentDescription = stringResource(R.string.file_manager_add),
-                                tint = HavenTheme.colors.onPrimary,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .rotate(plusRotation)
-                            )
-                        }
+                    )
+                } else if (pendingTransfer != null) {
+                    ClipboardDock(
+                        onPaste = { viewModel.pasteInto(currentPath) },
+                        onCancel = { viewModel.clearPendingTransfer() }
+                    )
+                } else {
+                    // Concept `.fab` + `.speed`: one add button that opens a
+                    // horizontal dial of creation and import actions. The
+                    // view/sort panel owns the bottom layer while it is open.
+                    if (!viewPanelOpen) {
+                        CreateDial(
+                            open = createDialOpen,
+                            importEnabled = viewModel.importDestination() != null,
+                            onToggle = { createDialOpen = !createDialOpen },
+                            onDismiss = { createDialOpen = false },
+                            onImportFiles = { importLauncher.launch(arrayOf("*/*")) },
+                            onImportFolder = { folderImportLauncher.launch(null) },
+                            onNewFolder = { showCreateFolderDialog = true },
+                            onNewFile = { showCreateFileDialog = true }
+                        )
                     }
                 }
             }
@@ -707,6 +754,51 @@ fun FileManagerScreen(
                     .padding(bottom = 100.dp)
             )
         }
+    }
+
+    // ── Import: destination + collision policy, stated before any bytes move ──
+    val pendingFiles = pendingImportUris
+    val pendingTree = pendingImportTree
+    if ((pendingFiles != null || pendingTree != null) && pendingImportNeedsPolicy) {
+        var policy by remember(pendingFiles, pendingTree) {
+            mutableStateOf(CollisionPolicy.KEEP_BOTH)
+        }
+        val isTree = pendingTree != null
+        val title = if (isTree) {
+            stringResource(R.string.file_manager_import_folder)
+        } else {
+            stringResource(R.string.file_manager_import_files)
+        }
+        val destination = viewModel.importDestinationLabel().orEmpty()
+        ImportCollisionDialog(
+            title = title,
+            count = pendingFiles?.size,
+            destination = destination,
+            policy = policy,
+            onPolicyChange = { policy = it },
+            onDismiss = {
+                pendingImportUris = null
+                pendingImportTree = null
+                pendingImportNeedsPolicy = false
+            },
+            onConfirm = {
+                val started = if (isTree && pendingTree != null) {
+                    viewModel.startFolderImport(pendingTree, policy)
+                } else {
+                    viewModel.startImport(pendingFiles.orEmpty(), policy)
+                }
+                pendingImportUris = null
+                pendingImportTree = null
+                pendingImportNeedsPolicy = false
+                if (!started) {
+                    Toast.makeText(
+                        context,
+                        R.string.file_manager_transfer_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        )
     }
 
     if (showCreateFolderDialog) {
@@ -1030,6 +1122,7 @@ fun FileManagerScreen(
     inspectedFile?.let { info ->
         // Issue #9: the file-properties dialog — the metadata a file manager
         // owes the user (type/size/permissions/mtime/symlink target).
+        val displayLocale = LocalConfiguration.current.locales[0]
         HDialog(
             title = info.name,
             onDismiss = { viewModel.closeInspector() },
@@ -1057,7 +1150,10 @@ fun FileManagerScreen(
                         FileInfoLine(stringResource(R.string.file_manager_info_size), formatFileSize(info.size))
                     }
                     FileInfoLine(stringResource(R.string.file_manager_info_permissions), info.permissions)
-                    FileInfoLine(stringResource(R.string.file_manager_info_modified), info.lastModified)
+                    FileInfoLine(
+                        stringResource(R.string.file_manager_info_modified),
+                        formatModifiedForDisplay(info.lastModified, displayLocale)
+                    )
                     if (info.isSymlink && info.linkTarget != null) {
                         FileInfoLine(stringResource(R.string.file_manager_info_target), info.linkTarget)
                     }
@@ -1087,6 +1183,940 @@ private fun FileInfoLine(label: String, value: String) {
     }
 }
 
+/** How the directory listing is drawn (concept `.row` / `.compact` / `.grid`). */
+private enum class FileViewMode { DETAILED, COMPACT, GRID }
+
+/**
+ * The search quick filters (concept `.chips`). They narrow an OPEN search by
+ * entry kind only; they never filter the normal listing, and they reset when
+ * the search field closes.
+ */
+private enum class FileQuickFilter {
+    ALL, FOLDERS, CODE, MEDIA, ARCHIVES;
+
+    fun matches(fileInfo: FileInfo): Boolean = when (this) {
+        ALL -> true
+        FOLDERS -> fileInfo.isDirectory
+        CODE -> !fileInfo.isDirectory && FileTypes.isEditable(fileInfo.name)
+        MEDIA -> !fileInfo.isDirectory && when (FileTypes.previewKind(fileInfo.name)) {
+            FileTypes.PreviewKind.IMAGE,
+            FileTypes.PreviewKind.VIDEO,
+            FileTypes.PreviewKind.AUDIO -> true
+            else -> false
+        }
+        ARCHIVES -> !fileInfo.isDirectory &&
+            FileTypes.previewKind(fileInfo.name) == FileTypes.PreviewKind.ARCHIVE
+    }
+}
+
+/**
+ * The directory header (concept `.hd`). Idle it is one morphing toolbar:
+ * up + folder name + mono path + view/sort, with the search magnifier at the
+ * trailing edge; tapping it expands the same bar into the search field, so
+ * the header itself becomes the search chrome. Selection mode replaces the
+ * whole header with close + count + select-all.
+ */
+@Composable
+private fun DirectoryHeader(
+    title: String,
+    path: String,
+    selectionMode: Boolean,
+    selectedCount: Int,
+    searchOpen: Boolean,
+    query: String,
+    onBack: () -> Unit,
+    onSearchActiveChange: (Boolean) -> Unit,
+    onQueryChange: (String) -> Unit,
+    onClearSelection: () -> Unit,
+    onSelectAll: () -> Unit,
+    onOpenViewPanel: () -> Unit,
+    backContentDescription: String?
+) {
+    val h = HavenTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = HavenDim.screenH,
+                end = HavenDim.screenH,
+                top = 8.dp,
+                bottom = 2.dp
+            )
+    ) {
+        if (selectionMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                HIconCircle(
+                    iconRes = R.drawable.ic_haven_close,
+                    contentDescription = stringResource(R.string.common_cancel),
+                    onClick = onClearSelection
+                )
+                Text(
+                    text = stringResource(R.string.fm_selected_count, selectedCount),
+                    style = HavenType.h3,
+                    color = h.text,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                HIconCircle(
+                    iconRes = R.drawable.ic_haven_check,
+                    contentDescription = stringResource(R.string.fm_select_all),
+                    onClick = onSelectAll
+                )
+            }
+        } else {
+            // The concept header: up + folder name + mono path, then the two
+            // trailing controls (search, view & sort). Activating search swaps
+            // the whole header for the same bar in its field state, so the
+            // title row never sits inside a permanent outlined pill.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(60.dp)
+            ) {
+                if (searchOpen) {
+                    HSearchMorphBar(
+                        active = true,
+                        onActiveChange = onSearchActiveChange,
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        placeholder = stringResource(R.string.fm_search_hint),
+                        barHeight = 60.dp,
+                        idleContent = {}
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        HIconCircle(
+                            iconRes = R.drawable.ic_haven_arrow_back,
+                            contentDescription = backContentDescription,
+                            onClick = onBack
+                        )
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp)
+                        ) {
+                            Text(
+                                text = title,
+                                style = HavenType.h3,
+                                color = h.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = path,
+                                style = HavenType.descMono,
+                                color = h.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        HIconGhost(
+                            iconRes = R.drawable.ic_haven_search,
+                            contentDescription = stringResource(R.string.haven_search_open),
+                            onClick = { onSearchActiveChange(true) }
+                        )
+                        HIconGhost(
+                            iconRes = R.drawable.ic_haven_sliders,
+                            contentDescription = stringResource(R.string.fm_view_sort),
+                            onClick = onOpenViewPanel
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * The concept `.chips`: horizontal, kind-coloured filters that only exist
+ * while the search field is open. Colours stay on the existing Haven tokens
+ * (primary/red/blue/amber; Archives is neutral because the palette has no
+ * fifth accent) — no new theme tokens are introduced.
+ */
+@Composable
+private fun SearchFilterChips(
+    active: FileQuickFilter,
+    onSelect: (FileQuickFilter) -> Unit
+) {
+    val h = HavenTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(start = HavenDim.screenH, end = HavenDim.screenH, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FileQuickFilter.values().forEach { filter ->
+            val accent = when (filter) {
+                FileQuickFilter.ALL -> h.primary
+                FileQuickFilter.FOLDERS -> h.red
+                FileQuickFilter.CODE -> h.blue
+                FileQuickFilter.MEDIA -> h.amber
+                FileQuickFilter.ARCHIVES -> h.text2
+            }
+            val iconRes = when (filter) {
+                FileQuickFilter.ALL -> R.drawable.ic_haven_layout_rows
+                FileQuickFilter.FOLDERS -> R.drawable.ic_haven_folder
+                FileQuickFilter.CODE -> R.drawable.ic_haven_ext
+                FileQuickFilter.MEDIA -> R.drawable.ic_haven_play
+                FileQuickFilter.ARCHIVES -> R.drawable.ic_haven_box
+            }
+            val label = stringResource(
+                when (filter) {
+                    FileQuickFilter.ALL -> R.string.fm_filter_all
+                    FileQuickFilter.FOLDERS -> R.string.fm_filter_folders
+                    FileQuickFilter.CODE -> R.string.fm_filter_code
+                    FileQuickFilter.MEDIA -> R.string.fm_filter_media
+                    FileQuickFilter.ARCHIVES -> R.string.fm_filter_archives
+                }
+            )
+            val selected = filter == active
+            val shape = havenShape(HavenStyle.tokens.shapes.chip)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = HavenDim.chipH)
+                    .clip(shape)
+                    .background(if (selected) accent.copy(alpha = 0.18f) else Color.Transparent)
+                    .border(1.dp, accent.copy(alpha = if (selected) 1f else 0.45f), shape)
+                    .clickable { onSelect(filter) }
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = label,
+                    style = HavenType.small,
+                    color = if (selected) h.text else h.text2,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The listing in its three concept layouts. The source is always the screen's
+ * filtered projection ([visibleFiles]); selection, paste and delete still read
+ * the ViewModel's raw listing. Entrance motion comes from
+ * [rememberEnteringKeys] so navigating folders swaps the list without
+ * replaying entrances.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileRows(
+    visibleFiles: List<FileInfo>,
+    selectedPaths: Set<String>,
+    selectionMode: Boolean,
+    viewMode: FileViewMode,
+    entering: Map<Any, Int>,
+    onOpen: (FileInfo) -> Unit,
+    onLongPress: (FileInfo) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (viewMode == FileViewMode.GRID) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            modifier = modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = 4.dp,
+                bottom = 120.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            items(count = visibleFiles.size, key = { visibleFiles[it].path }) { index ->
+                val fileInfo = visibleFiles[index]
+                val ordinal = entering[fileInfo.path]
+                FileGridCell(
+                    fileInfo = fileInfo,
+                    selected = fileInfo.path in selectedPaths,
+                    selectionMode = selectionMode,
+                    onOpen = { onOpen(fileInfo) },
+                    onLongPress = { onLongPress(fileInfo) },
+                    modifier = Modifier.motionItem(
+                        phase = if (ordinal != null) ItemPhase.ENTERING else ItemPhase.PRESENT,
+                        enterOrdinal = ordinal ?: 0
+                    )
+                )
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = 120.dp)
+        ) {
+            itemsIndexed(visibleFiles, key = { _, fileInfo -> fileInfo.path }) { _, fileInfo ->
+                val ordinal = entering[fileInfo.path]
+                val phase = if (ordinal != null) ItemPhase.ENTERING else ItemPhase.PRESENT
+                if (viewMode == FileViewMode.COMPACT) {
+                    FileCompactRow(
+                        fileInfo = fileInfo,
+                        selected = fileInfo.path in selectedPaths,
+                        selectionMode = selectionMode,
+                        onOpen = { onOpen(fileInfo) },
+                        onLongPress = { onLongPress(fileInfo) },
+                        modifier = Modifier.motionItem(phase, ordinal ?: 0, liftFrom = 0.dp)
+                    )
+                } else {
+                    FileRow(
+                        fileInfo = fileInfo,
+                        selected = fileInfo.path in selectedPaths,
+                        selectionMode = selectionMode,
+                        onOpen = { onOpen(fileInfo) },
+                        onLongPress = { onLongPress(fileInfo) },
+                        modifier = Modifier.motionItem(phase, ordinal ?: 0, liftFrom = 0.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Concept `.compact .row`: 30dp glyph and one line of name, nothing else. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileCompactRow(
+    fileInfo: FileInfo,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val h = HavenTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 14.dp)))
+            .background(if (selected) h.tint else Color.Transparent)
+            .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (selectionMode) {
+            SelectionTick(selected = selected, size = 30.dp)
+        } else {
+            FileGlyph(fileInfo = fileInfo, badgeSize = 30, iconSize = 17)
+        }
+        Text(
+            text = fileInfo.name,
+            style = HavenType.body,
+            color = h.text,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** Concept `.grid .row`: centred 42dp glyph, two name lines, size below. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FileGridCell(
+    fileInfo: FileInfo,
+    selected: Boolean,
+    selectionMode: Boolean,
+    onOpen: () -> Unit,
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val h = HavenTheme.colors
+    val sizeLabel = if (!fileInfo.isDirectory && fileInfo.hasByteSize) {
+        formatFileSize(fileInfo.size)
+    } else {
+        null
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 14.dp)))
+            .background(if (selected) h.tint else Color.Transparent)
+            .combinedClickable(onClick = onOpen, onLongClick = onLongPress)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (selectionMode) {
+            SelectionTick(selected = selected, size = 42.dp)
+        } else {
+            FileGlyph(fileInfo = fileInfo, badgeSize = 42, iconSize = 22)
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = fileInfo.name,
+            style = HavenType.small,
+            color = h.text,
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (sizeLabel != null) {
+            Text(
+                text = sizeLabel,
+                style = HavenType.small,
+                color = h.muted,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** The tinted rounded tile every layout uses behind a file-type icon. */
+@Composable
+private fun FileGlyph(fileInfo: FileInfo, badgeSize: Int, iconSize: Int) {
+    val h = HavenTheme.colors
+    Box(
+        modifier = Modifier
+            .size(badgeSize.dp)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.GLYPH, 10.dp)))
+            .background(h.tint),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            painter = painterResource(FileTypes.iconFor(fileInfo.name, fileInfo.isDirectory)),
+            contentDescription = null,
+            tint = h.primary,
+            modifier = Modifier.size(iconSize.dp)
+        )
+    }
+}
+
+/** The selection tick that replaces the type glyph while selecting. */
+@Composable
+private fun SelectionTick(selected: Boolean, size: androidx.compose.ui.unit.Dp) {
+    val h = HavenTheme.colors
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(havenChipShape())
+            .background(if (selected) h.primary else h.surface2),
+        contentAlignment = Alignment.Center
+    ) {
+        if (selected) {
+            Icon(
+                painter = painterResource(R.drawable.ic_haven_check),
+                contentDescription = stringResource(R.string.file_manager_select),
+                tint = h.onPrimary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/**
+ * The floating view & sort panel (concept `.menu`): layout, hidden files,
+ * sort criterion and direction, dimming the listing behind it. Dismissing is
+ * explicit back/scrim; the chips above the list stay independent.
+ */
+@Composable
+private fun ViewSortOverlay(
+    sort: FileListSort,
+    viewMode: FileViewMode,
+    showHidden: Boolean,
+    onViewModeChange: (FileViewMode) -> Unit,
+    onToggleHidden: () -> Unit,
+    onSortChange: (FileListSort) -> Unit,
+    onToggleDirection: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val h = HavenTheme.colors
+    BackHandler { onDismiss() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 4.dp, end = HavenDim.screenH)
+                .fillMaxWidth(0.9f)
+                .widthIn(max = 340.dp)
+                .shadow(14.dp, RoundedCornerShape(HavenDim.rMenu))
+                .clip(RoundedCornerShape(HavenDim.rMenu))
+                .background(h.surface)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) { }
+                .padding(14.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.fm_view_title),
+                style = HavenType.section,
+                color = h.muted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FileViewMode.values().forEach { mode ->
+                    OverlayOption(
+                        iconRes = when (mode) {
+                            FileViewMode.DETAILED -> R.drawable.ic_haven_layout_rows
+                            FileViewMode.COMPACT -> R.drawable.ic_haven_sliders
+                            FileViewMode.GRID -> R.drawable.ic_haven_grid
+                        },
+                        label = stringResource(
+                            when (mode) {
+                                FileViewMode.DETAILED -> R.string.fm_view_detailed
+                                FileViewMode.COMPACT -> R.string.fm_view_compact
+                                FileViewMode.GRID -> R.string.fm_view_grid
+                            }
+                        ),
+                        selected = mode == viewMode,
+                        onClick = { onViewModeChange(mode) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp)))
+                    .clickable { onToggleHidden() }
+                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_haven_eye),
+                    contentDescription = null,
+                    tint = if (showHidden) h.primary else h.text2,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = stringResource(R.string.fm_show_hidden),
+                    style = HavenType.body,
+                    color = h.text,
+                    modifier = Modifier.weight(1f)
+                )
+                if (showHidden) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_haven_check),
+                        contentDescription = null,
+                        tint = h.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            HHairline()
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.fm_sort_title),
+                style = HavenType.section,
+                color = h.muted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    FileSortCriterion.NAME,
+                    FileSortCriterion.SIZE,
+                    FileSortCriterion.MODIFIED
+                ).forEach { criterion ->
+                    OverlayOption(
+                        iconRes = when (criterion) {
+                            FileSortCriterion.NAME -> R.drawable.ic_haven_edit
+                            FileSortCriterion.SIZE -> R.drawable.ic_haven_sliders
+                            else -> R.drawable.ic_haven_clock
+                        },
+                        label = stringResource(criterion.labelRes()),
+                        selected = criterion == sort.criterion,
+                        onClick = { onSortChange(sort.copy(criterion = criterion)) }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(FileSortCriterion.TYPE, FileSortCriterion.NATIVE).forEach { criterion ->
+                    OverlayOption(
+                        iconRes = when (criterion) {
+                            FileSortCriterion.TYPE -> R.drawable.ic_haven_file
+                            else -> R.drawable.ic_haven_layout_rows
+                        },
+                        label = stringResource(criterion.labelRes()),
+                        selected = criterion == sort.criterion,
+                        onClick = { onSortChange(sort.copy(criterion = criterion)) }
+                    )
+                }
+            }
+            if (sort.criterion != FileSortCriterion.NATIVE) {
+                Spacer(modifier = Modifier.height(8.dp))
+                HChip(
+                    label = stringResource(
+                        if (sort.direction == FileSortDirection.ASCENDING) {
+                            R.string.fm_sort_ascending
+                        } else {
+                            R.string.fm_sort_descending
+                        }
+                    ),
+                    selected = sort.direction == FileSortDirection.DESCENDING,
+                    onClick = onToggleDirection
+                )
+            }
+        }
+    }
+}
+
+/** One equal-width option cell of the view & sort panel. */
+@Composable
+private fun RowScope.OverlayOption(
+    iconRes: Int,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val h = HavenTheme.colors
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp)))
+            .background(if (selected) h.tint else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = if (selected) h.primary else h.text2,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = HavenType.small,
+            color = if (selected) h.primary else h.text2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * The clipboard dock (concept `.dock`): paste owns the primary tint and
+ * cancel dismisses the pending transfer. A full-size transparent layer keeps
+ * the dock at the bottom without the caller owning a BoxScope modifier.
+ */
+@Composable
+private fun ClipboardDock(
+    onPaste: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val h = HavenTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 12.dp)
+                .shadow(14.dp, RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp)))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp)))
+                .background(h.surface2)
+                .padding(6.dp)
+        ) {
+            DockAction(
+                iconRes = R.drawable.ic_haven_check,
+                label = stringResource(R.string.file_manager_paste),
+                tint = h.primary,
+                onClick = onPaste
+            )
+            DockAction(
+                iconRes = R.drawable.ic_haven_close,
+                label = stringResource(R.string.common_cancel),
+                onClick = onCancel
+            )
+        }
+    }
+}
+
+/**
+ * The selection dock (concept `.dock`): copy, move, rename (single entry) and
+ * a two-step delete. Compression is intentionally absent — the app has no
+ * archive backend, so the concept's Compress action is not rendered as a dead
+ * control.
+ */
+@Composable
+private fun SelectionDock(
+    canRename: Boolean,
+    deleteArmed: Boolean,
+    onCopy: () -> Unit,
+    onCut: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val h = HavenTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding(),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 12.dp)
+                .shadow(14.dp, RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp)))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp)))
+                .background(h.surface2)
+                .padding(6.dp)
+        ) {
+            DockAction(
+                iconRes = R.drawable.ic_haven_copy,
+                label = stringResource(R.string.file_manager_copy),
+                onClick = onCopy
+            )
+            DockAction(
+                iconRes = R.drawable.ic_haven_clipboard,
+                label = stringResource(R.string.file_manager_cut),
+                onClick = onCut
+            )
+            if (canRename) {
+                DockAction(
+                    iconRes = R.drawable.ic_haven_edit,
+                    label = stringResource(R.string.common_rename),
+                    onClick = onRename
+                )
+            }
+            DockAction(
+                iconRes = R.drawable.ic_haven_trash,
+                label = if (deleteArmed) {
+                    stringResource(R.string.fm_confirm_delete)
+                } else {
+                    stringResource(R.string.common_delete)
+                },
+                tint = h.red,
+                highlighted = deleteArmed,
+                onClick = onDelete
+            )
+        }
+    }
+}
+
+/** One icon-over-label action inside a bottom dock. */
+@Composable
+private fun RowScope.DockAction(
+    iconRes: Int,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color? = null,
+    highlighted: Boolean = false
+) {
+    val h = HavenTheme.colors
+    val fg = tint ?: h.text2
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 14.dp)))
+            .background(if (highlighted) h.redTint else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = HavenType.small,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * The concept `.fab` + `.speed`: one primary add button that opens a
+ * horizontal speed dial behind a dimming scrim. Import is disabled (not
+ * hidden) when no destination resolves; the dial keeps the concept's order
+ * Import / Folder / File, with folder import as a distinct fourth action.
+ */
+@Composable
+private fun CreateDial(
+    open: Boolean,
+    importEnabled: Boolean,
+    onToggle: () -> Unit,
+    onDismiss: () -> Unit,
+    onImportFiles: () -> Unit,
+    onImportFolder: () -> Unit,
+    onNewFolder: () -> Unit,
+    onNewFile: () -> Unit
+) {
+    val h = HavenTheme.colors
+    // Rotation and the dial's reveal share the File Manager's motion tokens;
+    // the spin binds the selection spec (pinned by MotionSystemSourceTest).
+    val fileMotions = LocalHavenMotions.current
+    val spin by animateFloatAsState(
+        targetValue = if (open) 45f else 0f,
+        animationSpec = fileMotions.selectionSpec(),
+        label = "create-dial-spin"
+    )
+    BackHandler(enabled = open) { onDismiss() }
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (open) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.35f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onDismiss() }
+            )
+        }
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AnimatedVisibility(
+                visible = open,
+                enter = expandHorizontally(
+                    animationSpec = fileMotions.segmentSpec(),
+                    expandFrom = Alignment.End
+                ) + fadeIn(fileMotions.fade),
+                exit = shrinkHorizontally(
+                    animationSpec = fileMotions.segmentSpec(),
+                    shrinkTowards = Alignment.End
+                ) + fadeOut(fileMotions.fade)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .shadow(14.dp, RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp)))
+                        .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 22.dp)))
+                        .background(h.surface2)
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DialAction(
+                        iconRes = R.drawable.ic_haven_download,
+                        label = stringResource(R.string.fm_dial_import),
+                        enabled = importEnabled,
+                        onClick = {
+                            onDismiss()
+                            onImportFiles()
+                        }
+                    )
+                    DialAction(
+                        iconRes = R.drawable.ic_haven_folder,
+                        label = stringResource(R.string.fm_dial_import_folder),
+                        enabled = importEnabled,
+                        onClick = {
+                            onDismiss()
+                            onImportFolder()
+                        }
+                    )
+                    DialAction(
+                        iconRes = R.drawable.ic_haven_add,
+                        label = stringResource(R.string.file_manager_new_folder),
+                        onClick = {
+                            onDismiss()
+                            onNewFolder()
+                        }
+                    )
+                    DialAction(
+                        iconRes = R.drawable.ic_haven_file,
+                        label = stringResource(R.string.file_manager_new_file),
+                        onClick = {
+                            onDismiss()
+                            onNewFile()
+                        }
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .shadow(14.dp, RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp)))
+                    .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp)))
+                    .background(h.primary)
+                    .clickable(onClick = onToggle),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_haven_add),
+                    contentDescription = stringResource(R.string.common_create),
+                    tint = h.onPrimary,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .rotate(spin)
+                )
+            }
+        }
+    }
+}
+
+/** One icon-over-label action of the create speed dial. */
+@Composable
+private fun DialAction(
+    iconRes: Int,
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true
+) {
+    val h = HavenTheme.colors
+    Column(
+        modifier = Modifier
+            .widthIn(min = 56.dp, max = 68.dp)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 14.dp)))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = if (enabled) h.primary else h.muted,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = label,
+            style = HavenType.small.copy(fontSize = 10.sp),
+            color = if (enabled) h.text2 else h.muted,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 /** One compact destination tile (icon, title, optional mono path). */
 private data class OverviewTile(
     val title: String,
@@ -1095,76 +2125,7 @@ private data class OverviewTile(
     val path: String
 )
 
-/**
- * FM-1 — the browse toolbar: full-width search, then the current sort and its
- * direction. It follows §22.7's list-toolbar contract — search above the chip
- * row, one sort chip naming the CURRENT order, right-aligned — and Home's
- * `HomeListToolbar` idiom. File Manager has no filter chips, so the row holds
- * only the sort control (and, when it applies, the direction control).
- *
- * The direction chip is hidden under Native because Native has no direction:
- * it is the source's own order. Cycling the sort chip reaches Name and then
- * the arrow appears. The arrow sits to the LEFT of the sort chip so the sort
- * chip itself stays at the trailing edge, as the contract specifies.
- */
-@Composable
-private fun BrowseToolbar(
-    query: String,
-    sort: FileListSort,
-    onQueryChange: (String) -> Unit,
-    onCycleSort: () -> Unit,
-    onToggleDirection: () -> Unit
-) {
-    val criterion = stringResource(sort.criterion.labelRes())
-    val direction = stringResource(
-        if (sort.direction == FileSortDirection.ASCENDING) {
-            R.string.fm_sort_ascending
-        } else {
-            R.string.fm_sort_descending
-        }
-    )
-    // Search is an ICON in the toolbar that morphs into the field (the sort
-    // chips fade out underneath). An already-filtered folder (query kept by the
-    // ViewModel across rotation) re-enters in the active state.
-    var searchActive by androidx.compose.runtime.saveable.rememberSaveable {
-        androidx.compose.runtime.mutableStateOf(query.isNotBlank())
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 10.dp)
-    ) {
-        com.fem.linexa.ui.components.haven.HSearchMorphBar(
-            active = searchActive,
-            onActiveChange = { searchActive = it },
-            query = query,
-            onQueryChange = onQueryChange,
-            placeholder = stringResource(R.string.fm_search_hint)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Spacer(modifier = Modifier.weight(1f))
-                if (sort.criterion != FileSortCriterion.NATIVE) {
-                    HChip(
-                        label = if (sort.direction == FileSortDirection.ASCENDING) "↑" else "↓",
-                        selected = false,
-                        onClick = onToggleDirection,
-                        modifier = Modifier.semantics { contentDescription = direction }
-                    )
-                }
-                HChip(
-                    label = stringResource(R.string.home_sort_label, criterion),
-                    selected = sort.criterion != FileSortCriterion.NATIVE,
-                    onClick = onCycleSort
-                )
-            }
-        }
-    }
-}
-
+/** The sort criterion's localized label (used by the view & sort panel). */
 private fun FileSortCriterion.labelRes(): Int = when (this) {
     FileSortCriterion.NATIVE -> R.string.fm_sort_native
     FileSortCriterion.NAME -> R.string.fm_sort_name
@@ -1174,13 +2135,12 @@ private fun FileSortCriterion.labelRes(): Int = when (this) {
 }
 
 /**
- * The File Manager overview (home) — two clearly separated storage sources:
+ * The File Manager overview (home) — the concept's page in one scroll:
  *
- *  A. ANDROID STORAGE (primary): a compact capacity card (measured with
- *     StatFs, shown only when All-files access is granted) and the standard
- *     folders that actually exist on this device.
- *  B. LINUX WORKSPACE (secondary): the workspace storage card and the
- *     guaranteed guest locations.
+ *  1. two storage cards (workspace rootfs, then phone storage),
+ *  2. the Shortcuts grid of guaranteed workspace places,
+ *  3. Phone folders (the standard shared-storage folders, or the grant card),
+ *  4. one import card that names its destination explicitly.
  *
  * Every tap leaves the overview and opens a real listing. Android folders are
  * listed host-side; Linux locations go through the runtime binder (PRoot's
@@ -1203,120 +2163,127 @@ private fun FileManagerOverview(
         modifier = modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, bottom = 24.dp)
+            .padding(start = HavenDim.screenH, end = HavenDim.screenH, bottom = 28.dp)
     ) {
-        // ── A. Android storage ──
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val used = androidStorage?.usedBytes
-            val total = androidStorage?.totalBytes
-            StorageSummaryCard(
-                title = stringResource(R.string.fm_android_title),
-                caption = if (granted && used != null) {
-                    stringResource(
-                        R.string.fm_storage_used_of_free,
-                        FileSizeFormatter.format(used),
-                        FileSizeFormatter.format(androidStorage?.availableBytes ?: 0L)
-                    )
-                } else {
-                    stringResource(R.string.fm_android_access_hint)
-                },
-                trailing = if (granted && total != null) FileSizeFormatter.format(total) else null,
-                fraction = if (granted) androidStorage?.fraction else null,
-                loading = false,
-                onClick = if (granted) ({ onOpenAndroid(null) }) else null
-            )
-            if (!granted) {
-                HButton(
-                    label = stringResource(R.string.fm_android_grant),
-                    onClick = onGrantAccess,
-                    variant = HavenButtonVariant.SECONDARY,
-                    size = HavenButtonSize.SMALL
+        // ── 1. Storage cards ──
+        StorageSummaryCard(
+            title = stringResource(R.string.fm_storage_title),
+            caption = workspaceStorage?.let { reading ->
+                reading.totalLabel?.let { total ->
+                    stringResource(R.string.fm_storage_used_of_total, reading.usedLabel, total)
+                } ?: stringResource(R.string.fm_storage_used_only, reading.usedLabel)
+            } ?: stringResource(R.string.fm_storage_caption),
+            fraction = workspaceStorage?.fraction,
+            loading = workspaceStorageLoading && workspaceStorage == null,
+            onClick = { onOpenLinux("/") }
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        StorageSummaryCard(
+            title = stringResource(R.string.fm_android_title),
+            caption = if (granted && androidStorage?.totalBytes != null) {
+                stringResource(
+                    R.string.fm_storage_used_of_total,
+                    FileSizeFormatter.format(androidStorage?.usedBytes ?: 0L),
+                    FileSizeFormatter.format(androidStorage?.totalBytes ?: 0L)
                 )
             } else {
-                val standard = listOf("Download", "Movies", "Music", "Pictures", "Documents", "DCIM")
-                val tiles = standard.mapNotNull { label ->
-                    androidPlaces.firstOrNull { it.label == label }?.let { place ->
-                        OverviewTile(
-                            title = when (label) {
-                                "Download" -> stringResource(R.string.fm_dir_downloads)
-                                "Movies" -> stringResource(R.string.fm_dir_movies)
-                                "Music" -> stringResource(R.string.fm_dir_music)
-                                "Pictures" -> stringResource(R.string.fm_dir_pictures)
-                                "Documents" -> stringResource(R.string.fm_dir_documents)
-                                else -> stringResource(R.string.fm_dir_dcim)
-                            },
-                            subtitle = null,
-                            iconRes = when (label) {
-                                "Download" -> R.drawable.ic_haven_download
-                                "Movies" -> R.drawable.ic_haven_play
-                                "Music" -> R.drawable.ic_haven_audio
-                                "Pictures" -> R.drawable.ic_haven_grid
-                                "Documents" -> R.drawable.ic_haven_file
-                                else -> R.drawable.ic_haven_monitor
-                            },
-                            path = place.path
-                        )
-                    }
-                }
-                TileGrid(tiles = tiles, onClick = { onOpenAndroid(it.path) })
-            }
-            Spacer(modifier = Modifier.height(4.dp))
+                stringResource(R.string.fm_android_access_hint)
+            },
+            fraction = if (granted) androidStorage?.fraction else null,
+            loading = false,
+            onClick = if (granted) ({ onOpenAndroid(null) }) else null
+        )
+        if (!granted) {
+            Spacer(modifier = Modifier.height(8.dp))
+            HButton(
+                label = stringResource(R.string.fm_android_grant),
+                onClick = onGrantAccess,
+                variant = HavenButtonVariant.SECONDARY,
+                size = HavenButtonSize.SMALL
+            )
         }
 
-        // ── B. Linux workspace ──
-        Spacer(modifier = Modifier.height(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            StorageSummaryCard(
-                title = stringResource(R.string.fm_storage_title),
-                caption = workspaceStorage?.let { reading ->
-                    reading.freeLabel?.let {
-                        stringResource(R.string.fm_storage_used_of_free, reading.usedLabel, it)
-                    } ?: stringResource(R.string.fm_storage_used_only, reading.usedLabel)
-                } ?: stringResource(R.string.fm_storage_caption),
-                trailing = null,
-                fraction = workspaceStorage?.fraction,
-                loading = workspaceStorageLoading && workspaceStorage == null,
-                onClick = { onOpenLinux("/") }
+        // ── 2. Shortcuts ──
+        HSectionHeader(stringResource(R.string.fm_shortcuts_title))
+        // Home follows the SELECTED Workspace identity's passwd record. A
+        // normal-user workspace also gets a separate Root Home place, so
+        // "/root" stays reachable without being called "Home".
+        val linuxTiles = buildList {
+            add(OverviewTile(stringResource(R.string.fm_place_root), "/", R.drawable.ic_haven_db, "/"))
+            add(
+                OverviewTile(
+                    stringResource(R.string.fm_place_home),
+                    homes.userHome,
+                    R.drawable.ic_haven_home,
+                    homes.userHome
+                )
             )
-            // Home follows the SELECTED Workspace identity's passwd record.
-            // A normal-user workspace also gets a separate Root Home place,
-            // so "/root" stays reachable without being called "Home".
-            val tiles = buildList {
-                add(OverviewTile(stringResource(R.string.fm_place_root), "/", R.drawable.ic_haven_db, "/"))
+            if (homes.showRootHomeShortcut) {
                 add(
                     OverviewTile(
-                        stringResource(R.string.fm_place_home),
-                        homes.userHome,
-                        R.drawable.ic_haven_home,
-                        homes.userHome
+                        stringResource(R.string.fm_place_root_home),
+                        homes.rootHome,
+                        R.drawable.ic_haven_lock,
+                        homes.rootHome
                     )
                 )
-                if (homes.showRootHomeShortcut) {
-                    add(
-                        OverviewTile(
-                            stringResource(R.string.fm_place_root_home),
-                            homes.rootHome,
-                            R.drawable.ic_haven_lock,
-                            homes.rootHome
-                        )
+            }
+            add(OverviewTile(stringResource(R.string.fm_place_tmp), "/tmp", R.drawable.ic_haven_clock, "/tmp"))
+            add(OverviewTile(stringResource(R.string.fm_place_etc), "/etc", R.drawable.ic_haven_sliders, "/etc"))
+            add(OverviewTile(stringResource(R.string.fm_place_opt), "/opt", R.drawable.ic_haven_box, "/opt"))
+            add(OverviewTile(stringResource(R.string.fm_place_usr), "/usr", R.drawable.ic_haven_folder, "/usr"))
+        }
+        TileGrid(tiles = linuxTiles, onClick = { onOpenLinux(it.path) })
+
+        // ── 3. Phone folders ──
+        if (granted) {
+            HSectionHeader(stringResource(R.string.fm_phone_folders_title))
+            val standard = listOf("Download", "Movies", "Music", "Pictures", "Documents", "DCIM")
+            val phoneTiles = standard.mapNotNull { label ->
+                androidPlaces.firstOrNull { it.label == label }?.let { place ->
+                    OverviewTile(
+                        title = when (label) {
+                            "Download" -> stringResource(R.string.fm_dir_downloads)
+                            "Movies" -> stringResource(R.string.fm_dir_movies)
+                            "Music" -> stringResource(R.string.fm_dir_music)
+                            "Pictures" -> stringResource(R.string.fm_dir_pictures)
+                            "Documents" -> stringResource(R.string.fm_dir_documents)
+                            else -> stringResource(R.string.fm_dir_dcim)
+                        },
+                        subtitle = null,
+                        iconRes = when (label) {
+                            "Download" -> R.drawable.ic_haven_download
+                            "Movies" -> R.drawable.ic_haven_play
+                            "Music" -> R.drawable.ic_haven_audio
+                            "Pictures" -> R.drawable.ic_haven_grid
+                            "Documents" -> R.drawable.ic_haven_file
+                            else -> R.drawable.ic_haven_monitor
+                        },
+                        path = place.path
                     )
                 }
-                add(OverviewTile(stringResource(R.string.fm_place_tmp), "/tmp", R.drawable.ic_haven_clock, "/tmp"))
-                add(OverviewTile(stringResource(R.string.fm_place_etc), "/etc", R.drawable.ic_haven_sliders, "/etc"))
-                add(OverviewTile(stringResource(R.string.fm_place_opt), "/opt", R.drawable.ic_haven_box, "/opt"))
-                add(OverviewTile(stringResource(R.string.fm_place_usr), "/usr", R.drawable.ic_haven_folder, "/usr"))
             }
-            TileGrid(tiles = tiles, onClick = { onOpenLinux(it.path) })
+            if (phoneTiles.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.fm_phone_folders_empty),
+                    style = HavenType.small,
+                    color = HavenTheme.colors.muted
+                )
+            } else {
+                TileGrid(tiles = phoneTiles, onClick = { onOpenAndroid(it.path) })
+            }
         }
     }
 }
 
-/** A compact storage card: icon, title, one-line caption, optional bar. */
+/**
+ * A concept `.st` storage card: title, one-line usage caption and the shared
+ * storage rail. The whole card is the target when a listing can be opened.
+ */
 @Composable
 private fun StorageSummaryCard(
     title: String,
     caption: String,
-    trailing: String?,
     fraction: Float?,
     loading: Boolean,
     onClick: (() -> Unit)?
@@ -1326,39 +2293,28 @@ private fun StorageSummaryCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(HavenDim.rCard))
-            .background(h.tint)
+            .background(h.surface)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .padding(horizontal = HavenDim.cardPad, vertical = 16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                painter = painterResource(R.drawable.ic_haven_storage),
-                contentDescription = null,
-                tint = h.primary,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = HavenType.rowTitle,
                     color = h.text,
-                    maxLines = 2
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = caption,
-                    style = HavenType.small,
-                    color = h.text2
+                    style = if (HavenScript.isArabicScript) HavenType.small else HavenType.descMono,
+                    color = h.text2,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
             if (loading) {
                 HSpinner(small = true)
-            } else if (trailing != null) {
-                Text(text = trailing, style = HavenType.num14, color = h.text2)
-            }
-            if (onClick != null) {
-                Spacer(modifier = Modifier.width(6.dp))
-                HChevron()
             }
         }
         if (fraction != null) {
@@ -1368,7 +2324,7 @@ private fun StorageSummaryCard(
     }
 }
 
-/** Two-across grid of compact destination tiles (a short list never needs lazy). */
+/** Concept `.short`: two-across tiles, 42dp badge, 72dp minimum height. */
 @Composable
 private fun TileGrid(tiles: List<OverviewTile>, onClick: (OverviewTile) -> Unit) {
     val h = HavenTheme.colors
@@ -1379,18 +2335,18 @@ private fun TileGrid(tiles: List<OverviewTile>, onClick: (OverviewTile) -> Unit)
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .heightIn(min = 72.dp)
+                            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 14.dp)))
                             .background(h.surface)
                             .clickable { onClick(tile) }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp)))
                                 .background(h.tint),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1398,7 +2354,7 @@ private fun TileGrid(tiles: List<OverviewTile>, onClick: (OverviewTile) -> Unit)
                                 painter = painterResource(tile.iconRes),
                                 contentDescription = null,
                                 tint = h.primary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -1442,7 +2398,7 @@ private fun HavenToastPill(
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(50))
+                .clip(havenChipShape())
                 .background(HavenTheme.colors.toast)
                 .padding(horizontal = 18.dp, vertical = 11.dp),
             contentAlignment = Alignment.Center
@@ -1456,6 +2412,32 @@ private fun HavenToastPill(
             )
         }
     }
+}
+
+/**
+ * Render a file's modification time in the app language.
+ *
+ * [FileInfo.lastModified] is *stored* in a machine format: ISO
+ * `yyyy-MM-dd HH:mm` from Android browsing, or the guest's `LC_ALL=C ls -lA`
+ * `MMM d HH:mm` / `MMM d yyyy`. Those machine formats must stay stable for
+ * parsing and sorting, but showing English "Dec" to a Persian reader is not
+ * localization. Parse with the existing C-locale parser, then format with the
+ * resolved app locale and the locale's own field order (via
+ * `getBestDateTimePattern`). Unparseable values fall back to the raw string —
+ * never hide a fact the source did provide.
+ */
+private fun formatModifiedForDisplay(raw: String, locale: Locale): String {
+    if (raw.isBlank()) return raw
+    val parsed = FileListPresentation.parseModified(raw) ?: return raw
+    val hasTime = raw.contains(':')
+    val skeleton = when {
+        !hasTime -> "yMMMd"
+        parsed.year == java.time.LocalDate.now().year -> "MMMdHm"
+        else -> "yMMMdHm"
+    }
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton)
+    val millis = parsed.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+    return java.text.SimpleDateFormat(pattern, locale).format(java.util.Date(millis))
 }
 
 /**
@@ -1474,36 +2456,45 @@ private fun FileRow(
     selected: Boolean,
     selectionMode: Boolean,
     onOpen: () -> Unit,
-    onLongPress: () -> Unit
+    onLongPress: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    // §1.115: a symlink used to render as a regular file whose
+    val h = HavenTheme.colors
+    // a symlink used to render as a regular file whose
     // name contained "-> /target"; the target is now its own line.
+    // Type + size + modification time in one line: the three facts a file
+    // manager's rows are expected to carry. A directory has no own size.
+    val displayLocale = LocalConfiguration.current.locales[0]
+    val modified = formatModifiedForDisplay(fileInfo.lastModified, displayLocale)
     val subtitle = when {
         fileInfo.isSymlink -> "→ ${fileInfo.linkTarget ?: "?"}"
-        fileInfo.isDirectory -> null
+        fileInfo.isDirectory -> modified.ifBlank { null }
         !fileInfo.hasByteSize -> stringResource(R.string.file_manager_device_node)
-        else -> formatFileSize(fileInfo.size)
+        else -> "${formatFileSize(fileInfo.size)} · $modified".trim(' ', '·')
     }
     // Issue #9: the combinedClickable lives on the row modifier and HRow's own
     // onClick stays null, so long-press (action sheet) and tap (open/toggle)
     // are owned by ONE gesture handler instead of fighting the kit's internal
-    // one.
+    // one. Concept `.on`: a selected row is painted with the tint token.
     HRow(
         title = fileInfo.name,
         onClick = null,
         description = subtitle,
         descriptionMono = true,
-        modifier = Modifier.combinedClickable(
-            onClick = onOpen,
-            onLongClick = onLongPress
-        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 14.dp)))
+            .background(if (selected) h.tint else Color.Transparent)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = onLongPress
+            ),
         leading = {
             if (selectionMode) {
                 // Selection affordance: a tick circle in place of the icon.
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(havenChipShape())
                         .background(if (selected) HavenTheme.colors.primary else HavenTheme.colors.surface2),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1518,7 +2509,7 @@ private fun FileRow(
                 }
             } else {
                 HRic(
-                    iconRes = if (fileInfo.isDirectory) R.drawable.ic_haven_folder else R.drawable.ic_haven_file,
+                    iconRes = FileTypes.iconFor(fileInfo.name, fileInfo.isDirectory),
                     tinted = fileInfo.isDirectory
                 )
             }
@@ -1551,7 +2542,7 @@ private fun SheetAction(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 46.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp)))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1576,6 +2567,8 @@ private fun SheetAction(
 private fun FileViewer(
     path: String,
     content: String?,
+    image: android.graphics.Bitmap?,
+    notice: String?,
     modifier: Modifier = Modifier
 ) {
     // Concept viewer body: one tight card holding the mono, pre-wrapped text.
@@ -1583,7 +2576,38 @@ private fun FileViewer(
     // everything past one screen was unreachable. Monospace because
     // this views config/source files, where alignment carries meaning.
     HCard(tight = true, modifier = modifier.fillMaxWidth()) {
-        if (content != null) {
+        if (image != null) {
+            // Bounded preview: the bitmap was downsampled while decoding, so
+            // this never holds more than roughly MAX_PREVIEW_IMAGE_PX² pixels.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = image.asImageBitmap(),
+                    contentDescription = stringResource(R.string.file_manager_preview_image),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f)
+                )
+            }
+        } else if (notice != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = notice,
+                    style = HavenType.body,
+                    color = HavenTheme.colors.text2,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else if (content != null) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1611,6 +2635,259 @@ private fun FileViewer(
 }
 
 private fun formatFileSize(bytes: Long): String = FileSizeFormatter.format(bytes)
+
+/**
+ * The import confirmation: destination first, then the collision policy.
+ *
+ * The policy is explicit because the previous behavior (silent overwrite /
+ * silent skip depending on the code path) is exactly the data-loss class the
+ * overhaul removes. KEEP_BOTH is preselected: it can never destroy a file.
+ */
+@Composable
+private fun ImportCollisionDialog(
+    title: String,
+    count: Int?,
+    destination: String,
+    policy: CollisionPolicy,
+    onPolicyChange: (CollisionPolicy) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    HDialog(
+        title = title,
+        body = buildString {
+            append(stringResource(R.string.file_manager_import_into, destination))
+            if (count != null) {
+                append(" · ")
+                append(
+                    pluralStringResource(
+                        R.plurals.file_manager_item_count,
+                        count,
+                        count
+                    )
+                )
+            }
+        },
+        onDismiss = onDismiss,
+        actions = {
+            HButton(
+                label = stringResource(R.string.common_cancel),
+                onClick = onDismiss,
+                variant = HavenButtonVariant.SECONDARY,
+                size = HavenButtonSize.SMALL
+            )
+            HButton(
+                label = stringResource(R.string.file_manager_import_start),
+                onClick = onConfirm,
+                variant = HavenButtonVariant.PRIMARY,
+                size = HavenButtonSize.SMALL
+            )
+        },
+        content = {
+            Text(
+                text = stringResource(R.string.file_manager_import_collision_body),
+                style = HavenType.small,
+                color = HavenTheme.colors.muted,
+                modifier = Modifier.padding(top = 4.dp, bottom = 6.dp)
+            )
+            CollisionOption(
+                label = stringResource(R.string.file_manager_import_collision_keep),
+                selected = policy == CollisionPolicy.KEEP_BOTH,
+                onClick = { onPolicyChange(CollisionPolicy.KEEP_BOTH) }
+            )
+            CollisionOption(
+                label = stringResource(R.string.file_manager_import_collision_replace),
+                selected = policy == CollisionPolicy.REPLACE,
+                onClick = { onPolicyChange(CollisionPolicy.REPLACE) }
+            )
+            CollisionOption(
+                label = stringResource(R.string.file_manager_import_collision_skip),
+                selected = policy == CollisionPolicy.SKIP,
+                onClick = { onPolicyChange(CollisionPolicy.SKIP) }
+            )
+        }
+    )
+}
+
+/** One radio-style collision-policy row. */
+@Composable
+private fun CollisionOption(label: String, selected: Boolean, onClick: () -> Unit) {
+    val h = HavenTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CONTROL, 12.dp)))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(havenChipShape())
+                .background(if (selected) h.primary else h.surface2),
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    painterResource(R.drawable.ic_haven_check),
+                    contentDescription = null,
+                    tint = h.onPrimary,
+                    modifier = Modifier.size(12.dp)
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = HavenType.body,
+            color = h.text,
+            maxLines = 2
+        )
+    }
+}
+
+/**
+ * Live transfer card. While running it shows the file in flight, byte
+ * progress, the completed/total file count and throughput; once finished it
+ * shows the verdict (complete / partial / cancelled / failed) and a dismiss
+ * action. Cancelling is always available while bytes are moving.
+ */
+@Composable
+private fun TransferBanner(
+    state: FileTransferEngine.State,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val h = HavenTheme.colors
+    val progress = state.progress
+    val heading = when {
+        state.running && state.kind == FileTransferEngine.Kind.IMPORT ->
+            stringResource(R.string.file_manager_transfer_importing)
+        state.running -> stringResource(R.string.file_manager_transfer_exporting)
+        state.error != null -> stringResource(R.string.file_manager_operation_failed, "")
+        else -> when {
+            state.summary?.cancelled == true ->
+                stringResource(R.string.file_manager_transfer_cancelled)
+            state.summary?.isComplete == true && state.summary?.hasSkips == true ->
+                stringResource(
+                    R.string.file_manager_transfer_imported_skipped,
+                    state.summary?.completedFiles ?: 0,
+                    state.summary?.skippedFiles ?: 0
+                )
+            state.summary?.isComplete == true -> pluralStringResource(
+                R.plurals.file_manager_transfer_imported_count,
+                state.summary?.completedFiles ?: 0,
+                state.summary?.completedFiles ?: 0
+            )
+            state.summary?.isPartial == true && state.summary?.hasSkips == true ->
+                stringResource(
+                    R.string.file_manager_transfer_partial_files_skipped,
+                    state.summary?.completedFiles ?: 0,
+                    state.summary?.failures?.size ?: 0,
+                    state.summary?.skippedFiles ?: 0,
+                    state.summary?.firstFailure?.reason.orEmpty()
+                )
+            state.summary?.isPartial == true -> stringResource(
+                R.string.file_manager_transfer_partial_files,
+                state.summary?.completedFiles ?: 0,
+                state.summary?.failures?.size ?: 0,
+                state.summary?.firstFailure?.reason.orEmpty()
+            )
+            else -> stringResource(
+                R.string.file_manager_transfer_failed,
+                state.summary?.firstFailure?.reason.orEmpty()
+            )
+        }
+    }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(HavenDim.rCard))
+            .background(h.surface2)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (state.running) {
+                HSpinner(small = true)
+                Spacer(modifier = Modifier.width(10.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = heading,
+                    style = HavenType.rowTitle,
+                    color = h.text,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = when {
+                        state.running && progress.currentName.isNotBlank() -> progress.currentName
+                        else -> state.destinationLabel
+                    },
+                    style = HavenType.descMono,
+                    color = h.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            HIconGhost(
+                iconRes = if (state.running) R.drawable.ic_haven_close else R.drawable.ic_haven_check,
+                contentDescription = stringResource(
+                    if (state.running) {
+                        R.string.file_manager_transfer_cancel
+                    } else {
+                        R.string.file_manager_import_start
+                    }
+                ),
+                onClick = if (state.running) onCancel else onDismiss,
+                tint = if (state.running) h.red else h.primary,
+                small = true
+            )
+        }
+        if (state.running) {
+            Spacer(modifier = Modifier.height(8.dp))
+            val percent = progress.percent
+            if (percent != null) {
+                HStorageBar(fraction = percent / 100f, color = h.primary)
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            val total = progress.totalBytes
+            val bytesLabel = buildString {
+                append(FileSizeFormatter.format(progress.bytesTransferred))
+                if (total != null) {
+                    append(" / ")
+                    append(FileSizeFormatter.format(total))
+                } else if (progress.currentFileSize != null) {
+                    append(" / ")
+                    append(FileSizeFormatter.format(progress.currentFileSize))
+                }
+            }
+            val countLabel = progress.totalFiles?.let { totalFiles ->
+                "${progress.filesCompleted}/$totalFiles"
+            }
+            val speed = progress.bytesPerSecond
+            Text(
+                text = listOfNotNull(
+                    countLabel,
+                    bytesLabel,
+                    speed?.let {
+                        stringResource(
+                            R.string.file_manager_transfer_speed,
+                            FileSizeFormatter.format(it)
+                        )
+                    }
+                ).joinToString(" · "),
+                style = HavenType.small,
+                color = h.text2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 /**
  * Issue #9 (2026-09-03): the text editor — a monospace [BasicTextField] with
@@ -1708,31 +2985,38 @@ private fun FileEditor(
                     .padding(start = 20.dp, end = 20.dp, bottom = 20.dp)
                     .fillMaxWidth()
             ) {
-                BasicTextField(
-                    value = field,
-                    onValueChange = {
-                        field = it
-                        onTextChange(it.text)
-                    },
-                    readOnly = state.saving,
-                    textStyle = HavenType.monoBlock.copy(color = h.text),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    decorationBox = { inner ->
-                        // The colored string paints the syntax layer; the raw
-                        // field keeps editing semantics. When the buffer was
-                        // just changed (before the debounce flush) the plain
-                        // text renders — colors catch up within 250 ms.
-                        if (highlighted.text == field.text) {
-                            Text(text = highlighted, style = HavenType.monoBlock.copy(color = h.text))
-                        } else {
-                            Text(text = field.text, style = HavenType.monoBlock.copy(color = h.text))
+                // LTR island: source code is a column-addressed technical
+                // artifact. Arabic/Persian text inside a source file still gets
+                // its normal bidi run, but the editor's base direction, caret
+                // movement and indentation stay left-to-right. The file header
+                // above is application chrome and mirrors normally.
+                EmbeddedLinuxSurface(modifier = Modifier.fillMaxSize()) {
+                    BasicTextField(
+                        value = field,
+                        onValueChange = {
+                            field = it
+                            onTextChange(it.text)
+                        },
+                        readOnly = state.saving,
+                        textStyle = HavenType.monoBlock.copy(color = h.text),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        decorationBox = { inner ->
+                            // The colored string paints the syntax layer; the raw
+                            // field keeps editing semantics. When the buffer was
+                            // just changed (before the debounce flush) the plain
+                            // text renders — colors catch up within 250 ms.
+                            if (highlighted.text == field.text) {
+                                Text(text = highlighted, style = HavenType.monoBlock.copy(color = h.text))
+                            } else {
+                                Text(text = field.text, style = HavenType.monoBlock.copy(color = h.text))
+                            }
+                            inner()
                         }
-                        inner()
-                    }
-                )
+                    )
+                }
             }
         }
     }

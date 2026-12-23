@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §16 — Distribution-aware desktop presets offered for the VNC run mode.
+ * Distribution-aware desktop presets offered for the VNC run mode.
  *
  * The desktop probe (`ui/screens/desktop/XvncProvisioner`-style `which`
  * checks) only answers "is an X client present?"; when it is not, these
@@ -61,7 +61,7 @@ enum class DesktopPreset(
         private const val KEY_ZYPPER = "zypper"
 
         /**
-         * 2026-09-02 (guided desktop installer, Phase 3): the APT package
+         * 2026-09-02 (guided desktop installer,): the APT package
          * list per preset — the SINGLE source for both the [installCommand]
          * apt branch and [simulateCommand]. One list per family, so the
          * guided flow's `apt-get -s` size quote can never name packages the
@@ -73,14 +73,54 @@ enum class DesktopPreset(
          * on a live device in this environment.
          */
         fun aptPackageNames(preset: DesktopPreset): List<String> = when (preset) {
-            XFCE -> listOf("xfce4", "xfce4-terminal", "dbus-x11")
-            LXQT -> listOf("lxqt-core", "lxqt-terminal", "dbus-x11")
+            // --no-install-recommends skips Recommends, so name the core
+            // desktop pieces explicitly (all are real Debian/Ubuntu package
+            // names; this environment has no live guest to validate installs).
+            XFCE -> listOf(
+                "xfce4",
+                "xfce4-session",
+                "xfwm4",
+                "xfce4-panel",
+                "xfce4-settings",
+                "xfdesktop4",
+                "thunar",
+                "xfce4-terminal",
+                "xfconf",
+                "dbus-x11"
+            )
+            // QTerminal is the LXQt terminal; lxqt-core brings the core session
+            // components, while Openbox is named because it is the WM and may
+            // otherwise arrive only through Recommends.
+            LXQT -> listOf(
+                "lxqt-core",
+                "lxqt-session",
+                "lxqt-panel",
+                "lxqt-runner",
+                "lxqt-config",
+                "openbox",
+                "pcmanfm-qt",
+                "qterminal",
+                "dbus-x11"
+            )
             OPENBOX -> listOf("openbox", "xterm", "dbus-x11")
             NONE -> emptyList()
         }
 
+        /** APT update option keeping translation indexes out of the download. */
+        private const val APT_UPDATE_OPTIONS = "-o Acquire::Languages=none"
+
         /**
-         * 2026-09-02 (guided desktop installer, Phase 3): the read-only
+         * APT install options shared by the real initial install and
+         * [simulateCommand]: no Recommends (the explicit lists above carry the
+         * desktop pieces), no translation lists, and unsafe-io only because
+         * this command is the one-shot initial workspace install — never an
+         * upgrade or a repeated install.
+         */
+        private const val APT_INSTALL_OPTIONS =
+            "--no-install-recommends -o Dpkg::Options::=--force-unsafe-io -o Acquire::Languages=none"
+
+        /**
+         * 2026-09-02 (guided desktop installer,): the read-only
          * simulation of the apt install (`apt-get -s install …`) used to
          * obtain a REAL size quote from the guest's own APT metadata before
          * the user confirms. Null when [preset] is [NONE] or [packageManagerKey]
@@ -91,7 +131,7 @@ enum class DesktopPreset(
         fun simulateCommand(preset: DesktopPreset, packageManagerKey: String): String? {
             if (preset == NONE) return null
             if (packageManagerKey.trim().lowercase() != KEY_APT) return null
-            return "apt-get -s install ${aptPackageNames(preset).joinToString(" ")}"
+            return "apt-get -s install $APT_INSTALL_OPTIONS ${aptPackageNames(preset).joinToString(" ")}"
         }
 
         /**
@@ -115,7 +155,7 @@ enum class DesktopPreset(
          */
         fun presentCheckCommand(preset: DesktopPreset): String? = when (preset) {
             XFCE -> "command -v startxfce4 >/dev/null 2>&1 || command -v xfce4-session >/dev/null 2>&1"
-            // §E fix: the LXQt probe covers both LXQt session launchers
+            //  fix: the LXQt probe covers both LXQt session launchers
             // (startlxqt, lxqt-session) before falling back to LXDE's
             // lxsession — the previous probe could miss an install that
             // shipped lxqt-session only.
@@ -153,7 +193,13 @@ enum class DesktopPreset(
          *
          * apt additionally refreshes its package index first and installs
          * with `DEBIAN_FRONTEND=noninteractive` so the streaming exec sees
-         * progress instead of a debconf prompt hanging on no tty.
+         * progress instead of a debconf prompt hanging on no tty. The apt
+         * branch is the lightweight initial-install form: `--no-install-recommends`
+         * plus the explicit package list, `-o Dpkg::Options::=--force-unsafe-io`
+         * only for this one-shot initial install, and
+         * `-o Acquire::Languages=none` on both update and install to avoid
+         * downloading translation indexes. [simulateCommand] mirrors the same
+         * package list and install options so its size quote matches.
          */
         fun installCommand(preset: DesktopPreset, packageManagerKey: String): String? {
             val key = packageManagerKey.trim().lowercase()
@@ -162,7 +208,8 @@ enum class DesktopPreset(
                     // 2026-09-02: built from [aptPackageNames] so the guided
                     // installer's size simulation and the real install can
                     // never disagree about what is being installed.
-                    KEY_APT -> "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y " +
+                    KEY_APT -> "apt-get update $APT_UPDATE_OPTIONS && " +
+                        "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_INSTALL_OPTIONS " +
                         aptPackageNames(XFCE).joinToString(" ")
                     KEY_PACMAN -> "pacman -Sy --noconfirm --needed xfce4 xfce4-terminal dbus-x11"
                     KEY_APK -> "apk update && apk add xfce4 xfce4-terminal dbus-x11"
@@ -175,7 +222,8 @@ enum class DesktopPreset(
                     // older releases was plain "lxqt" — device-validate if
                     // oldstable support ever matters). Built from
                     // [aptPackageNames] — see the XFCE note above.
-                    KEY_APT -> "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y " +
+                    KEY_APT -> "apt-get update $APT_UPDATE_OPTIONS && " +
+                        "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_INSTALL_OPTIONS " +
                         aptPackageNames(LXQT).joinToString(" ")
                     KEY_PACMAN -> "pacman -Sy --noconfirm --needed lxqt lxqt-terminal dbus-x11"
                     KEY_APK -> "apk update && apk add lxqt-core lxqt-terminal dbus-x11"
@@ -184,7 +232,8 @@ enum class DesktopPreset(
                     else -> null
                 }
                 OPENBOX -> when (key) {
-                    KEY_APT -> "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y " +
+                    KEY_APT -> "apt-get update $APT_UPDATE_OPTIONS && " +
+                        "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_INSTALL_OPTIONS " +
                         aptPackageNames(OPENBOX).joinToString(" ")
                     KEY_PACMAN -> "pacman -Sy --noconfirm --needed openbox xterm dbus-x11"
                     KEY_APK -> "apk update && apk add openbox xterm dbus-x11"

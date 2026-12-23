@@ -8,7 +8,7 @@ import org.junit.Test
 
 /**
  * Structural guard for the Device & System Information screen, in the exact
- * technique (and for the exact reason) as `AboutWiringSourceTest`/§1.19: this
+ * technique (and for the exact reason) as `AboutWiringSourceTest`: this
  * repo has no Compose UI harness, and an unreferenced composable compiles
  * perfectly — the highest-frequency defect here is a screen that exists but
  * nothing opens. These tests pin REACHABILITY and PURITY by scanning sources.
@@ -101,7 +101,7 @@ class DeviceInfoWiringSourceTest {
     fun theSettingsTabAcceptsTheCallback() {
         // The Settings tab is a top-level destination; the callback must be
         // accepted there and actually invoked by the Device & system row — an
-        // accepted-but-dropped parameter is the §1.19 bug shape.
+        // accepted-but-dropped parameter is the bug shape.
         assertTrue(
             "SettingsScreen must accept the callback",
             settingsScreen.contains("onOpenDeviceInfo: () -> Unit")
@@ -187,7 +187,7 @@ class DeviceInfoWiringSourceTest {
     @Test
     fun theDevicePackageNeverExecutesCommandsOrReadsProc() {
         // Everything in this list would be a second collection system — the
-        // exact thing Phase 11 forbids. Scans comment-stripped CODE only.
+        // exact thing forbids. Scans comment-stripped CODE only.
         listOf(deviceScreen, deviceMapper, viewModelSource).forEach { file ->
             val code = codeOnly(file)
             assertFalse(

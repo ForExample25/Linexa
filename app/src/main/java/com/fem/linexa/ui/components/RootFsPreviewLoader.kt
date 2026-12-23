@@ -14,7 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * §1.124 — decodes a §1.121 preview file into an [ImageBitmap] for the Home
+ * decodes a preview file into an [ImageBitmap] for the Home
  * card, off the main thread, with no image-loading library.
  *
  * **Why no Coil/Glide.** The obvious choice would be Coil's `AsyncImage`, and on
@@ -29,15 +29,15 @@ import kotlinx.coroutines.withContext
  *     caching, cross-fades, arbitrary content URIs, format sniffing across
  *     dozens of sources. None of that applies. This decodes **one local file per
  *     card**, already validated to be a contained, readable, non-empty
- *     `png`/`jpg`/`jpeg`/`webp` (§1.121), into a fixed-size square. That is a
+ *  `png`/`jpg`/`jpeg`/`webp`, into a fixed-size square. That is a
  *     `BitmapFactory` call and a memory cache keyed on the file's identity — the
  *     same `asImageBitmap()` pattern `VncViewer` already uses for its
  *     framebuffer.
  *
- * So the dependency footprint of §1.124 is zero new coordinates.
+ * So the dependency footprint of is zero new coordinates.
  *
  * **Everything here is fail-open.** A decode that fails is null, which the
- * caller renders as the pre-§1.121 letter/glyph avatar. This is reached from the
+ * caller renders as the pre- letter/glyph avatar. This is reached from the
  * Home list, so throwing would take down the whole screen over decoration — the
  * same reasoning as [com.fem.linexa.service.rootfs.RootFsPreviewImage]'s
  * read-time contract.
@@ -55,7 +55,7 @@ object RootFsPreviewLoader {
      * an IO dispatcher and read on the main thread, and there are single-digit
      * numbers of them.
      *
-     * A hit here is **not** a bypass of the §1.121 read-time check: the caller
+     * A hit here is **not** a bypass of the read-time check: the caller
      * only reaches this after [com.fem.linexa.service.rootfs.RootFsPreviewImage.resolveInside]
      * has re-verified containment on this very call, and the key includes the
      * file's mtime and length, so replaced bytes miss.
@@ -130,7 +130,7 @@ object RootFsPreviewLoader {
      * unchanged preview does not re-decode when Home re-emits its list — which
      * it does on every Room write, including each install progress tick.
      *
-     * **Phase 6b bug-fix:** the previous version computed the full cache key
+     * ** bug-fix:** the previous version computed the full cache key
      * — `cacheKeyOf(path, lastModified(), length())` — in the composable scope
      * so `produceState` would re-run its body when a preview file was
      * replaced. That made two `stat` syscalls per visible card per

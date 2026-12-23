@@ -44,7 +44,7 @@ import org.robolectric.annotation.Config
  * supplies the singleton provider, which is built here by hand identically to
  * AppModule).
  *
- * UI/UX Phase 3: the Performance dashboard destination (the second screen this
+ * UI/UX: the Performance dashboard destination (the second screen this
  * harness originally composed) was removed from the product; its harness
  * section went with it. Device & System Information is the surviving
  * destination and keeps the full pipeline coverage.

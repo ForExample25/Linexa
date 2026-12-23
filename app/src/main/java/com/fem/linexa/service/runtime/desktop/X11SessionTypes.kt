@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.desktop
 
 /**
- * The X11 readiness lifecycle (transformation spec §13), moved from the UI
+ * The X11 readiness lifecycle (transformation spec), moved from the UI
  * layer to the runtime so both the Desktop screen and the diagnostics
  * surface observe the SAME state machine.
  *
@@ -32,7 +32,7 @@ enum class X11SessionState {
 /**
  * Which server implementation backs the workspace's X11 display.
  *
- * Transformation spec §11/§13: X11 must be the preferred local GUI backend
+ * Transformation spec: X11 must be the preferred local GUI backend
  * and VNC the compatibility fallback. Two providers implement that:
  *
  * - [TERMUX_X11] — the real local-X11 transport. The guest runs the
@@ -52,7 +52,7 @@ enum class X11SessionState {
  *
  * Provider selection is deterministic: the X11 backend uses [TERMUX_X11]
  * when both prerequisites are present, else [XVNC] — and the selected
- * provider is reported to the user (§28: never a silent switch; the UI says
+ * provider is reported to the user (never a silent switch; the UI says
  * which transport the desktop is using).
  */
 enum class X11Provider(val id: String) {
@@ -74,7 +74,7 @@ enum class X11Provider(val id: String) {
 
 /**
  * Everything Linexa knows about driving the termux-x11 app from a guest
- * (transformation spec §13's reference mechanism, expressed as Linexa-native
+ * (transformation spec 's reference mechanism, expressed as Linexa-native
  * helpers). Pure strings/decisions only — the Android bits (package probing,
  * activity launch) live in the ViewModel, per the pure-provisioner +
  * Android-orchestrator convention the desktop codebase already follows.
@@ -112,7 +112,7 @@ object TermuxX11 {
 
 /**
  * Pure host-side readiness detection for the X11 unix socket
- * (transformation spec §13, and the audit's "readiness must not be a
+ * (transformation spec, and the audit's "readiness must not be a
  * magic delay").
  *
  * The workspace rootfs lives inside Linexa's private storage, so the guest's

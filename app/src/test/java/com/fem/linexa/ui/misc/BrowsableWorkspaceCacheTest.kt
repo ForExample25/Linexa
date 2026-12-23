@@ -22,7 +22,7 @@ import org.junit.Test
 import org.mockito.Mockito
 
 /**
- * P0-4 (2026-11-23 performance remediation): the SAF provider's workspace
+ *  (2026-11-23 performance remediation): the SAF provider's workspace
  * index. Pins the properties that removed the per-query `runBlocking`
  * repository read and the all-workspace validator sweep.
  */
@@ -215,7 +215,7 @@ class BrowsableWorkspaceCacheTest {
 
     @Test
     fun `a cold read never waits for the repository and converges afterwards`() {
-        // LINEXA-PERF-008: the first listing used to `runBlocking` on Room on
+        // the first listing used to `runBlocking` on Room on
         // whatever thread asked (a Binder thread for the SAF provider).
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val repo = repository(flow {

@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.81: feature-toggle resolution verification.
+ * feature-toggle resolution verification.
  *
  * The feature subsystem used to be decorative — the Features tab kept
  * toggle state in a local `mutableStateMapOf`, `WorkspaceMetadata.featureToggles`
@@ -24,6 +24,7 @@ class FeatureToggleResolutionTest {
         "ssh" to false,
         "storage" to true,
         "notifications" to true,
+        "open-url" to true,
         // Desktop prerequisites (2026-09-02): Desktop is NOT enabled by
         // default — a fresh workspace starts OFF and enabling is gated on a
         // live rootfs probe.
@@ -38,8 +39,8 @@ class FeatureToggleResolutionTest {
     fun noOverridesKeepsEveryDefault() {
         val resolved = resolveFeatureToggles(defaults, emptyMap())
         assertEquals(defaults, resolved)
-        // Five original defaults + desktop (2026-08) + gpu (2026-09).
-        assertEquals(7, resolved.size)
+        // Five original defaults + desktop (2026-08) + gpu (2026-09) + open-url.
+        assertEquals(8, resolved.size)
     }
 
     @Test
@@ -82,8 +83,8 @@ class FeatureToggleResolutionTest {
     fun unknownOverrideKeysAreCarriedThroughLosslessly() {
         val resolved = resolveFeatureToggles(defaults, mapOf("camera" to true, "audio" to true))
         assertTrue(resolved.getValue("camera"))
-        // GPU work (2026-09): 7 built-in defaults + the unknown "camera" override.
-        assertEquals(8, resolved.size)
+        // GPU work (2026-09): 8 built-in defaults + the unknown "camera" override.
+        assertEquals(9, resolved.size)
     }
 
     @Test
@@ -115,11 +116,11 @@ class FeatureToggleResolutionTest {
     }
 
     /**
-     * §1.117: the catalog must contain ONLY features with a real mechanism.
+     * the catalog must contain ONLY features with a real mechanism.
      *
      * `mic`, `gpu`, `usb`, `camera` and `location` used to render as ordinary
      * working switches that persisted a Room row no code ever read, so flipping
-     * one implied a capability that did not exist (§5's own recommendation was
+     * one implied a capability that did not exist ('s own recommendation was
      * to remove or clearly label them). This is the guard: re-adding a feature
      * id here without wiring a consumer fails, rather than shipping a decorative
      * toggle again.
@@ -130,15 +131,17 @@ class FeatureToggleResolutionTest {
     @Test
     fun theCatalogContainsOnlyImplementedFeatures() {
         val implemented = setOf(
-            // WorkspaceAudioSupervisor (§1.113)
+            // WorkspaceAudioSupervisor
             "audio",
-            // WorkspaceClipboardSupervisor (§1.112)
+            // WorkspaceClipboardSupervisor
             "clipboard",
-            // WorkspaceFeatureSupervisor.reconcileSsh (§1.109)
+            // WorkspaceFeatureSupervisor.reconcileSsh
             "ssh",
-            // WorkspaceNotificationSupervisor (§1.111)
+            // WorkspaceNotificationSupervisor
             "notifications",
-            // PRootContainerRuntime.isSharedStorageEnabled (§1.82)
+            // WorkspaceXdgOpenSupervisor
+            "open-url",
+            // PRootContainerRuntime.isSharedStorageEnabled
             "storage",
             // WorkspaceCapabilities.desktopEnabled (top-bar gating) + the
             // Desktop screen's run-mode settings — Desktop Modes (2026-08)
@@ -179,7 +182,7 @@ class FeatureToggleResolutionTest {
 
     @Test
     fun aWorkspaceThatAlreadyPersistedARemovedToggleKeepsItWithoutRendering() {
-        // §1.117: removing the ids from the catalog must not corrupt an existing
+        // removing the ids from the catalog must not corrupt an existing
         // workspace's persisted map. resolveFeatureToggles carries unknown keys
         // through losslessly; the UI simply never renders them (it iterates the
         // catalog, not the map), and nothing reads them. `gpu` was re-added in

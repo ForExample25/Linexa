@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.99 — regression test for the "new terminal freezes / typing not received"
+ * regression test for the "new terminal freezes / typing not received"
  * input lag. Root cause: [PRootContainerRuntime.openTerminal] ran
  * `logExecForensics` — which contains `probeGuestFilesystem`, a FULL second
  * blocking PRoot boot — on EVERY terminal open, on Dispatchers.Main and while
@@ -35,12 +35,12 @@ import org.junit.rules.TemporaryFolder
  *  - a DIFFERENT workspace still gets its own first-open probe;
  *  - closing the workspace resets the latch so a fresh session re-probes once.
  *
- * **UI/UX Phase 7** added a second, outer condition: the dump is a *diagnostic*,
- * so it only runs while the user has "Enable debug info" on. Every §1.99 test
- * below therefore enables [DebugCapture] explicitly — the §1.99 boundary is about
+ * **UI/UX ** added a second, outer condition: the dump is a *diagnostic*,
+ * so it only runs while the user has "Enable debug info" on. Every test
+ * below therefore enables [DebugCapture] explicitly — the boundary is about
  * how often the probe runs *when it is wanted*, and asserting it against the
  * default (off) would silently pass by never probing at all.
- * [forensicsAreSkippedEntirelyWhileCaptureIsOff] is the Phase 7 half.
+ * [forensicsAreSkippedEntirelyWhileCaptureIsOff] is the half.
  */
 class PRootContainerRuntimeExecForensicsTest {
 
@@ -53,7 +53,7 @@ class PRootContainerRuntimeExecForensicsTest {
     @Before
     fun setUp() {
         ProotRuntimeTestHarness.resetSeccompMemo()
-        // UI/UX Phase 7: capture is fail-closed by default, and these tests are
+        // UI/UX: capture is fail-closed by default, and these tests are
         // about the diagnostic that capture permits.
         DebugCapture.setEnabled(true)
         val root = tmp.newFolder("fake-proot-root")
@@ -153,11 +153,11 @@ class PRootContainerRuntimeExecForensicsTest {
         )
     }
 
-    // ── UI/UX Phase 7 ─────────────────────────────────────────────────────
+    // ── UI/UX ─────────────────────────────────────────────────────
 
     @Test
     fun forensicsAreSkippedEntirelyWhileCaptureIsOff() = runBlocking {
-        // §1.99 bounded this to once per workspace per process. That first run is
+        //  bounded this to once per workspace per process. That first run is
         // still a full second blocking PRoot boot on the main thread under
         // sessionsLock — paid for a report a user with debug info off cannot read.
         DebugCapture.setEnabled(false)

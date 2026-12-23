@@ -4,6 +4,7 @@ import com.fem.linexa.core.logging.Logger
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
@@ -15,24 +16,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.InputStream
 import java.net.Socket
 
 /**
- * Minimal VNC/RFB 3.8 client for desktop viewing (Phase 4, Path B).
+ * Minimal VNC/RFB 3.8 client for desktop viewing (Path B).
  *
- * Audit fix (2026-07-26, §1.19): the original version skipped ClientInit/
+ * Audit fix (2026-07-26,): the original version skipped ClientInit
  * ServerInit entirely and never sent a FramebufferUpdateRequest, so against a
  * spec-compliant server it never received a frame.
  *
- * §1.94: an explicit SetEncodings message is sent after SetPixelFormat.
+ * an explicit SetEncodings message is sent after SetPixelFormat.
  *
- * §1.114 — the decode path was audited against RFB 3.8 and four defects that
+ * the decode path was audited against RFB 3.8 and four defects that
  * are invisible at compile time were fixed:
  *
  * 1. **Server message types were mis-numbered.** `Bell` was 3; in RFB 3.8 the
  *    types are 0 FramebufferUpdate, 1 SetColourMapEntries, **2 Bell**,
  *    **3 ServerCutText**. A real ServerCutText (which a server sends whenever
- *    the remote clipboard changes — an ordinary event, especially with §1.112's
+ *  the remote clipboard changes — an ordinary event, especially with 's
  *    clipboard bridge running) was logged as a Bell, and *neither* it nor
  *    SetColourMapEntries had its variable-length payload consumed. Every
  *    subsequent read was then misaligned: the session silently decoded garbage.
@@ -55,11 +57,11 @@ import java.net.Socket
  *    ([VncPixels.copyRect]) — while *not* supporting it meant taking the
  *    fail-loud path on completely ordinary server behaviour.
  *
- * §1.151 added **ZRLE** ([VncZrle]) as a third encoding, on the reasoning that Raw
+ *  added **ZRLE** ([VncZrle]) as a third encoding, on the reasoning that Raw
  * sends every changed pixel uncompressed — 8.3 MB on the wire for a full 1920×1080
  * repaint.
  *
- * §1.152 **stops advertising it**, while keeping the decoder and its tests. The
+ *  **stops advertising it**, while keeping the decoder and its tests. The
  * bandwidth argument does not apply to this transport: the server is `Xvnc` on
  * `127.0.0.1` inside the same guest ([DesktopViewModel.VNC_HOST]), so the "wire" is
  * the loopback interface and its cost is a memory copy, not a link. Both ends also
@@ -77,10 +79,10 @@ import java.net.Socket
  *
  * Still deliberately out of scope: RRE/Hextile/Tight encodings, and any
  * authentication beyond `None` (the daemon is started with `-SecurityTypes None`
- * on host loopback, §1.83; [SecurityUnsupportedException] makes an
+ * on host loopback,; [SecurityUnsupportedException] makes an
  * authenticating server a clear error rather than a garbled handshake).
  *
- * §1.153 — **this client owns its own IO-dispatched scope.** Every version before
+ * **this client owns its own IO-dispatched scope.** Every version before
  * it was constructed from `DesktopScreen`'s `rememberCoroutineScope()`, whose
  * dispatcher is `AndroidUiDispatcher.Main`, and that single fact bounded the whole
  * desktop's frame rate:
@@ -95,7 +97,7 @@ import java.net.Socket
  *    and competed with the drawing it produced.
  *  - [sendPointerEvent], [sendKeysym] and [sendWheel] all `scope.launch`, so a
  *    pointer message also waited for a Main-queue turn *before* reaching the
- *    socket. §1.152's `tcpNoDelay` could not help with that: the delay was before
+ *  socket. 's `tcpNoDelay` could not help with that: the delay was before
  *    the write, not inside it.
  *
  * The loop and the writes now run on [Dispatchers.IO] from the outset, and the
@@ -110,12 +112,12 @@ import java.net.Socket
  * The lifecycle consequence is the reason this is not a one-line change: the
  * client's coroutines are no longer cancelled by the composition going away, so
  * [disconnect] is now the only thing that stops them, and `DesktopScreen`'s
- * `DisposableEffect(vncClient)` (§1.140) is the only thing that calls it on the way
- * out. That effect already existed — §1.140 added it because `disconnect` was
+ * `DisposableEffect(vncClient)` is the only thing that calls it on the way
+ * out. That effect already existed — added it because `disconnect` was
  * already the only thing that closed the socket — so the ownership was in fact
  * already there and only the scope had not caught up.
  *
- * §1.153 also adds [stats]: the audit that produced this change could prove the
+ *  also adds [stats]: the audit that produced this change could prove the
  * mechanism from source but could not measure its share of the symptom, because the
  * render path emits no timing at all. See [VncRenderStats].
  */
@@ -134,6 +136,15 @@ class VncClient(
     class SecurityUnsupportedException(val offered: List<Int>) :
         IllegalStateException("VNC server requires authentication (types $offered); only 'None' is supported")
 
+    /**
+     * Input ordering: every pointer/key/wheel write is dispatched onto this
+     * single-lane view of Dispatchers.IO instead of the multi-threaded pool,
+     * so a key release cannot overtake its press and a pointer move cannot
+     * overtake the click that produced it.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val writer = Dispatchers.IO.limitedParallelism(1)
+
     private var socket: Socket? = null
     private var inputStream: BufferedInputStream? = null
     private var outputStream: BufferedOutputStream? = null
@@ -142,20 +153,33 @@ class VncClient(
     /**
      * Desktop Modes: the connection's authentication credential and encoding
      * preference, set by [connect] from the Desktop run-mode settings. Both
-     * default to the §1.152 behaviour (no auth, no ZRLE offer), so a plain
+     * default to the behaviour (no auth, no ZRLE offer), so a plain
      * `connect(host, port)` is byte-identical to the pre-Desktop-Modes client.
      */
     private var authPassword: String? = null
     private var preferZrle: Boolean = false
+    private var rgb565: Boolean = false
+
+    /**
+     * Reusable Raw-rectangle wire buffer. It only grows when a larger
+     * rectangle arrives; a full-screen update no longer allocates a fresh
+     * multi-megabyte ByteArray on every frame.
+     */
+    private var rawPixelBuffer: ByteArray = ByteArray(0)
+
+    /** Guards [updatesPaused] and [updateRequestOutstanding]. */
+    private val updateLock = Any()
+    private var updatesPaused: Boolean = false
+    private var updateRequestOutstanding: Boolean = false
 
     /** The persistent framebuffer rectangles are composed into. */
     private var pixels: IntArray = IntArray(0)
     private var generation = 0L
-    // Phase 2C instrumentation: one-shot flag for the T4 first-frame log line (reset in disconnect()).
+    //  instrumentation: one-shot flag for the T4 first-frame log line (reset in disconnect).
     private var firstUpdateLogged = false
 
     /**
-     * §1.147 — the region of [pixels] the consumer has not yet uploaded.
+     * the region of [pixels] the consumer has not yet uploaded.
      *
      * Owned here rather than derived per-update because it must survive frames
      * the `StateFlow` conflates away; the consumer clears it via
@@ -164,10 +188,10 @@ class VncClient(
     private val dirty = VncDirtyRegion()
 
     /**
-     * §1.153 — the render path's measurement. Off unless debug capture is on.
+     * the render path's measurement. Off unless debug capture is on.
      *
      * Not private because the consumer supplies one of the three quantities: the copy
-     * the view actually performs is not the region this client published (§1.150
+     * the view actually performs is not the region this client published (
      * unions it with the back buffer's debt), and the cost worth measuring is the
      * copy that happened. [VncViewer] routes [VncSurfaceView]'s report here.
      *
@@ -194,12 +218,12 @@ class VncClient(
     private val _error = MutableStateFlow<String?>(null)
 
     /**
-     * §1.151 — the connection's single zlib stream for ZRLE, or null before the
+     * the connection's single zlib stream for ZRLE, or null before the
      * first ZRLE rectangle.
      *
      * **Per connection, not per rectangle** — see [VncZlibStream], which exists as
      * its own type precisely so that rule is assertable without a socket. Created
-     * lazily because a server may never send a ZRLE rectangle (and since §1.152 it
+     * lazily because a server may never send a ZRLE rectangle (and since it
      * is not even asked to — the encoding is no longer advertised, so in practice
      * this stays null for the whole session unless a server sends ZRLE unasked), and
      * ended by [closeSocketQuietly].
@@ -210,7 +234,7 @@ class VncClient(
     private var zlibStream: VncZlibStream? = null
 
     /**
-     * §1.114: the last connection/stream failure, or null. Previously written
+     * the last connection/stream failure, or null. Previously written
      * and never read — a refused connection left the screen showing "Connecting…"
      * forever with no way to tell it apart from a slow one. [DesktopScreen] now
      * renders this.
@@ -224,7 +248,7 @@ class VncClient(
      * One-way by construction — this client never sends ClientCutText — so
      * there is no loop: a remote copy becomes an Android-clipboard write, and
      * the Android clipboard's own changes never flow back onto the wire. The
-     * host→guest direction remains the §1.112 file-spool bridge, which serves
+     * host→guest direction remains the file-spool bridge, which serves
      * the terminal and, via real `xclip`, the desktop's own X selection.
      */
     private val _remoteClipboard = MutableStateFlow<String?>(null)
@@ -243,7 +267,7 @@ class VncClient(
         private const val MAX_DESKTOP_NAME_BYTES = 4096
 
         /**
-         * §1.153 — the scope a [VncClient] owns by default.
+         * the scope a [VncClient] owns by default.
          *
          * `SupervisorJob` so that a failed input write cannot cancel the receive
          * loop (they are siblings, and a socket write failing is already surfaced
@@ -260,7 +284,7 @@ class VncClient(
             CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("VncClient"))
 
         /**
-         * §1.114: a read timeout, where the pre-§1.114 client set `soTimeout = 0`
+         * a read timeout, where the pre- client set `soTimeout = 0`
          * (block forever). A wedged server would otherwise pin the receive
          * coroutine permanently with no error and no recovery. Generous, because
          * an *idle* desktop legitimately sends nothing for a long time — this is
@@ -274,7 +298,7 @@ class VncClient(
         private const val MSG_KEY_EVENT = 4
         private const val MSG_POINTER_EVENT = 5
 
-        // RFB 3.8 §7.6 server → client message types. The pre-§1.114 constant
+        // RFB 3.8 server → client message types. The pre- constant
         // `SERVER_MSG_BELL = 3` was wrong; 3 is ServerCutText.
         private const val SERVER_MSG_FRAMEBUFFER_UPDATE = 0
         private const val SERVER_MSG_SET_COLOUR_MAP_ENTRIES = 1
@@ -288,9 +312,9 @@ class VncClient(
         internal const val ENCODING_DESKTOP_SIZE = -311
 
         /**
-         * §1.151 — ZRLE (RFB 3.8 §7.7.6). See [VncZrle] for the decoder.
+         * ZRLE (RFB 3.8). See [VncZrle] for the decoder.
          *
-         * §1.152: **decoded but no longer advertised** — see
+         * **decoded but no longer advertised** — see
          * [buildSetEncodingsMessage]. The branch in [readRectangle] is kept because a
          * server is not obliged to restrict itself to the advertised set, and a
          * rectangle this client can decode must not become a fatal desync; and
@@ -310,7 +334,7 @@ class VncClient(
         private const val MAX_CUT_TEXT_BYTES = 64 * 1024
 
         /**
-         * §1.151 — upper bound on a single ZRLE rectangle's *compressed* length.
+         * upper bound on a single ZRLE rectangle's *compressed* length.
          *
          * The length arrives on the wire and is allocated immediately, so it is
          * checked rather than trusted: 32 MB is far above any real rectangle (a
@@ -320,7 +344,7 @@ class VncClient(
         internal const val MAX_ZRLE_RECTANGLE_BYTES = 32 * 1024 * 1024
 
         /**
-         * RFB security type 2 — VNC authentication (RFC 6143 §7.2.2), implemented
+         * RFB security type 2 — VNC authentication (RFC 6143), implemented
          * from scratch in [VncAuth] (Desktop Modes work). Previously this client
          * spoke only `None`, which is why the server had to be started with
          * `-SecurityTypes None` and any local app could reach the desktop.
@@ -332,8 +356,8 @@ class VncClient(
 
         /**
          * RFB wheel buttons live in the pointer message's button *mask*:
-         * bit 3 (0x08) is wheel-up, bit 4 (0x10) is wheel-down (RFB 3.8 §7.5.5,
-         * buttons 4 and 5). §1.114: the pre-§1.114 code wrote the *values* 4 and
+         * bit 3 (0x08) is wheel-up, bit 4 (0x10) is wheel-down (RFB 3.8,
+         * buttons 4 and 5).: the pre- code wrote the *values* 4 and
          * 5 into the mask, which the server reads as "buttons 3+4 pressed" and
          * "buttons 1+4 pressed" — a scroll gesture therefore also sent phantom
          * left/middle clicks.
@@ -342,7 +366,7 @@ class VncClient(
         internal const val BUTTON_MASK_WHEEL_DOWN = 0x10
 
         /**
-         * §1.94 + §1.114 + §1.151 + §1.152 + Desktop Modes: pure builder for the RFB
+         *  + + + + Desktop Modes: pure builder for the RFB
          * SetEncodings message.
          *
          * byte 0 = message-type (2), byte 1 = padding,
@@ -355,18 +379,24 @@ class VncClient(
          * cheaper than any of them for the same region. Raw follows and is never
          * dropped: it is mandatory per the spec.
          *
-         * §1.152 kept [ENCODING_ZRLE] out of the default offer: on the loopback
+         *  kept [ENCODING_ZRLE] out of the default offer: on the loopback
          * transport the deflate and the inflate both run on the one phone CPU, so
          * advertising it is a measured pessimisation *for local use*. Desktop Modes
          * turns the offer into a parameter ([preferZrle]) rather than reverting the
          * decision: the default call — what [sendSetEncodings] sends with the
-         * setting off — is byte-identical to §1.152, and the opt-in exists for the
+         * setting off — is byte-identical to, and the opt-in exists for the
          * non-loopback transports (an `adb reverse` tunnel to a PC, a future remote
          * viewer) where the bandwidth ZRLE saves is real. The decoder branch was
          * never removed, so the opt-in needs no other change.
          */
-        internal fun buildSetEncodingsMessage(preferZrle: Boolean = false): ByteArray {
-            val encodings = if (preferZrle)
+        internal fun buildSetEncodingsMessage(
+            preferZrle: Boolean = false,
+            rgb565: Boolean = false
+        ): ByteArray {
+            // ZRLE's CPIXEL decoder is fixed to the 32bpp 3-byte CPIXEL format,
+            // so a 16-bit RGB565 session never advertises it even when the
+            // non-loopback opt-in asks for ZRLE.
+            val encodings = if (preferZrle && !rgb565)
                 listOf(ENCODING_COPY_RECT, ENCODING_ZRLE, ENCODING_RAW)
             else
                 listOf(ENCODING_COPY_RECT, ENCODING_RAW)
@@ -386,9 +416,79 @@ class VncClient(
         }
 
         /**
-         * §1.114: pure selection of the client's ProtocolVersion reply.
+         * Pure builder for RFB SetPixelFormat (message type 0).
          *
-         * The pre-§1.114 client always answered `RFB 003.008` regardless of what
+         * The default is the 32bpp/depth-24 little-endian BGRX format the
+         * client has always requested. [rgb565] selects 16bpp/depth-16 with
+         * 5:6:5 bits at shifts 11/5/0, halving both the wire payload and the
+         * viewer bitmap. Kept pure so the exact bytes are JVM-testable and
+         * cannot drift from [VncPixels]'s decoders.
+         */
+        internal fun buildSetPixelFormatMessage(rgb565: Boolean = false): ByteArray {
+            val msg = ByteArray(20)
+            msg[0] = MSG_SET_PIXEL_FORMAT.toByte()
+            if (rgb565) {
+                msg[4] = 16
+                msg[5] = 16
+                msg[6] = 0
+                msg[7] = 1
+                putU16Be(msg, 8, 31)
+                putU16Be(msg, 10, 63)
+                putU16Be(msg, 12, 31)
+                msg[14] = 11
+                msg[15] = 5
+                msg[16] = 0
+            } else {
+                msg[4] = 32
+                msg[5] = 24
+                msg[6] = 0
+                msg[7] = 1
+                putU16Be(msg, 8, 255)
+                putU16Be(msg, 10, 255)
+                putU16Be(msg, 12, 255)
+                msg[14] = 16
+                msg[15] = 8
+                msg[16] = 0
+            }
+            return msg
+        }
+
+        private fun putU16Be(bytes: ByteArray, offset: Int, value: Int) {
+            bytes[offset] = ((value shr 8) and 0xFF).toByte()
+            bytes[offset + 1] = (value and 0xFF).toByte()
+        }
+
+        /**
+         * Reads exactly [length] bytes from [input] into [buffer] at offset 0.
+         *
+         * The explicit length lets the Raw path reuse a growable wire buffer
+         * while reading only the rectangle's payload instead of the whole
+         * buffer capacity. Bounds are checked first so a bad length can never
+         * be used as an out-of-bounds write, and short socket reads are looped
+         * until the requested count has arrived (or the peer closes).
+         */
+        internal fun readFully(
+            input: InputStream,
+            buffer: ByteArray,
+            length: Int = buffer.size
+        ) {
+            if (length < 0 || length > buffer.size) {
+                throw IllegalArgumentException(
+                    "readFully length $length outside buffer of ${buffer.size}"
+                )
+            }
+            var offset = 0
+            while (offset < length) {
+                val read = input.read(buffer, offset, length - offset)
+                if (read == -1) throw IllegalStateException("Connection closed while reading")
+                offset += read
+            }
+        }
+
+        /**
+         * pure selection of the client's ProtocolVersion reply.
+         *
+         * The pre- client always answered `RFB 003.008` regardless of what
          * the server announced. Answering with a version *above* the server's is
          * a protocol violation, and the security handshake differs between 3.3
          * and 3.8 (3.3 sends a bare U32 security type with no list and no
@@ -407,21 +507,21 @@ class VncClient(
         internal fun isVersion37OrLater(version: String): Boolean = version == RFB_VERSION_3_8
 
         /**
-         * §1.114: pure security-type selection, extended by Desktop Modes to
+         * pure security-type selection, extended by Desktop Modes to
          * know VNC-Auth.
          *
          * Selection rules, in order:
          * - a **non-empty [password]** prefers [SECURITY_TYPE_VNC_AUTH] when the
          *   server offers it — the caller starting Xvnc with `-rfbauth` asked for
          *   an authenticated desktop, so the client must not silently downgrade;
-         * - otherwise [SECURITY_TYPE_NONE] when offered (the §1.114 behaviour —
+         * - otherwise [SECURITY_TYPE_NONE] when offered (the behaviour
          *   including the no-password case where the server offers both, because
          *   falling back can only happen when the *user* left the password empty);
          * - otherwise [SECURITY_TYPE_VNC_AUTH] when offered with no password is a
          *   failure, not a downgrade: the client has no credential, and guessing
          *   one would just produce a misleading "server rejected connection";
          * - anything else throws [SecurityUnsupportedException] instead of the
-         *   pre-§1.114 behaviour of picking `securityTypes[0]`, writing it, and
+         *  pre- behaviour of picking `securityTypes[0]`, writing it, and
          *   then reading the *first four bytes of the auth challenge* as a
          *   SecurityResult — which produced a misleading "server rejected
          *   connection" for what is really an unimplemented auth type.
@@ -438,7 +538,7 @@ class VncClient(
     /**
      * Open the connection.
      *
-     * Desktop Modes adds [password] (VNC-Auth; null/blank = the §1.152 `None`
+     * Desktop Modes adds [password] (VNC-Auth; null/blank = the `None`
      * behaviour) and [preferZrle] (advertise ZRLE for non-loopback transports).
      * Both are per-connection: [disconnect] ends the session but the instance
      * is reused by the screen, so the values are re-read on every [connect].
@@ -447,7 +547,8 @@ class VncClient(
         host: String = "127.0.0.1",
         port: Int = 5901,
         password: String? = null,
-        preferZrleEncodings: Boolean = false
+        preferZrleEncodings: Boolean = false,
+        useRgb565: Boolean = false
     ) {
         // Pre-release audit fix (2026-09-02, finding C1): connect used to
         // overwrite socket/streams and launch a SECOND receive loop without
@@ -459,6 +560,7 @@ class VncClient(
         disconnect()
         authPassword = password?.takeIf { it.isNotEmpty() }
         preferZrle = preferZrleEncodings
+        rgb565 = useRgb565
         withContext(Dispatchers.IO) {
             try {
                 Logger.d(TAG, "Connecting to VNC server at $host:$port")
@@ -467,17 +569,17 @@ class VncClient(
                 // empty remote-clipboard view — stale text from the previous
                 // connection must not masquerade as the remote's clipboard.
                 _remoteClipboard.value = null
-                // §1.153: the counters are per session. The same client instance is
+                // the counters are per session. The same client instance is
                 // reconnected by the screen (Running → not-Running → Running), and
                 // carrying the previous session's totals into the next one would mix
                 // two different configurations' numbers into one mean — which is
                 // exactly the mistake this instrumentation exists to prevent.
                 // `disconnect` has already logged the summary by this point.
                 stats.reset()
-                // Phase 2C instrumentation: per-session flag must reset here (not only in
-                // disconnect()) — the §12 auto-reconnect path calls connect() directly.
+                //  instrumentation: per-session flag must reset here (not only in
+                // disconnect) — the auto-reconnect path calls connect directly.
                 firstUpdateLogged = false
-                // §1.165: publish these counters as the ones the debug panel reads.
+                // publish these counters as the ones the debug panel reads.
                 // After the reset, so the window a reader sees starts at this
                 // connection. Two volatile writes per connection — see
                 // [VncRenderStatsRegistry] for why this is a registry and not a
@@ -486,7 +588,7 @@ class VncClient(
                 socket = Socket().apply {
                     connect(java.net.InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                     soTimeout = READ_TIMEOUT_MS
-                    // §1.152: disable Nagle. Every message this client sends is tiny
+                    // disable Nagle. Every message this client sends is tiny
                     // and latency-critical — a PointerEvent is 6 bytes, a KeyEvent 8,
                     // a FramebufferUpdateRequest 10 — and Nagle holds a small write
                     // back until the previous segment is acknowledged. That is exactly
@@ -514,7 +616,7 @@ class VncClient(
                 Logger.e(TAG, "Failed to connect", e)
                 _error.value = e.message ?: e::class.simpleName
                 _isConnected.value = false
-                // §1.114: a half-open socket from a failed handshake was leaked
+                // a half-open socket from a failed handshake was leaked
                 // before; close it so a retry starts clean.
                 closeSocketQuietly()
             }
@@ -586,8 +688,8 @@ class VncClient(
             throw IllegalStateException("Connection closed during security handshake")
         }
         if (numSecurityTypes == 0) {
-            // §1.114: a zero count means the server is REFUSING the connection
-            // and a reason string follows. The pre-§1.114 code fell through and
+            // a zero count means the server is REFUSING the connection
+            // and a reason string follows. The pre- code fell through and
             // read that reason's length as a SecurityResult.
             throw IllegalStateException("VNC server refused the connection: ${readReasonString(input)}")
         }
@@ -702,12 +804,12 @@ class VncClient(
         _frameWidth.value = width
         _frameHeight.value = height
         pixels = IntArray(width * height)
-        // §1.147: a resize invalidates every pixel the consumer holds (its bitmap
+        // a resize invalidates every pixel the consumer holds (its bitmap
         // is reallocated for the new geometry), so the whole framebuffer is dirty
         // and the first frame after one is necessarily a full upload.
         dirty.resize(width, height)
         generation++
-        _frame.value = VncFrame(pixels, width, height, generation, dirty.publish(generation))
+        _frame.value = VncFrame(pixels, width, height, generation, dirty.publish(generation), rgb565)
     }
 
     /**
@@ -717,65 +819,83 @@ class VncClient(
     private suspend fun sendSetPixelFormat() {
         withContext(Dispatchers.IO) {
             val output = requireNotNull(outputStream)
-            val msg = ByteArray(20)
-            msg[0] = MSG_SET_PIXEL_FORMAT.toByte()
-            // msg[1..3] padding = 0
-            msg[4] = 32   // bits-per-pixel
-            msg[5] = 24   // depth
-            msg[6] = 0    // big-endian-flag = false
-            msg[7] = 1    // true-colour-flag = true
-            writeU16(msg, 8, 255)   // red-max
-            writeU16(msg, 10, 255)  // green-max
-            writeU16(msg, 12, 255)  // blue-max
-            msg[14] = 16  // red-shift
-            msg[15] = 8   // green-shift
-            msg[16] = 0   // blue-shift
-            // msg[17..19] padding = 0
-            output.write(msg)
+            output.write(buildSetPixelFormatMessage(rgb565))
             output.flush()
         }
     }
 
     /**
      * Advertise the encodings this client asks the server to use (CopyRect,
-     * Raw — plus ZRLE when the run-mode setting opts in). Per RFB 3.8 §6.3.3
+     * Raw — plus ZRLE when the run-mode setting opts in). Per RFB 3.8
      * this must follow SetPixelFormat and precede the first
      * FramebufferUpdateRequest; without it the server uses its own default set,
      * which may include encodings we cannot parse.
      *
-     * §1.152: the advertised set is always a subset of the *decoded* set —
+     * the advertised set is always a subset of the *decoded* set
      * ZRLE is still decoded if a server sends it unasked. See
      * [buildSetEncodingsMessage].
      */
     private suspend fun sendSetEncodings() {
         withContext(Dispatchers.IO) {
             val output = outputStream ?: return@withContext
-            output.write(buildSetEncodingsMessage(preferZrle))
+            // ZRLE's CPIXEL decoder is fixed to the 32bpp 3-byte CPIXEL
+            // format, so a 16-bit RGB565 session never advertises it.
+            output.write(buildSetEncodingsMessage(preferZrle, rgb565))
             output.flush()
         }
     }
 
-    private suspend fun requestFramebufferUpdate(incremental: Boolean) {
-        // §1.153: no withContext. Both callers — `connect` (inside its own
-        // Dispatchers.IO block) and the receive loop (an IO-dispatched scope since
-        // §1.153) — are already on IO, so the hop only re-entered the dispatcher
-        // they were on. On the loop's path it ran once per FramebufferUpdate.
+    /**
+     * Lifecycle pause/resume for backgrounding: while paused no incremental
+     * update request is sent, so the server has nothing outstanding and stops
+     * producing frames; the socket and server stay connected. Resuming sends
+     * exactly one request unless one is already outstanding.
+     */
+    fun pauseUpdates() {
+        synchronized(updateLock) { updatesPaused = true }
+    }
+
+    fun resumeUpdates() {
+        val shouldSend: Boolean
+        synchronized(updateLock) {
+            if (!updatesPaused) return
+            updatesPaused = false
+            shouldSend = _isConnected.value && !updateRequestOutstanding && outputStream != null
+        }
+        if (!shouldSend) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                requestFramebufferUpdate(incremental = true)
+            } catch (e: Exception) {
+                Logger.e(TAG, "Failed to resume framebuffer updates", e)
+            }
+        }
+    }
+
+    private fun requestFramebufferUpdate(incremental: Boolean) {
+        // no withContext and no suspension: callers are already on IO and the
+        // write is a tiny bounded socket write guarded by [updateLock]. Keeping
+        // it non-suspending also makes it legal to call while holding that lock.
         val output = outputStream ?: return
-        val msg = ByteArray(10)
-        msg[0] = MSG_FRAMEBUFFER_UPDATE_REQUEST.toByte()
-        msg[1] = if (incremental) 1 else 0
-        writeU16(msg, 2, 0) // x
-        writeU16(msg, 4, 0) // y
-        writeU16(msg, 6, _frameWidth.value)
-        writeU16(msg, 8, _frameHeight.value)
-        output.write(msg)
-        output.flush()
+        synchronized(updateLock) {
+            if (incremental && updatesPaused) return
+            val msg = ByteArray(10)
+            msg[0] = MSG_FRAMEBUFFER_UPDATE_REQUEST.toByte()
+            msg[1] = if (incremental) 1 else 0
+            writeU16(msg, 2, 0) // x
+            writeU16(msg, 4, 0) // y
+            writeU16(msg, 6, _frameWidth.value)
+            writeU16(msg, 8, _frameHeight.value)
+            output.write(msg)
+            output.flush()
+            updateRequestOutstanding = true
+        }
     }
 
     /**
      * Starts the RFB receive loop.
      *
-     * §1.153 — this runs in [scope], which is [Dispatchers.IO] by default and used
+     * this runs in [scope], which is [Dispatchers.IO] by default and used
      * to be the composition's Main-dispatched scope. The loop body is therefore no
      * longer a dispatch: it reads message *N+1* as soon as *N* is decoded, instead
      * of waiting for a Main-queue turn behind the recomposition and traversal that
@@ -788,7 +908,7 @@ class VncClient(
                     readServerMessage()
                 } catch (e: Exception) {
                     Logger.e(TAG, "Error receiving frame", e)
-                    // §1.114: surface it — the receive loop's failure was
+                    // surface it — the receive loop's failure was
                     // previously invisible to the UI.
                     _error.value = e.message ?: e::class.simpleName
                     _isConnected.value = false
@@ -799,7 +919,7 @@ class VncClient(
     }
 
     private suspend fun readServerMessage() {
-        // §1.153: no withContext — the caller is the receive loop, which is already
+        // no withContext — the caller is the receive loop, which is already
         // on IO. This hop ran once per RFB message and, with a Main-dispatched
         // scope, was one of the two dispatches per message the loop paid.
         val input = inputStream ?: return
@@ -809,6 +929,7 @@ class VncClient(
         when (messageType) {
             SERVER_MSG_FRAMEBUFFER_UPDATE -> {
                 input.read() // padding
+                synchronized(updateLock) { updateRequestOutstanding = false }
                 val header = ByteArray(2)
                 readFully(input, header)
                 val numRectangles = u16(header, 0)
@@ -817,10 +938,10 @@ class VncClient(
                 for (i in 0 until numRectangles) {
                     if (readRectangle(input)) changed = true
                 }
-                // §1.153: recorded before the publish so the interval measures
+                // recorded before the publish so the interval measures
                 // update-to-update on the wire and not the consumer's pace.
                 stats.recordServerUpdate(numRectangles)
-                // Phase 2C instrumentation: T4 = first framebuffer update received. One-shot, no behavior change.
+                //  instrumentation: T4 = first framebuffer update received. One-shot, no behavior change.
                 if (!firstUpdateLogged) {
                     firstUpdateLogged = true
                     Logger.i(TAG, "DesktopTiming T4 firstFramebufferUpdate wallMs=${System.currentTimeMillis()}")
@@ -831,7 +952,7 @@ class VncClient(
                 requestFramebufferUpdate(incremental = true)
             }
             SERVER_MSG_SET_COLOUR_MAP_ENTRIES -> {
-                // §1.114: consume the payload. We request true-colour so
+                // consume the payload. We request true-colour so
                 // this should never arrive, but skipping the bytes is what
                 // keeps the stream aligned if it does.
                 // padding(1) first-colour(2) number-of-colours(2), then
@@ -847,7 +968,7 @@ class VncClient(
                 Logger.d(TAG, "Bell received")
             }
             SERVER_MSG_SERVER_CUT_TEXT -> {
-                // §1.114: padding(3) length(4) text(length). Previously
+                // padding(3) length(4) text(length). Previously
                 // mis-numbered as Bell and its payload never consumed,
                 // which desynced every following read.
                 //
@@ -857,7 +978,7 @@ class VncClient(
                 // and publishing it through [remoteClipboard] lets the viewer
                 // put it on the Android clipboard, so a copy inside the desktop
                 // is pasteable outside it. The rest of the pairing (the host
-                // clipboard reaching the desktop) stays the §1.112 file-spool
+                // clipboard reaching the desktop) stays the file-spool
                 // bridge, which this does not touch.
                 val head = ByteArray(7)
                 readFully(input, head)
@@ -878,7 +999,7 @@ class VncClient(
                 }
             }
             else -> {
-                // §1.114: fail loud. An unknown type has an unknown payload
+                // fail loud. An unknown type has an unknown payload
                 // length, so the framing is already lost — continuing would
                 // decode garbage as pixels indefinitely.
                 throw IllegalStateException("Unsupported RFB server message type $messageType; stream desynced")
@@ -915,24 +1036,41 @@ class VncClient(
         return when (encodingType) {
             ENCODING_RAW -> {
                 if (width == 0 || height == 0) return false
-                val pixelData = ByteArray(width * height * VncPixels.BYTES_PER_PIXEL)
-                readFully(input, pixelData)
-                // §1.164: decoded straight into the framebuffer. This used to build an
-                // IntArray(width * height) and then copy its rows in — 8.3 MB of
-                // garbage and a second full traversal per full-screen update, on the
-                // receive loop. The destination offsets were already known before the
-                // first pixel was converted, so the intermediate buffer bought nothing.
-                val written = VncPixels.decodeArgbInto(
-                    dest = pixels,
-                    destWidth = _frameWidth.value,
-                    destHeight = _frameHeight.value,
-                    x = x,
-                    y = y,
-                    srcWidth = width,
-                    srcHeight = height,
-                    bytes = pixelData
-                ) > 0
-                // §1.147: recorded only when pixels actually landed. The decode clips,
+                val bytesPerPixel = if (rgb565) VncPixels.BYTES_PER_PIXEL_16 else VncPixels.BYTES_PER_PIXEL
+                val required = width * height * bytesPerPixel
+                if (rawPixelBuffer.size < required) rawPixelBuffer = ByteArray(required)
+                val pixelData = rawPixelBuffer
+                readFully(input, pixelData, required)
+                // decoded straight into the framebuffer. The wire buffer is retained
+                // and reused across rectangles; the destination offsets were known
+                // before the first pixel was converted, so no intermediate pixel
+                // array is allocated either.
+                val written = if (rgb565) {
+                    VncPixels.decodeRgb565Into(
+                        dest = pixels,
+                        destWidth = _frameWidth.value,
+                        destHeight = _frameHeight.value,
+                        x = x,
+                        y = y,
+                        srcWidth = width,
+                        srcHeight = height,
+                        bytes = pixelData,
+                        byteLength = required
+                    ) > 0
+                } else {
+                    VncPixels.decodeArgbInto(
+                        dest = pixels,
+                        destWidth = _frameWidth.value,
+                        destHeight = _frameHeight.value,
+                        x = x,
+                        y = y,
+                        srcWidth = width,
+                        srcHeight = height,
+                        bytes = pixelData,
+                        byteLength = required
+                    ) > 0
+                }
+                // recorded only when pixels actually landed. The decode clips,
                 // so a fully out-of-bounds rectangle wrote nothing and marking it
                 // dirty would enlarge every upload for a region that did not change.
                 if (written) dirty.union(x, y, width, height)
@@ -952,7 +1090,7 @@ class VncClient(
                     width = width,
                     height = height
                 )
-                // §1.147: only the DESTINATION is dirty. The source region is
+                // only the DESTINATION is dirty. The source region is
                 // unchanged by a CopyRect — it is read, not written — so unioning it
                 // as well would roughly double the uploaded area for the commonest
                 // encoding on a window drag or scroll, which is the case this whole
@@ -962,7 +1100,12 @@ class VncClient(
                 changed
             }
             ENCODING_ZRLE -> {
-                // §1.151. The wire shape is a U32 compressed length followed by
+                if (rgb565) {
+                    throw IllegalStateException(
+                        "ZRLE is not supported with the 16-bit RGB565 pixel format; stream desynced"
+                    )
+                }
+                //  The wire shape is a U32 compressed length followed by
                 // that many bytes of the connection's zlib stream; the inflated
                 // bytes are the tile stream [VncZrle] decodes. Note the length is
                 // *compressed* — the inflated size is not transmitted, which is why
@@ -975,7 +1118,7 @@ class VncClient(
                 // signed Int, so a high bit reads negative (NegativeArraySizeException
                 // from deep inside the receive loop), and a merely large value is an
                 // OutOfMemoryError. Both are the same fact — the stream is not what we
-                // think it is — and §1.114 settled that such a fact is reported, not
+                // think it is — and settled that such a fact is reported, not
                 // crashed on. The bound is generous: a full-screen 1920×1080 ZRLE
                 // rectangle is a few hundred KB compressed.
                 if (compressedLength < 0 || compressedLength > MAX_ZRLE_RECTANGLE_BYTES) {
@@ -1039,12 +1182,13 @@ class VncClient(
             _frameWidth.value,
             _frameHeight.value,
             generation,
-            dirty.publish(generation)
+            dirty.publish(generation),
+            rgb565
         )
     }
 
     /**
-     * §1.147 — called by the consumer once [generation]'s pixels are on screen,
+     * called by the consumer once [generation]'s pixels are on screen,
      * releasing the dirty region it just uploaded.
      *
      * This exists because [frame] is a `StateFlow` and therefore conflates: the
@@ -1052,15 +1196,15 @@ class VncClient(
      * burst, which means the *producer* cannot know which updates were actually
      * uploaded and must be told. Not calling it is safe in the only direction that
      * matters — the region keeps growing and uploads stay full-framebuffer, i.e. the
-     * pre-§1.147 cost — so a consumer that ignores it is slow, never wrong.
+     * pre- cost — so a consumer that ignores it is slow, never wrong.
      *
-     * §1.154 — the release is per generation, so acknowledging late no longer throws
+     * the release is per generation, so acknowledging late no longer throws
      * the whole union away: everything at or below [generation] is retired and
      * anything published after it is kept. See [VncDirtyRegion].
      *
-     * §1.153 — the outcome is counted, because it is invisible on screen: a release
+     * the outcome is counted, because it is invisible on screen: a release
      * and a no-op both leave a correct picture and differ only in a cost that
-     * accumulates. §1.154 changed what a no-op means — see
+     * accumulates. changed what a no-op means — see
      * [VncRenderStats.recordAcknowledge]. The return value is deliberately dropped
      * here rather than propagated: this is the consumer's call site and there is
      * nothing useful it could do with it.
@@ -1070,26 +1214,17 @@ class VncClient(
     }
 
     /**
-     * §1.153 — records a completed pixel copy, for [stats].
+     * records a completed pixel copy, for [stats].
      *
      * Reported by the consumer because only it knows what was actually copied: the
      * region is the published one union'd with the back buffer's outstanding debt
-     * (§1.150), and a measurement of the region *offered* rather than the one copied
+     * , and a measurement of the region *offered* rather than the one copied
      * would understate exactly the case worth catching.
      */
     fun recordUploadedArea(uploadedPixels: Long, framePixels: Long) =
         stats.recordUpload(uploadedPixels, framePixels)
 
-    /** InputStream.read(ByteArray) can return short reads; loop until full. */
-    private fun readFully(input: BufferedInputStream, buffer: ByteArray) {
-        var offset = 0
-        while (offset < buffer.size) {
-            val read = input.read(buffer, offset, buffer.size - offset)
-            if (read == -1) throw IllegalStateException("Connection closed while reading")
-            offset += read
-        }
-    }
-
+    /** InputStream.read(ByteArray) can return short reads; loop until [length] bytes are read. */
     /** Skips exactly [count] bytes; `skip` may return short, so it is looped. */
     private fun skipFully(input: BufferedInputStream, count: Long) {
         var remaining = count
@@ -1121,10 +1256,10 @@ class VncClient(
     /**
      * Closes the connection and stops every coroutine this client started.
      *
-     * §1.153 — this is now the *only* thing that stops them. Before it, the receive
+     * this is now the *only* thing that stops them. Before it, the receive
      * loop also died when the composition's scope was cancelled, so a missed
      * `disconnect` leaked a socket but not a coroutine; now it would leak both.
-     * `DesktopScreen`'s `DisposableEffect(vncClient)` (§1.140) is what guarantees the
+     * `DesktopScreen`'s `DisposableEffect(vncClient)` is what guarantees the
      * call, and it was added because `disconnect` was already the only thing that
      * closed the socket — the ownership was already here.
      *
@@ -1139,13 +1274,18 @@ class VncClient(
         receiveJob = null
         firstUpdateLogged = false
         _isConnected.value = false
+        synchronized(updateLock) {
+            updatesPaused = false
+            updateRequestOutstanding = false
+        }
+        rawPixelBuffer = ByteArray(0)
         closeSocketQuietly()
         // Any pointer/key write still queued belongs to the connection being closed;
         // running it would write a closed stream and log a spurious failure.
         scope.coroutineContext.cancelChildren()
         stats.logSessionSummary()
-        // §1.165: freeze the final numbers for the debug panel. Leaving this screen
-        // disposes the client (§1.140), which is exactly when a user goes to read the
+        // freeze the final numbers for the debug panel. Leaving this screen
+        // disposes the client, which is exactly when a user goes to read the
         // result of the scenario they just ran — and the elapsed window must be
         // captured now rather than at read time, or it would grow after the session
         // ended and flatter every derived rate.
@@ -1160,7 +1300,7 @@ class VncClient(
         socket = null
         inputStream = null
         outputStream = null
-        // §1.151: the ZRLE zlib stream belongs to this connection and holds native
+        // the ZRLE zlib stream belongs to this connection and holds native
         // memory. Ending it here also guarantees a reconnect starts a *new* stream —
         // reusing the old dictionary against a fresh server would decode garbage.
         try {
@@ -1171,7 +1311,7 @@ class VncClient(
 
     /**
      * Sends a key event using the X11 keysym derived from the physical
-     * Android [keyCode] (§1.79). Passes both press and release through —
+     * Android [keyCode]. Passes both press and release through
      * VNC servers treat a missing release as a stuck key, so key-up must be
      * forwarded, not swallowed. Keys without a keysym (volume/power/media)
      * are dropped.
@@ -1179,8 +1319,8 @@ class VncClient(
     /**
      * Sends an X11 keysym press or release.
      *
-     * §1.79 established that both press AND release must be forwarded — a VNC
-     * server treats a missing release as a key held down. §1.125 made the keysym
+     *  established that both press AND release must be forwarded — a VNC
+     * server treats a missing release as a key held down. made the keysym
      * the parameter instead of an Android keycode: soft-keyboard input has no
      * keycode at all (an IME commits finished characters, whose keysyms come from
      * [XKeysyms.unicodeKeysym] via [VncTextInput]), while a hardware key still
@@ -1189,12 +1329,12 @@ class VncClient(
      * neither path can get the wire format wrong independently.
      */
     fun sendKeysym(keysym: Int, pressed: Boolean) {
-        // §1.153: one dispatch, not two. The nested `withContext(Dispatchers.IO)`
+        // one dispatch, not two. The nested `withContext(Dispatchers.IO)`
         // inside a Main-dispatched launch meant a key press reached the socket only
         // after a Main-queue turn — behind whatever recomposition and traversal the
         // last frame caused. The dispatcher is named on the launch rather than
         // inherited so a substituted [scope] cannot put a blocking write on Main.
-        scope.launch(Dispatchers.IO) {
+        scope.launch(writer) {
             try {
                 val message = ByteArray(8)
                 message[0] = MSG_KEY_EVENT.toByte()
@@ -1213,7 +1353,7 @@ class VncClient(
     }
 
     /**
-     * §1.125: sends a keysym as a press **and** release.
+     * sends a keysym as a press **and** release.
      *
      * Typed text has no separate release event from the IME's point of view, and a
      * VNC server treats a missing release as a key held down — which wedges the
@@ -1227,11 +1367,11 @@ class VncClient(
 
     /**
      * Sends a MouseWheel scroll as a press→release pair at the pointer's
-     * current position (§1.79, corrected in §1.114). [deltaY] is in pixels;
+     * current position (corrected in). [deltaY] is in pixels;
      * positive scrolls down. Each gesture is bounded to a handful of wheel
      * clicks so one fast flick doesn't spam hundreds of frames.
      *
-     * §1.114: the button *mask* bits are used ([BUTTON_MASK_WHEEL_UP] /
+     * the button *mask* bits are used ([BUTTON_MASK_WHEEL_UP]
      * [BUTTON_MASK_WHEEL_DOWN]), not the button numbers 4/5 — writing 4 or 5
      * into the mask told the server that buttons 3+4 (or 1+4) were pressed, so
      * scrolling injected phantom clicks. The event is also sent at [x], [y]
@@ -1242,8 +1382,8 @@ class VncClient(
         if (kotlin.math.abs(deltaY) < 1f) return
         val steps = (kotlin.math.abs(deltaY) / 40f).coerceIn(1f, 8f).toInt()
         val buttonMask = if (deltaY < 0) BUTTON_MASK_WHEEL_UP else BUTTON_MASK_WHEEL_DOWN
-        // §1.153: one dispatch, on IO. See [sendKeysym].
-        scope.launch(Dispatchers.IO) {
+        // one dispatch, on the serialized writer lane. See [sendKeysym].
+        scope.launch(writer) {
             val output = outputStream ?: return@launch
             try {
                 repeat(steps) {
@@ -1267,12 +1407,12 @@ class VncClient(
     }
 
     fun sendPointerEvent(x: Int, y: Int, buttonMask: Int) {
-        // §1.153: one dispatch, on IO. This is the write the audit singled out —
+        // one dispatch, on IO. This is the write the audit singled out
         // a pointer move that waits for a Main-queue turn delays the server's cursor
         // repaint, which delays the FramebufferUpdate the render path is waiting to
-        // draw, so the finger and the remote cursor visibly diverge. §1.152's
+        // draw, so the finger and the remote cursor visibly diverge. 's
         // `tcpNoDelay` could not reach it: the delay was before the write.
-        scope.launch(Dispatchers.IO) {
+        scope.launch(writer) {
             try {
                 val output = outputStream ?: return@launch
                 writePointerMessage(output, x, y, buttonMask)

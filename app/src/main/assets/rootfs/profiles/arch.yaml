@@ -1,9 +1,9 @@
-# §1.146 — Arch Linux ARM built-in RootFS profile.
+# Arch Linux ARM built-in RootFS profile.
 #
 # Verified against an ArchLinuxARM aarch64 rootfs tarball:
 #
 #   * Entries carry a leading "./" (same packing convention as Alpine), which
-#     is why Arch was undetectable before §1.146.
+#  is why Arch was undetectable before
 #   * `./etc/arch-release` is a real 1-byte file. It is EMPTY apart from a
 #     newline, so it identifies the distribution but carries NO version — Arch
 #     is a rolling release and has none. `version_from` is therefore absent

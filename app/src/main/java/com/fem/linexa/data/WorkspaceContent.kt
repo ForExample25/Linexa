@@ -5,7 +5,7 @@ import com.fem.linexa.domain.runtime.FEATURE_DESKTOP
 import com.fem.linexa.domain.runtime.FEATURE_GPU
 
 /**
- * Static content shipped with every workspace (Phase 0: plugin-system cut).
+ * Static content shipped with every workspace (plugin-system cut).
  *
  * Replaces the ExtensionPoint/ShortcutProvider/FeatureToggleProvider machinery
  * with plain lists consumed directly by the workspace detail screen. The
@@ -26,37 +26,37 @@ object WorkspaceContent {
     /**
      * The workspace feature catalog.
      *
-     * §1.117: this list contains **only features with a real mechanism behind
+     * this list contains **only features with a real mechanism behind
      * them**. Every entry here is honored by production code:
      *
      * | Feature | Honored by |
      * |---|---|
-     * | `audio` | `WorkspaceAudioSupervisor` (§1.113) |
-     * | `clipboard` | `WorkspaceClipboardSupervisor` (§1.112) |
-     * | `ssh` | `WorkspaceFeatureSupervisor.reconcileSsh` (§1.109) |
-     * | `notifications` | `WorkspaceNotificationSupervisor` (§1.111) |
-     * | `storage` | `PRootContainerRuntime.isSharedStorageEnabled` (§1.82) |
+     * | `audio` | `WorkspaceAudioSupervisor` |
+     * | `clipboard` | `WorkspaceClipboardSupervisor` |
+     * | `ssh` | `WorkspaceFeatureSupervisor.reconcileSsh` |
+     * | `notifications` | `WorkspaceNotificationSupervisor` |
+     * | `storage` | `PRootContainerRuntime.isSharedStorageEnabled` |
      * | `desktop` | `WorkspaceCapabilities.desktopEnabled` (top-bar gating) +
      *   `DesktopViewModel` (run-mode selection and its settings) — Desktop Modes |
      *
-     * The `desktop` row's **toggle** is the persisted `desktop` key
-     * [com.fem.linexa.domain.workspace.WorkspaceCapabilities.desktopEnabled]
-     * already reads: `false` (the default since 2026-09-02) hides the
-     * Desktop entry until the user explicitly enables it, and enabling is
-     * gated on a live rootfs probe that offers the guided installation flow
-     * when no desktop environment exists. The WebView run mode needs no X
-     * client at all, so it enables without a desktop environment. Its
-     * **settings panel** chooses the run mode and that mode's parameters.
+     * The persisted `desktop` key is the canonical activation intent. Web mode
+     * writes it explicitly from the enable switch inside the new Desktop card
+     * ([com.fem.linexa.domain.workspace.WorkspaceCapabilities.webDesktopEnabled])
+     * and needs no X client or RootFS desktop packages. VNC mode instead uses
+     * [com.fem.linexa.domain.workspace.WorkspaceCapabilities.desktopAvailable]
+     * with a live rootfs probe; the card's guided installer is the route when
+     * no desktop environment exists. The card owns both the run-mode choice
+     * and each mode's parameters.
      *
      * `mic`, `gpu`, `usb`, `camera`, and `location` were removed from the v1 UI
-     * per §5's own recommendation: they rendered as ordinary working switches
+     * per 's own recommendation: they rendered as ordinary working switches
      * that persisted a Room row **no code ever read**, so flipping one implied
      * a capability that did not exist. They stay out of this list until a real
-     * mechanism ships; §3.3 keeps them out of v1 scope. Their drawables are
+     * mechanism ships; keeps them out of v1 scope. Their drawables are
      * deliberately retained for that future reintroduction.
      *
      * Adding a feature here without a consumer reintroduces exactly the
-     * decorative-toggle defect §1.117 removed — wire the mechanism first.
+     * decorative-toggle defect removed — wire the mechanism first.
      * [resolveFeatureToggles] carries unknown persisted keys through
      * losslessly, so a workspace that already stored one of the removed ids
      * keeps it in its map; it simply is not rendered and still is not read.
@@ -88,6 +88,19 @@ object WorkspaceContent {
             titleRes = R.string.feature_notifications_title,
             descriptionRes = R.string.feature_notifications_desc,
             iconRes = R.drawable.ic_haven_info,
+            enabledByDefault = true
+        ),
+        Feature(
+            // the guest `xdg-open` shim's toggle. On by default because
+            // OAuth/agent logins print a URL and call xdg-open; a workspace
+            // where that silently fails cannot complete a login. The security
+            // boundary is on the host (http/https allowlist + length + nonce
+            // dedupe), and a user who does not want any guest-originated URL
+            // opening can turn this off.
+            id = "open-url",
+            titleRes = R.string.feature_open_url_title,
+            descriptionRes = R.string.feature_open_url_desc,
+            iconRes = R.drawable.ic_haven_globe,
             enabledByDefault = true
         ),
         Feature(

@@ -73,7 +73,7 @@ import com.fem.linexa.ui.theme.haven.HavenTheme
 /** One session dot in the terminal bar. */
 data class HavenSessionDot(
     val terminalId: String,
-    // 2026-08-31 (Phase 6, compact session numbering): the VISIBLE chip label
+    // 2026-08-31 (compact session numbering): the VISIBLE chip label
     // (compact T1..TN over the live list). Defaults to blank so callers that
     // do not derive compact labels (single-session management terminal) keep
     // compiling; a blank renders as [terminalId] instead. terminalId remains
@@ -168,7 +168,7 @@ fun HavenTerminalBar(
                     }
                 }
                 HavenSessionDotChip(
-                    // 2026-08-31 (Phase 6): show the compact derived label;
+                    // 2026-08-31: show the compact derived label;
                     // fall back to the internal id when the caller did not
                     // opt in. Click identity stays on terminalId.
                     label = session.displayLabel.ifBlank { session.terminalId },
@@ -343,7 +343,7 @@ class HavenTerminalModifiers {
 }
 
 /**
- * 10D (Phase 10) — the shortcut-bar key label's armed style, extracted from
+ * 10D — the shortcut-bar key label's armed style, extracted from
  * [HavenExtraKeys]'s inline `if (active)` pair so the armed→accent mapping is
  * asserted behaviourally in [HavenShortcutLabelStyleTest] against both Haven
  * palettes, instead of being pinned as source text.
@@ -363,7 +363,7 @@ object HavenShortcutLabel {
 }
 
 /**
- * `.xkeys` — the terminal shortcut bar. 2026-08-29 (UI optimization Phase 1):
+ * `.xkeys` — the terminal shortcut bar. 2026-08-29 (UI optimization):
  * this is a **layout row, not a floating overlay** — the caller composes it as
  * the LAST child of the terminal column (below the terminal surface, above the
  * soft keyboard), so it can never cover terminal text. The terminal area takes

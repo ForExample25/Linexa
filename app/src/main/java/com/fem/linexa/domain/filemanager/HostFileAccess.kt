@@ -1,5 +1,6 @@
 package com.fem.linexa.domain.filemanager
 
+import java.io.File
 import java.io.IOException
 import java.nio.file.DirectoryStream
 import java.nio.file.Files
@@ -12,7 +13,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * F-003 — read-only, symlink-safe host access to a workspace rootfs.
+ * read-only, symlink-safe host access to a workspace rootfs.
  *
  * Every file-manager operation used to fork PRoot plus a guest command
  * (`ls`, `base64`, `test`, `du`), which costs hundreds of milliseconds on
@@ -28,9 +29,10 @@ import java.util.Locale
  * can therefore never leave the rootfs: absolute targets are remapped, `..`
  * is clamped at the guest root, and symlink expansion is bounded.
  *
- * Mutations (write/mkdir/touch/delete/rename/copy) deliberately stay on the
- * guest path: they must preserve guest ownership, modes and PRoot's bind
- * semantics.
+ * Mutations (mkdir/touch/delete/rename/copy) deliberately stay on the guest
+ * path: they must preserve guest ownership, modes and PRoot's bind semantics.
+ * The one host-side mutation is replacing a file's content, and only where
+ * [atomicWriteTarget] allows it.
  *
  * Bind-mounted prefixes (`/dev`, `/proc`, `/sys`, `/run`, `/mnt/shared` and
  * `launch.bindMounts`) are never served from the host: their host directory
@@ -68,11 +70,13 @@ internal class HostFileAccess(private val view: RootfsView) {
         return entries.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
-    fun read(guestPath: String): String? {
+    fun read(guestPath: String): String? = readBytes(guestPath)?.decodeToString()
+
+    fun readBytes(guestPath: String): ByteArray? {
         val file = resolve(guestPath, followFinal = true) ?: return null
         if (!Files.isRegularFile(file) || !Files.isReadable(file)) return null
         return try {
-            Files.readAllBytes(file).decodeToString()
+            Files.readAllBytes(file)
         } catch (_: IOException) {
             null
         } catch (_: SecurityException) {
@@ -108,6 +112,39 @@ internal class HostFileAccess(private val view: RootfsView) {
         return runCatching { Files.size(path) }.getOrNull()
     }
 
+    /** Where an atomic host write to a guest path has to land. */
+    data class WriteTarget(val root: File, val guestPath: String)
+
+    /**
+     * The rootfs file that may be atomically replaced for a write to
+     * [guestPath], or null when the write must go through the guest: a bind
+     * mount, a special, read-only or hard-linked file, set-id/sticky bits, or
+     * a link the host cannot follow (PRoot's `--link2symlink` targets are host
+     * paths). Symlinks are followed, like a shell redirect.
+     */
+    fun atomicWriteTarget(guestPath: String): WriteTarget? {
+        val root = rootfs ?: return null
+        if (guestPath.endsWith("/")) return null
+        val path = resolve(guestPath, followFinal = true) ?: return null
+        if (path == root) return null
+        if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || !Files.isWritable(path)) {
+                return null
+            }
+            val mode = unixMode(path)
+            if (mode != null && mode and SPECIAL_BITS != 0) return null
+            val links = runCatching {
+                Files.getAttribute(path, "unix:nlink", LinkOption.NOFOLLOW_LINKS) as? Int
+            }.getOrNull()
+            if (links != null && links > 1) return null
+        } else {
+            // A dangling link must not be turned into a file somewhere else.
+            val requested = resolve(guestPath, followFinal = false) ?: return null
+            if (Files.isSymbolicLink(requested)) return null
+        }
+        return WriteTarget(root.toFile(), "/" + root.relativize(path).joinToString("/"))
+    }
+
     // ── resolution ─────────────────────────────────────────────────────────
 
     /**
@@ -131,6 +168,9 @@ internal class HostFileAccess(private val view: RootfsView) {
                 "", "." -> Unit
                 ".." -> if (resolved.isNotEmpty()) resolved.removeAt(resolved.lastIndex)
                 else -> {
+                    // A symlink can lead INTO a bind mount (`~/s -> /mnt/shared`);
+                    // the rootfs directory underneath is not what the guest sees.
+                    if (isExcluded((resolved + name).joinToString("/", prefix = "/"))) return null
                     val host = hostOf(root, resolved, name)
                     val isLast = todo.isEmpty()
                     val link = if (!isLast || followFinal) readLink(host) else null
@@ -285,6 +325,9 @@ internal class HostFileAccess(private val view: RootfsView) {
 
     private companion object {
         const val MAX_SYMLINK_HOPS = 40
+
+        /** set-uid, set-gid and sticky. */
+        const val SPECIAL_BITS = 0xE00
 
         const val TYPE_MASK = 0xF000
         const val TYPE_FIFO = 0x1000

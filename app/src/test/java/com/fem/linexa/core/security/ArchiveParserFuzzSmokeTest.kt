@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * F-043 — a deterministic, seeded fuzz smoke test for the archive parsers.
+ * a deterministic, seeded fuzz smoke test for the archive parsers.
  *
  * Jazzer's coverage-guided engine is not available in this build environment,
  * so this runs a bounded corpus of adversarial names/targets through the same

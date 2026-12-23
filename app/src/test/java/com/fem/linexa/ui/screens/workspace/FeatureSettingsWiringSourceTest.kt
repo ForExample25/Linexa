@@ -7,13 +7,13 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 6 structural guard: the feature settings are actually **wired**,
+ * UI/UX structural guard: the feature settings are actually **wired**,
  * end to end, and the two rules that make them honest cannot be quietly removed.
  *
- * This exists because of §1.19's defect class: a panel, a ViewModel and a
+ * This exists because of 's defect class: a panel, a ViewModel and a
  * supervisor parameter can all be correct while nothing connects them — the app
  * compiles, the UI renders, and the setting reaches no guest. A screenshot cannot
- * catch that, and this repo has no Compose UI harness (§1.124(a)), so the chain
+ * catch that, and this repo has no Compose UI harness ((a)), so the chain
  * is asserted against the module source the way `AboutWiringSourceTest` and
  * `SettingsWiringSourceTest` do.
  *
@@ -148,7 +148,7 @@ class FeatureSettingsWiringSourceTest {
 
     @Test
     fun theLaunchPathReadsTheSameSettingsAsTheTab() {
-        // §1.110's rule, extended to configuration: if the launch reconcile used
+        // 's rule, extended to configuration: if the launch reconcile used
         // defaults, entering a workspace would start sshd on 8022 no matter what
         // the tab says — and the tab would then *report* the live port, so the
         // user would see their setting silently ignored.
@@ -212,6 +212,51 @@ class FeatureSettingsWiringSourceTest {
         assertTrue(
             "and the live port must come from the RUNNING state, not from the setting",
             featuresTab.contains("(sshState as? SshFeatureState.Running)?.port")
+        )
+    }
+
+    // ── Smooth mode / 16-bit option (2026-12) ────────────────────────────
+
+    @Test
+    fun theDesktopPanelWiresBothSmoothModeControlsIntoPersistedSettings() {
+        assertTrue(
+            "the scale chip row must list every DesktopScale option: $panels",
+            panels.contains("DesktopScale.entries.forEach { scale ->") &&
+                panels.contains("onSettingsChange(settings.copy(desktopScale = scale))")
+        )
+        assertTrue(
+            "the RGB565 switch must persist through the same settings callback: $panels",
+            panels.contains("onSettingsChange(settings.copy(desktopVncRgb565 = !settings.desktopVncRgb565))") &&
+                panels.contains("onSettingsChange(settings.copy(desktopVncRgb565 = it))")
+        )
+        assertTrue(
+            "both controls must explain their tradeoff in the panel: $panels",
+            panels.contains("R.string.feature_settings_desktop_scale_help") &&
+                panels.contains("R.string.feature_settings_desktop_rgb565_help")
+        )
+    }
+
+    @Test
+    fun theDesktopViewModelCarriesSmoothModeIntoGeometryAndConnect() {
+        val vm = source("src/main/java/com/fem/linexa/ui/screens/desktop/DesktopViewModel.kt")
+        val screen = source("src/main/java/com/fem/linexa/ui/screens/desktop/DesktopScreen.kt")
+        assertTrue(
+            "the ViewModel must resolve the persisted scale into geometryFor: $vm",
+            vm.contains("desktopConfig.desktopScale")
+        )
+        assertTrue(
+            "and expose the persisted RGB565 flag for the viewer's connect call: $vm",
+            vm.contains("val rgb565: Boolean") &&
+                vm.contains("get() = desktopConfig.desktopVncRgb565")
+        )
+        assertTrue(
+            "DesktopScreen must configure the ViewModel with the settings: $screen",
+            screen.contains("LaunchedEffect(settings)") &&
+                screen.contains("viewModel.configure(settings)")
+        )
+        assertTrue(
+            "and pass the RGB565 flag into the client connect path: $screen",
+            screen.contains("useRgb565 = viewModel.rgb565")
         )
     }
 }

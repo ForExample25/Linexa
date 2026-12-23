@@ -11,12 +11,12 @@ import java.util.Locale
 /**
  * Pure mapper: [HostSystemInfoSnapshot] → [DeviceInfoState].
  *
- * This file is the Device-info screen's side of the §18 contract — the ONLY
+ * This file is the Device-info screen's side of the contract — the ONLY
  * input is the typed provider snapshot; there is no Process, no shell, no
  * `/proc` read, no Linux-command parsing anywhere in this package, and the
  * wiring source test pins that.
  *
- * Data-accuracy chain this mapper implements (Phase 8):
+ * Data-accuracy chain this mapper implements:
  *
  *     Android API → AndroidHostInfoSources (sole platform touchpoint)
  *                 → HostSystemInfoSnapshot (immutable, capability-stamped)

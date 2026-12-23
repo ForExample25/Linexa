@@ -5,12 +5,12 @@ import java.io.InputStream
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 
 /**
- * Validates archive safety during Import (§1.14, §1.15).
+ * Validates archive safety during Import.
  * Checks for path traversal / zip-slip before extracting any tar/tar.zst
  * into a Workspace's rootfs.
  *
- * Phase 0: interface + stub. Phase 9: real implementation with
- * path-traversal, zip-slip, and archive-bomb checks. §1.20: added TAR.ZST
+ * interface + stub.: real implementation with
+ * path-traversal, zip-slip, and archive-bomb checks.: added TAR.ZST
  * (the format Linexa's installer actually uses) and [checkEntry], a pure
  * per-entry check with no stream handling — this lets
  * `service.installer.StagedRootFsInstaller` validate each entry in the
@@ -83,11 +83,18 @@ interface ArchiveValidator {
 
     companion object {
         const val DEFAULT_MAX_UNCOMPRESSED_SIZE = 8L * 1024 * 1024 * 1024 // 8 GB
+
+        /**
+         * Most members (files, directories, links) a RootFS archive may hold.
+         * The size limit does not bound empty entries, which cost inodes and
+         * time. Far above any distribution image.
+         */
+        const val DEFAULT_MAX_ENTRIES = 2_000_000L
     }
 }
 
 /**
- * Stub implementation for Phase 0. Always returns Valid.
+ * Stub implementation for. Always returns Valid.
  */
 class StubArchiveValidator : ArchiveValidator {
     override fun validate(archiveFile: File): ArchiveValidator.ValidationResult {

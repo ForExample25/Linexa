@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * §1.166 — the notification-presence decision table.
+ * the notification-presence decision table.
  *
  * These tests are the unit-level statement of the bug: the runtime's foreground
  * notification could be permanently invisible because the recovery from a late
@@ -156,7 +156,7 @@ class RuntimeNotificationPresenceTest {
 
     @Test
     fun openDeepLinkTerminalChangePosts() {
-        // §1.103: the Open action targets the last-active terminal, so a switch
+        // the Open action targets the last-active terminal, so a switch
         // has to rewrite the PendingIntent even though the visible text is equal.
         presence.recordPosted(snapshot(openTerminalId = "T0"))
 

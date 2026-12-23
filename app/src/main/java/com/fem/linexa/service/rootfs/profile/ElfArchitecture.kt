@@ -3,11 +3,11 @@ package com.fem.linexa.service.rootfs.profile
 import com.fem.linexa.service.installer.RootFsProbe
 
 /**
- * §1.146 — architecture detection from an ELF header's `e_machine` field.
+ * architecture detection from an ELF header's `e_machine` field.
  *
  * ## Why a binary probe was needed
  *
- * Pre-§1.146 architecture detection matched substrings of tar entry names
+ * Pre- architecture detection matched substrings of tar entry names
  * against known toolchain paths (`lib/aarch64-linux-gnu/`,
  * `lib/ld-musl-aarch64.so.1`). That works for the distributions those paths
  * came from and fails silently elsewhere:

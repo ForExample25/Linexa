@@ -9,7 +9,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.delay
 
 /**
- * Workspace-scoped X11 lifecycle state (transformation spec §13) — display
+ * Workspace-scoped X11 lifecycle state (transformation spec) — display
  * allocation, host-side socket readiness, and the observable per-workspace
  * [X11SessionState] machine.
  *
@@ -18,11 +18,11 @@ import kotlinx.coroutines.delay
  * The pre-transformation X11 plumbing lived as `internal` objects under
  * `ui.screens.desktop`, which made "X11 readiness" a *UI* fact the runtime
  * could not answer — the exact "UI-driven runtime state" the spec forbids
- * (§36). This manager is a `@Singleton` like [com.fem.linexa.service.runtime.SessionManager]:
+ * . This manager is a `@Singleton` like [com.fem.linexa.service.runtime.SessionManager]:
  * process-lifetime, workspace-keyed, injectable into the diagnostics surface,
  * and JVM-testable (the only Android-free seam the desktop stack needs).
  *
- * ## Display allocation (§7 — workspace-owned resources)
+ * ## Display allocation (— workspace-owned resources)
  *
  * Every workspace that starts a desktop gets its OWN display number from
  * [allocateDisplay] (starting at `:1`, the historical value, so the
@@ -31,7 +31,7 @@ import kotlinx.coroutines.delay
  * old shared `":1"` constant made any second desktop (or a parallel
  * termux-x11 session) address the wrong server.
  *
- * ## Readiness (§13 — no magic delays)
+ * ## Readiness (— no magic delays)
  *
  * [awaitSocketReady] polls the HOST-side socket file at the workspace's own
  * rootfs (`{rootfs}/tmp/.X11-unix/X{n}` — the guest's /tmp is a real folder
@@ -183,7 +183,7 @@ class X11SessionManager @Inject constructor(
         /** Highest display number Linexa will allocate (per-process). */
         const val MAX_DISPLAY_NUMBER = 32
 
-        /** Default socket-readiness budget (§13: explicit timeout). */
+        /** Default socket-readiness budget (explicit timeout). */
         const val DEFAULT_SOCKET_TIMEOUT_MS = 15_000L
 
         /** Poll cadence — dense enough to feel instant, one cheap stat each. */

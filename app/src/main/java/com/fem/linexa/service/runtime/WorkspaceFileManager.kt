@@ -23,17 +23,17 @@ import javax.inject.Singleton
  * Manages the directory structure for Workspaces.
  * Each workspace lives at: {app-files}/workspaces/{id}/
  * Rootfs at: {app-files}/workspaces/{id}/rootfs/
- * Staging area (§1.20 staged installer): {app-files}/workspaces/{id}/.staging-rootfs/
+ * Staging area (staged installer): {app-files}/workspaces/{id}.staging-rootfs
  *
- * §9A (Phase 9): also implements the domain port [RootfsInspector] — the two
+ * also implements the domain port [RootfsInspector] — the two
  * disk facts `WorkspaceLaunchValidator` needs (rootfs present + non-empty).
  * Interface refinement only: the same methods serve the service callers (by
  * concrete type) and the domain validator (through the port), so the
  * `domain → service` import is gone without touching a call site. Paths
- * never cross the port: both methods take the workspace ID (Phase 9B keeps
+ * never cross the port: both methods take the workspace ID (keeps
  * this class the single path authority).
  *
- * §9C (Phase 9, OPT-ARCH-003): also implements the repository's disk store
+ * also implements the repository's disk store
  * [WorkspaceDiskStore] — the layout/deletion/size-cache primitives
  * `WorkspaceRepositoryImpl` consumes. Same refinement pattern: existing
  * members serve, plus one new member ([deleteWorkspaceTree]) that wraps the
@@ -60,7 +60,7 @@ class WorkspaceFileManager @Inject constructor(
         File(getWorkspaceBasePath(workspaceId), "config.yaml")
 
     /**
-     * RF-031: config is written here before activation and promoted only
+     * config is written here before activation and promoted only
      * after the live rootfs exists, so a failed activation never leaves a
      * `config.yaml` for a rootfs that was never installed. Dot-prefixed so
      * no config reader can mistake it for the real file.
@@ -69,7 +69,7 @@ class WorkspaceFileManager @Inject constructor(
         File(getWorkspaceBasePath(workspaceId), ".config.yaml.staged")
 
     /**
-     * RF-031: finish the post-activation config step. If the workspace has no
+     * finish the post-activation config step. If the workspace has no
      * live rootfs, the staged file is orphaned debris (activation never
      * happened) and is removed. Symlinked or non-regular staged files are
      * ignored — this path is only ever written by the installer.
@@ -99,7 +99,7 @@ class WorkspaceFileManager @Inject constructor(
     }
 
     /**
-     * RF-031: drop a staged config whose activation never happened.
+     * drop a staged config whose activation never happened.
      *
      * Startup recovery uses this when a staging tree is still present: the
      * staging rename is the activation, so the live rootfs (if any) is the
@@ -115,7 +115,29 @@ class WorkspaceFileManager @Inject constructor(
         }.getOrDefault(false)
 
     /**
-     * Staging directory an install extracts into (§1.20). Never the live
+     * F14 (R2): an install attempt must not inherit a previous attempt's
+     * declaration.
+     *
+     * A retry reuses the workspace ID. The installer writes
+     * `.config.yaml.staged` only when the NEW archive captured a native
+     * declaration; without this clear, an older live `config.yaml` would
+     * survive a retry whose archive declared nothing, and startup recovery
+     * would read the stale check as if it belonged to the installed tree.
+     * The analysis has already captured the new declaration in memory, so
+     * nothing needed by this attempt is lost.
+     *
+     * @return true when either file existed and was removed.
+     */
+    fun deleteWorkspaceConfigIfPresent(workspaceId: String): Boolean {
+        val liveDeleted = runCatching {
+            Files.deleteIfExists(getWorkspaceConfigPath(workspaceId).toPath())
+        }.getOrDefault(false)
+        val stagedDeleted = discardStagedConfigIfPresent(workspaceId)
+        return liveDeleted || stagedDeleted
+    }
+
+    /**
+     * Staging directory an install extracts into. Never the live
      * rootfs a running Workspace uses — [activateStagedRootfs] is the only
      * thing that promotes it, and only after full extraction succeeds.
      */
@@ -128,16 +150,13 @@ class WorkspaceFileManager @Inject constructor(
     }
 
     /**
-     * Where a distro download's bytes land while in flight — a sibling of
-     * the staging-rootfs directory, same reasoning: never overlap with
-     * anything InstallRecoveryManager or the live rootfs looks at. Kept
-     * across process death on purpose (unlike staging-rootfs, which
-     * StagedRootFsInstaller always clears at the start of a fresh
-     * `install()`) — this is exactly what makes a resumed download
-     * possible after the app or the whole device restarts mid-transfer:
-     * [com.fem.linexa.service.distro.HttpDistroDownloader]
-     * checks this file's existing length and asks the server for a Range
-     * starting there instead of redownloading from zero.
+     * Legacy in-workspace scratch location for a distro download.
+     *
+     * Catalog downloads no longer land here: [com.fem.linexa.service.distro.RootFsDownloadStore]
+     * owns `filesDir/rootfs-downloads` so a completed archive survives the
+     * workspace and the install flow. This path remains only so older builds'
+     * `.download-cache` trees can be cleaned up; it is never read as a
+     * download source.
      */
     fun getDownloadCachePath(workspaceId: String, fileName: String): File {
         val dir = File(getWorkspaceBasePath(workspaceId), ".download-cache")
@@ -190,7 +209,7 @@ class WorkspaceFileManager @Inject constructor(
         return workspacesBase.listFiles { file -> file.isDirectory }?.map { it.name } ?: emptyList()
     }
 
-    // ── RF-021: crash-swap and containment debris ─────────────────────────
+    // crash-swap and containment debris ─────────────────────────
 
     /**
      * The old live rootfs trees left by [activateStagedRootfs]'s
@@ -211,7 +230,7 @@ class WorkspaceFileManager @Inject constructor(
         debrisChildren(workspaceId, STAGING_QUARANTINE_PREFIX)
 
     /**
-     * RF-021: recover the activation swap window. If the live rootfs is gone
+     * recover the activation swap window. If the live rootfs is gone
      * but an older tree was already renamed to `rootfs.previous-*`, restore
      * the newest one instead of leaving the workspace with nothing runnable.
      *
@@ -232,7 +251,7 @@ class WorkspaceFileManager @Inject constructor(
     }
 
     /**
-     * RF-021: remove crash debris in a workspace. Intended for startup
+     * remove crash debris in a workspace. Intended for startup
      * recovery, when no install can be running in this process; [minAgeMs]
      * additionally protects fresh entries for callers that sweep while work
      * may still be in flight.
@@ -240,7 +259,7 @@ class WorkspaceFileManager @Inject constructor(
      * Guards, in order:
      *  - only direct children whose name is the exact prefix plus a numeric
      *    timestamp (no traversal, no user-chosen names);
-     *  - symlinks are never followed, and are only unlinked (RF-020's
+     *  - symlinks are never followed, and are only unlinked ('s
      *    deletion primitive);
      *  - entries newer than [minAgeMs] are skipped;
      *  - quarantines are skipped while a staging tree exists, because that
@@ -304,8 +323,8 @@ class WorkspaceFileManager @Inject constructor(
     }
 
     /**
-     * §9C: the [WorkspaceDiskStore] deletion primitive — removes the
-     * workspace's base tree, tolerating read-only directories (Phase 01's
+     * the [WorkspaceDiskStore] deletion primitive — removes the
+     * workspace's base tree, tolerating read-only directories ('s
      * "disk first, row second" contract). `false` means something survived;
      * the repository re-checks existence to distinguish "never existed"
      * from "could not remove".
@@ -341,7 +360,7 @@ class WorkspaceFileManager @Inject constructor(
             return RootfsCheck.Missing("The rootfs has no /lib or /usr/lib directory.")
         }
 
-        // RF-003: presence of the directories only proves extraction reached
+        // presence of the directories only proves extraction reached
         // its end. The installer also required a shell; package operations or
         // storage faults can remove it afterwards, and the old check let such
         // a rootfs reach PRoot and fail with a bare exit code. GuestShellValidator
@@ -376,11 +395,11 @@ class WorkspaceFileManager @Inject constructor(
         checkRootfs(workspaceId) is RootfsCheck.Ready
 
     /**
-     * P0-3 (2026-11-23): short-circuiting "is there at least one real file?"
+     *  (2026-11-23): short-circuiting "is there at least one real file?"
      * probe for launch readiness and post-install verification.
      *
      * The old gate was `getRootfsSize() <= 0`, which forced a full recursive
-     * walk of the whole rootfs (and, after P0-2, a whole-workspace walk) just
+     * walk of the whole rootfs (and, after, a whole-workspace walk) just
      * to learn that the first file exists. This stops at the first regular
      * file. Symlinks are never followed and never count, matching the size
      * walk's accounting; a rootfs containing only directories or only
@@ -414,13 +433,13 @@ class WorkspaceFileManager @Inject constructor(
     }
 
     /**
-     * P0-2 (2026-11-23): per-workspace disk measurement. One traversal of the
+     *  (2026-11-23): per-workspace disk measurement. One traversal of the
      * workspace base answers BOTH the rootfs and the whole-workspace totals;
      * the cache is cancellable, single-flight and never stores a partial or
      * failed walk (see [SizeMeasurementCache]).
      */
     /**
-     * F-010/F-037: the last measured size survives process death, so the
+     * the last measured size survives process death, so the
      * first Home paint after a cold start can show a number immediately and
      * revalidate in the background instead of walking every workspace first.
      */
@@ -433,7 +452,7 @@ class WorkspaceFileManager @Inject constructor(
     )
 
     /**
-     * DRA-005 closure: workspaces whose stale-while-revalidate walk has already
+     *  closure: workspaces whose stale-while-revalidate walk has already
      * been started in this process. A stop/re-entry cycle must not launch the
      * 2–7 s whole-tree walk again; the first read of a process still refreshes
      * the persisted value, and [MIN_REVALIDATE_INTERVAL_MS] is the TTL after
@@ -493,7 +512,7 @@ class WorkspaceFileManager @Inject constructor(
     }
 
     /**
-     * F-010/F-037: in-memory result → persisted result (while a background
+     * in-memory result → persisted result (while a background
      * revalidation runs) → blocking walk. The last step only happens on a
      * genuinely cold, never-measured workspace.
      */
@@ -501,14 +520,15 @@ class WorkspaceFileManager @Inject constructor(
         sizeMeasurements.cached(workspaceId)?.let { return it }
         val base = getWorkspaceBasePath(workspaceId)
         val rootfs = getRootfsPath(workspaceId)
-        val persisted = sizeStore.read(workspaceId)
-        if (persisted != null) {
-            // DRA-005 closure: serve the persisted answer and only start a
+        val persistedReading = sizeStore.readWithAge(workspaceId)
+        val persisted = persistedReading?.measurements
+        if (persistedReading != null && persisted != null) {
+            //  closure: serve the persisted answer and only start a
             // background walk if this process has not refreshed this workspace
             // yet, or the TTL expired. This is what keeps a stop/re-entry cycle
             // from paying the measured 7.1 s CPU walk again.
             val firstThisProcess = revalidatedThisProcess.add(workspaceId)
-            val age = sizeStore.ageMillis(workspaceId)
+            val age = persistedReading.ageMillis
             if (firstThisProcess || age == null || age >= MIN_REVALIDATE_INTERVAL_MS) {
                 sizeMeasurements.warm(workspaceId, base, rootfs)
             }
@@ -521,12 +541,12 @@ class WorkspaceFileManager @Inject constructor(
      * Total bytes this workspace occupies on disk — the whole
      * `{app-files}/workspaces/{id}/` directory, not just its rootfs.
      *
-     * UI Phase 2: the Home card advertises "total installed Workspace size",
+     * UI: the Home card advertises "total installed Workspace size",
      * and the rootfs alone is not that. The workspace directory also holds the
-     * persisted `config.yaml` (§1.26), the per-workspace `logs/` that every
-     * install writes (§1.53 — a failed install's `fixup.log` can be
+     * persisted `config.yaml`, the per-workspace `logs/` that every
+     * install writes (— a failed install's `fixup.log` can be
      * substantial), and any `.download-cache` a resumable download left behind
-     * (§1.20: kept across process death **on purpose**, so it is real occupied
+     * (kept across process death **on purpose**, so it is real occupied
      * space the user cannot see anywhere else). Reporting only the rootfs
      * understates what deleting the workspace would actually reclaim, which is
      * the number a size on a card is used to decide.
@@ -545,10 +565,10 @@ class WorkspaceFileManager @Inject constructor(
 
     /**
      * This workspace's storage reading: what it occupies, and what is actually
-     * left on the volume it lives on (UI/UX Phase 5B).
+     * left on the volume it lives on (UI/UX).
      *
      * The free-space half is deliberately measured rather than assumed. Before
-     * Phase 5B the only storage figure in the UI was
+     *  the only storage figure in the UI was
      * `Workspace.storageUsedFraction`, whose own KDoc calls it "purely
      * cosmetic" — it divides the workspace size by a hardcoded 10 GB. Inside a
      * panel captioned "Storage" that is a fabricated metric: the same 3 GB
@@ -578,7 +598,7 @@ class WorkspaceFileManager @Inject constructor(
 
     private companion object {
         /**
-         * DRA-005 closure: how long a stale size is left to the persisted
+         *  closure: how long a stale size is left to the persisted
          * answer before the background revalidation walk starts. The measured
          * walk on the XFCE workspace is 2–4 s; starting it 2 s after the first
          * read keeps it out of the workspace entry + PRoot start window while
@@ -587,7 +607,7 @@ class WorkspaceFileManager @Inject constructor(
         const val WARM_DELAY_MS = 2_000L
 
         /**
-         * DRA-005 closure: how old a persisted size may be before the same
+         *  closure: how old a persisted size may be before the same
          * process walks it again (the first read of a process always
          * refreshes). The size is a cosmetic card figure; the walk is
          * multi-second, so a 10-minute TTL is a deliberate freshness/CPU
@@ -610,15 +630,15 @@ class WorkspaceFileManager @Inject constructor(
             "bin/busybox"
         )
 
-        /** RF-021: `rootfs.previous-<epoch-ms>` created by [activateStagedRootfs]. */
+        /** `rootfs.previous-<epoch-ms>` created by [activateStagedRootfs]. */
         const val PREVIOUS_ROOTFS_PREFIX = "rootfs.previous-"
 
-        /** RF-021: `<staging>.quarantine-<epoch-ms>` created by the extractor. */
+        /** `<staging>.quarantine-<epoch-ms>` created by the extractor. */
         const val STAGING_QUARANTINE_PREFIX = ".staging-rootfs.quarantine-"
     }
 }
 
-/** What [WorkspaceFileManager.sweepInstallDebris] actually removed (RF-021). */
+/** What [WorkspaceFileManager.sweepInstallDebris] actually removed. */
 data class InstallDebrisSweep(
     val restoredPrevious: File?,
     val deletedPrevious: List<File>,

@@ -1,0 +1,57 @@
+#  fixture — schema v2 exercises every new application field:
+# meta, prerequisites, data_paths, a variants-only application, and an
+# application carrying both children and variants.
+linexa_quick_commands:
+  schema_version: 2
+  distributions:
+    debian:
+      default:
+        categories:
+          - id: ai
+            type: category
+            name: AI
+            children:
+              - id: claude
+                type: application
+                name: Claude Code
+                description: Terminal AI agent.
+                icon: terminal
+                meta:
+                  kind: cli
+                  publisher: Anthropic
+                  homepage: https://example.com/claude
+                  category_tags: [ai-agent, cli]
+                  requires: [network, account]
+                  libc: [glibc]
+                  arch: [aarch64]
+                  size_estimate_mb: 12.5
+                  license: MIT
+                prerequisites: [bash, "nodejs>=18"]
+                data_paths: ["~/.claude", "/opt/claude"]
+                variants:
+                  apt:
+                    install: apt-get install -y claude
+                    remove: apt-get remove -y claude
+                    update: apt-get install -y --only-upgrade claude
+                    launch: claude
+                  apk:
+                    install: apk add claude
+                  dnf:
+                    install: dnf install -y claude
+                  pacman:
+                    install: pacman -S --noconfirm claude
+              - id: editor
+                type: application
+                name: Editor
+                children:
+                  - id: editor-install
+                    type: action
+                    name: Install
+                    action: install
+                    command: apt-get install -y editor
+                meta:
+                  kind: gui
+                  requires: [desktop]
+                variants:
+                  pacman:
+                    install: pacman -S --noconfirm editor

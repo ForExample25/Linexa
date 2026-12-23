@@ -36,7 +36,7 @@ import kotlinx.coroutines.launch
  * daemon, so "the RootFS asks Linexa" happens through three deliberate,
  * file/env-shaped channels this bridge owns:
  *
- * 1. **`/proc` bind-overs** ([refreshProcOverlays]) — replaces the legacy R-6
+ * 1. **`/proc` bind-overs** ([refreshProcOverlays]) — replaces the legacy
  *    STATIC synthetic snapshot values with Android-host-derived content at
  *    every session/exec/daemon launch, and keeps them fresh while sessions
  *    run ([startOverlayTicker], driven by [RuntimeService]). Guest tools
@@ -56,7 +56,7 @@ import kotlinx.coroutines.launch
  *    - conditional `/proc/{meminfo,swaps,cpuinfo}` fallbacks, likewise only
  *      where native passthrough is denied.
  *
- * 2. **Selective `LINEXA_*` environment** ([buildGuestEnv]) — §15's contract
+ * 2. **Selective `LINEXA_*` environment** ([buildGuestEnv]) — 's contract
  *    made concrete: a workspace names the facts it wants in
  *    `config.yaml linexa.host_info.keys`; unnamed-but-defaulted keys ship a
  *    conservative base set; guests receive ONLY what was named.
@@ -102,7 +102,7 @@ class HostInfoRuntimeBridge(
     private var tickerScope: CoroutineScope? = null
 
     /**
-     * LINEXA-PERF-001: last content successfully written per workspace. A tick
+     * last content successfully written per workspace. A tick
      * regenerates every overlay; most of them (version, vmstat, cpuinfo,
      * meminfo, network subtree) are byte-identical because their source only
      * changes on its own slow tier. Comparing against this map avoids the
@@ -144,7 +144,7 @@ class HostInfoRuntimeBridge(
             }
             val hasProcDir = !procIsSymlink && procDir.isDirectory
 
-            // LINEXA-PERF-001: the TIMER path must never bypass the provider
+            // the TIMER path must never bypass the provider
             // cache. `cachedSnapshotOf` collects only categories whose TTL has
             // expired; on the 2 s tick that is normally CPU alone. Categories
             // that only feed `/run/linexa/hostinfo.conf` are requested on feed
@@ -226,7 +226,7 @@ class HostInfoRuntimeBridge(
                 // Guard against drift between THIS factory's names and the
                 // launcher's authoritative set: an extra/missing name here would
                 // silently break the bind pairing ("keys MUST be a subset"
-                // invariant of R-6, extended verbatim to the net subtree).
+                // invariant of, extended verbatim to the net subtree).
                 val knownNames = PRootLauncher.PROC_BIND_OVER_RELATIVE_PATHS
                 require(contents.keys.all { key ->
                     key in knownNames || "net/${key.removePrefix("net/")}" in knownNames
@@ -298,8 +298,6 @@ class HostInfoRuntimeBridge(
         }
 
         try {
-            windows += RootfsWriteWindow.open(procDir)
-
             if (contents.keys.any { '/' in it }) {
                 val nestedDir = File(procDir, ".net")
                 if (!nestedDir.exists() && !nestedDir.mkdirs()) {
@@ -314,27 +312,34 @@ class HostInfoRuntimeBridge(
                         "host /proc overlay directory ${nestedDir.absolutePath} is not a real directory for $workspaceId"
                     )
                     skipWrites = true
-                } else {
-                    windows += RootfsWriteWindow.open(nestedDir)
                 }
             }
 
             if (!skipWrites) {
-                // LINEXA-PERF-001: write only the overlays whose content moved
+                // write only the overlays whose content moved
                 // (or that are missing on disk); identical ones are verified
                 // with a single metadata check instead of a full read-back.
                 val previous = lastOverlayContent[workspaceId].orEmpty()
                 val pending = contents.entries.filter { (name, content) ->
                     previous[name] != content || !File(procDir, ".$name").isFile
                 }
-                for ((relativeName, content) in pending) {
-                    try {
-                        ReadOnlyOverlayFile.write(File(procDir, ".$relativeName"), content)
-                    } catch (e: Exception) {
-                        rememberFailure(
-                            "could not write host /proc overlay $relativeName for $workspaceId: ${e.message}"
-                        )
-                        break
+                if (pending.isNotEmpty()) {
+                    // Only widen a read-only /proc directory when there is an
+                    // actual write to make; an unchanged tick must not chmod
+                    // and restore the tree every 2 seconds.
+                    windows += RootfsWriteWindow.open(procDir)
+                    if (contents.keys.any { '/' in it }) {
+                        windows += RootfsWriteWindow.open(File(procDir, ".net"))
+                    }
+                    for ((relativeName, content) in pending) {
+                        try {
+                            ReadOnlyOverlayFile.write(File(procDir, ".$relativeName"), content)
+                        } catch (e: Exception) {
+                            rememberFailure(
+                                "could not write host /proc overlay $relativeName for $workspaceId: ${e.message}"
+                            )
+                            break
+                        }
                     }
                 }
                 if (failure == null) {
@@ -412,12 +417,12 @@ class HostInfoRuntimeBridge(
 
     /**
      * Session-driven freshness for /proc overlays: telemetry only ticks
-     * while at least one workspace runs. Cadence tightened from R-6's 30 s
+     * while at least one workspace runs. Cadence tightened from 's 30 s
      * to [OVERLAY_REFRESH_MS] so guest-side delta tools (htop samples every
      * ~1.5 s over two consecutive WRITES) see moving counters instead of
      * frozen ones — the exact mechanical cause of the audited "CPU% = N/A".
      *
-     * **PERF-013 (2026-11-23):** the refresh loop is driven by the session
+     * ** (2026-11-23):** the refresh loop is driven by the session
      * state itself, not by an unconditional `while (true)`. The job suspends on
      * [sessionStates] and only starts ticking when the set of `Running`
      * workspaces becomes non-empty; when the last one stops, `collectLatest`
@@ -426,7 +431,7 @@ class HostInfoRuntimeBridge(
      * in-flight pass and restarts from the new set immediately rather than
      * waiting out the delay.
      *
-     * **LINEXA-PERF-001 (2026-11-26):** three bounded changes to the same
+     * ** (2026-11-26):** three bounded changes to the same
      * mechanism, because the audit measured this loop as the app's entire
      * idle cost (~4.5–6.7 % of one core, background included):
      *
@@ -507,7 +512,7 @@ class HostInfoRuntimeBridge(
     /**
      * Build the additive guest environment for one launch.
      *
-     * Resolution order honors §15 exactly: [keysRequested] (config allowlist)
+     * Resolution order honors exactly: [keysRequested] (config allowlist)
      * governs what appears AT ALL; empty means the conservative
      * [DEFAULT_GUEST_KEYS]. Only keys whose value is genuinely known are
      * emitted — unknown host facts leave NO variable behind, so `env | grep
@@ -542,7 +547,7 @@ class HostInfoRuntimeBridge(
         /**
          * The minimum useful guest-visible set when a workspace/config asks
          * for host info without naming keys. Conservative but COMPLETE about
-         * resource semantics: identity + capacity + uptime + the Phase 2
+         * resource semantics: identity + capacity + uptime + the
          * triad (configured/granted/online) + transport posture.
          */
         val DEFAULT_GUEST_KEYS: Set<HostInfoKey> = setOf(
@@ -614,7 +619,7 @@ class HostInfoRuntimeBridge(
         const val OVERLAY_REFRESH_MS = 2_000L
 
         /**
-         * LINEXA-PERF-001: cadence while no Linexa activity is visible. The
+         * cadence while no Linexa activity is visible. The
          * guest keeps receiving monotonic counters; only the visible-window
          * resolution changes. 15 s is still far inside every guest tool's
          * tolerance (fifteen consecutive htop refreshes share one window and
@@ -624,7 +629,7 @@ class HostInfoRuntimeBridge(
         const val BACKGROUND_REFRESH_MS = 15_000L
 
         /**
-         * LINEXA-PERF-001: `/run/linexa/hostinfo.conf` carries slow-moving
+         * `/run/linexa/hostinfo.conf` carries slow-moving
          * identity/capacity facts; rewriting it (and paying the full host
          * collection it needs) every tenth of a second is waste. It is
          * refreshed on the first tick and every 5th tick thereafter (10 s at
@@ -640,12 +645,12 @@ class HostInfoRuntimeBridge(
  * be visible mid-launch, and a mode-0444 regular file inside app-private
  * storage cannot serve as a WRITE-THROUGH path to anything (the guest's O_WRONLY
  * opens hit DAC: owner-read-only, and no mount indirection exists — PRoot
- * resolves the very same inode the app wrote). Phase 12 requirement pinned
+ * resolves the very same inode the app wrote). requirement pinned
  * by tests.
  */
 internal object ReadOnlyOverlayFile {
     fun write(target: File, content: String) {
-        // P0-1: the overlay ticker re-renders the same small files every two
+        // the overlay ticker re-renders the same small files every two
         // seconds; a byte-equal, correctly-moded file needs no write/rename
         // pair. Content that actually changed (uptime, counters) still writes.
         if (isCurrent(target, content)) return

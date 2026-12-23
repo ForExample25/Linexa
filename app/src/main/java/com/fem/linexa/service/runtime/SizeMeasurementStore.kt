@@ -6,7 +6,7 @@ import java.io.FileOutputStream
 import java.util.Properties
 
 /**
- * F-010 / F-037 / R-18: a small, atomic, on-disk cache of the last measured
+ *  /: a small, atomic, on-disk cache of the last measured
  * workspace sizes.
  *
  * [SizeMeasurementCache] is deliberately in-memory: it removes the duplicate
@@ -37,15 +37,39 @@ internal class SizeMeasurementStore(
     fun read(workspaceId: String): SizeMeasurementCache.Measurements? {
         synchronized(lock) {
             val props = load() ?: return null
-            val workspace = props.getProperty("$workspaceId.workspace")?.toLongOrNull() ?: return null
-            val rootfs = props.getProperty("$workspaceId.rootfs")?.toLongOrNull() ?: return null
-            if (workspace < 0L || rootfs < 0L || rootfs > workspace) return null
-            return SizeMeasurementCache.Measurements(workspace, rootfs)
+            return measurementsOf(props, workspaceId)
         }
     }
 
     /**
-     * DRA-005 closure: age of the persisted measurement, or null when there is
+     * One properties-file load for callers that need both the measurement and
+     * its age (WorkspaceFileManager used to parse the file twice per read).
+     */
+    fun readWithAge(
+        workspaceId: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): Reading? {
+        synchronized(lock) {
+            val props = load() ?: return null
+            val measurements = measurementsOf(props, workspaceId) ?: return null
+            val measuredAt = props.getProperty("$workspaceId.measuredAt")?.toLongOrNull()
+            val age = measuredAt?.takeIf { it > 0L }?.let { (nowMs - it).coerceAtLeast(0L) }
+            return Reading(measurements, age)
+        }
+    }
+
+    private fun measurementsOf(
+        props: Properties,
+        workspaceId: String
+    ): SizeMeasurementCache.Measurements? {
+        val workspace = props.getProperty("$workspaceId.workspace")?.toLongOrNull() ?: return null
+        val rootfs = props.getProperty("$workspaceId.rootfs")?.toLongOrNull() ?: return null
+        if (workspace < 0L || rootfs < 0L || rootfs > workspace) return null
+        return SizeMeasurementCache.Measurements(workspace, rootfs)
+    }
+
+    /**
+     *  closure: age of the persisted measurement, or null when there is
      * no usable record. Used to bound background revalidation to a sane TTL
      * instead of re-walking a multi-GB tree on every stop/re-entry.
      */
@@ -84,6 +108,11 @@ internal class SizeMeasurementStore(
             runCatching { file.delete() }
         }
     }
+
+    class Reading(
+        val measurements: SizeMeasurementCache.Measurements,
+        val ageMillis: Long?
+    )
 
     private fun load(): Properties? = try {
         if (!file.isFile) null else Properties().apply {

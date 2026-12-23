@@ -3,6 +3,8 @@ package com.fem.linexa.ui.screens.packagemanager
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.fem.linexa.R
+import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.domain.packagemanager.AvailablePkg
 import com.fem.linexa.domain.packagemanager.UpdateCommandResolver
@@ -15,12 +17,18 @@ import com.fem.linexa.domain.packagemanager.PackageOperation
 import com.fem.linexa.domain.packagemanager.PackageOperationCoordinator
 import com.fem.linexa.domain.packagemanager.PackageProvider
 import com.fem.linexa.domain.packagemanager.PkgManagerInfo
+import com.fem.linexa.domain.packagemanager.RootfsOperationIdentity
 import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryPhase
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryService
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoverySnapshot
 import com.fem.linexa.service.runtime.RuntimeBinder
+import com.fem.linexa.service.runtime.WorkspaceFileManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +37,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * §1.92 — ViewModel for the Package Manager screen.
+ * ViewModel for the Package Manager screen.
  *
  * Detection runs once per workspace (cached in [providerCache]); the
  * resolved [PackageProvider] is the only backend the UI talks to. Installed
@@ -44,18 +52,36 @@ class PackageManagerViewModel @Inject constructor(
     private val registry: PackageManagerRegistry,
     private val workspaceRootFsMetadata: WorkspaceRootFsMetadata,
     /**
-     * Update System (§24): the workspace repository, so the PM key this
+     * Update System: the workspace repository, so the PM key this
      * detection resolves is persisted into the workspace attributes — the
      * Commands screen's "Update System" card reads the same key to run the
      * exact per-PM update command instead of the generic dispatcher.
      */
     private val workspaceRepository: com.fem.linexa.domain.workspace.WorkspaceRepository,
     /**
-     * PKG-1: the existing singleton queue. The screen only READS its
-     * `snapshotOf(workspaceId)` StateFlow — scheduling, locking and execution
+     * the existing singleton queue. The screen only READS its
+     * `snapshotOf(scopeKey)` StateFlow — scheduling, locking and execution
      * stay entirely in the domain.
      */
-    private val packageOperationCoordinator: PackageOperationCoordinator
+    private val packageOperationCoordinator: PackageOperationCoordinator,
+    /**
+     * canonical rootfs identity for the queue observation. The
+     * coordinator keys by the real rootfs directory, not the UI workspace id,
+     * so the screen must observe the same key the runtime uses.
+     */
+    private val workspaceFileManager: WorkspaceFileManager,
+    /**
+     * process-wide operation owner. The screen renders its state but
+     * never owns its lifetime — closing the screen must not cancel a running
+     * package manager.
+     */
+    private val operationSession: PackageOperationSession,
+    /**
+     * the recovery lifecycle adapter. The screen only asks it for a
+     * projection; all preconditions, locking, and command consent stay in the
+     * service/coordinator.
+     */
+    private val recoveryService: DpkgRecoveryService
 ) : AndroidViewModel(application) {
 
     companion object {
@@ -74,14 +100,26 @@ class PackageManagerViewModel @Inject constructor(
 
     private var installedJob: Job? = null
     private var storeJob: Job? = null
-    private var operationJob: Job? = null
     private var queueJob: Job? = null
+    private var sessionJob: Job? = null
+    private var completionJob: Job? = null
+    private var recoveryJob: Job? = null
 
     private val _uiState = MutableStateFlow<PackageManagerUiState>(PackageManagerUiState.Unbound)
     val uiState: StateFlow<PackageManagerUiState> = _uiState.asStateFlow()
 
     /**
-     * PKG-1: the workspace's package-operation queue, projected from the
+     * the recovery projection. `null` until the workspace is attached
+     * and the first host-only inspection completes.
+     */
+    private val _recovery = MutableStateFlow<DpkgRecoverySnapshot?>(null)
+    val recovery: StateFlow<DpkgRecoverySnapshot?> = _recovery.asStateFlow()
+
+    private val _recoveryBusy = MutableStateFlow(false)
+    val recoveryBusy: StateFlow<Boolean> = _recoveryBusy.asStateFlow()
+
+    /**
+     * the workspace's package-operation queue, projected from the
      * coordinator's existing snapshot. Empty until [attachBinder] installs the
      * workspace and then updated reactively — no polling and no second queue.
      */
@@ -92,13 +130,38 @@ class PackageManagerViewModel @Inject constructor(
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
     /**
-     * §1.147 — Installed-tab ordering. Held on the ViewModel (not the
+     * Installed-tab ordering. Held on the ViewModel (not the
      * composable) so it survives recomposition and tab switches, and applied
      * by [sortInstalled] at the point the list is written into state, so the
      * rendered order and the state are never out of step.
      */
     private val _installedSort = MutableStateFlow(InstalledSort.NAME)
     val installedSort: StateFlow<InstalledSort> = _installedSort.asStateFlow()
+
+    init {
+        // the session outlives this ViewModel, so these collectors
+        // only project its state. They never cancel the operation. The
+        // per-workspace session projection starts in [attachBinder], once the
+        // workspace is known; observing the global "last operation" here would
+        // clear this screen when another workspace starts its own operation.
+        completionJob = viewModelScope.launch {
+            operationSession.completions.collect { completion ->
+                if (completion.workspaceId != workspaceId) return@collect
+                loadInstalled(force = true)
+                // a finished operation can change what recovery sees
+                // (e.g. an interrupted transaction becomes visible).
+                refreshRecovery()
+                // only re-run the Store query if the user already
+                // searched. Refreshing sources must not materialise a catalog
+                // the user never asked for.
+                if (completion.operation == PackageOperation.REFRESH &&
+                    _searchQuery.value.isNotBlank()
+                ) {
+                    loadStoreFirstPage()
+                }
+            }
+        }
+    }
 
     fun onInstalledSortChange(sort: InstalledSort) {
         if (_installedSort.value == sort) return
@@ -121,8 +184,22 @@ class PackageManagerViewModel @Inject constructor(
         if (workspaceId == wsId && sameBinder) return
         workspaceId = wsId
         binder = runtimeBinder
+        startSessionObservation(wsId)
         startQueueObservation(wsId)
         detectAndLoad()
+        refreshRecovery()
+    }
+
+    /**
+     * observe only this workspace's session slot. Two workspaces may
+     * have independent operations at once; a completion or state change in
+     * another workspace must never clear or overwrite this panel.
+     */
+    private fun startSessionObservation(wsId: String) {
+        sessionJob?.cancel()
+        sessionJob = viewModelScope.launch {
+            operationSession.stateFor(wsId).collect { snapshot -> applySession(snapshot) }
+        }
     }
 
     fun detachBinder() {
@@ -131,15 +208,23 @@ class PackageManagerViewModel @Inject constructor(
         provider = null
         installedJob?.cancel()
         storeJob?.cancel()
-        operationJob?.cancel()
+        // the operation session is process-wide and is deliberately
+        // NOT cancelled here. Closing the screen must not cancel a running
+        // package manager; the operation settles into the journal and its
+        // session state remains available if the screen is reopened. Only this
+        // screen's projection is stopped.
+        sessionJob?.cancel()
         queueJob?.cancel()
+        recoveryJob?.cancel()
         _queue.value = PackageQueueUi()
+        _recovery.value = null
+        _recoveryBusy.value = false
         _uiState.value = PackageManagerUiState.Unbound
         _searchQuery.value = ""
     }
 
     /**
-     * PKG-1 — collect the coordinator's StateFlow for as long as this screen's
+     * collect the coordinator's StateFlow for as long as this screen's
      * ViewModel is attached. `snapshotOf` is cold-start-safe and already
      * shared; the job is cancelled on [detachBinder] rather than replaced by
      * polling.
@@ -147,15 +232,22 @@ class PackageManagerViewModel @Inject constructor(
     private fun startQueueObservation(wsId: String) {
         queueJob?.cancel()
         _queue.value = PackageQueueUi()
+        // observe the canonical rootfs scope the runtime actually
+        // serializes on. If the rootfs cannot be resolved yet, package
+        // operations are rejected by the runtime anyway; observing the
+        // workspace id then only keeps the strip cold-start safe.
+        val scopeKey = RootfsOperationIdentity
+            .canonicalRootfs(workspaceFileManager.getRootfsPath(wsId).absolutePath)
+            ?: wsId
         queueJob = viewModelScope.launch {
-            packageOperationCoordinator.snapshotOf(wsId).collect { snapshot ->
+            packageOperationCoordinator.snapshotOf(scopeKey).collect { snapshot ->
                 _queue.value = PackageQueuePresentation.from(snapshot, ownOperationRunning())
             }
         }
     }
 
     private fun ownOperationRunning(): Boolean =
-        (_uiState.value as? PackageManagerUiState.Ready)?.operation?.status == OperationStatus.RUNNING
+        workspaceId?.let { operationSession.activeFor(it) } != null
 
     fun onSearchQueryChange(query: String) {
         _searchQuery.value = query
@@ -177,7 +269,7 @@ class PackageManagerViewModel @Inject constructor(
                 val key = PackageManagerDetector.detect(
                     runtimeBinder = b,
                     workspaceId = ws,
-                    // §1.118: when the rootfs declared its package manager,
+                    // when the rootfs declared its package manager,
                     // hand it to the detector so it can confirm that one
                     // manager instead of running the full five-way `which` +
                     // os-release tie-break. A wrong declaration falls back to
@@ -194,7 +286,7 @@ class PackageManagerViewModel @Inject constructor(
                 }
                 providerCache[ws] = resolved
                 provider = resolved
-                // §24: remember the resolved key for the Update System
+                // remember the resolved key for the Update System
                 // shortcut. Fail-open persistence — a failed write changes
                 // nothing about package-manager operation itself.
                 if (key != null) {
@@ -207,10 +299,12 @@ class PackageManagerViewModel @Inject constructor(
                     manager = info,
                     installed = InstalledState.Loading,
                     store = StoreState.Idle(_searchQuery.value),
-                    operation = null
+                    operation = operationSession.stateFor(ws).value
+                        ?.takeIf { it.workspaceId == ws }
+                        ?.toOperationUi()
                 )
                 loadInstalled()
-                // §1.147: the Store deliberately does NOT preload a catalog.
+                // the Store deliberately does NOT preload a catalog.
                 // It stays Idle until the user searches, so no package list and
                 // no "N packages available" total is shown before then.
             } catch (e: CancellationException) {
@@ -223,7 +317,11 @@ class PackageManagerViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 Logger.e(TAG, "Detection failed", e)
-                _uiState.value = PackageManagerUiState.Error("Detection failed: ${e.message}")
+                _uiState.value = PackageManagerUiState.Error(
+                    getApplication<Application>().linexaString(
+                        R.string.pkg_manager_detect_failed, e.message ?: ""
+                    )
+                )
             }
         }
     }
@@ -257,7 +355,7 @@ class PackageManagerViewModel @Inject constructor(
         installedJob?.cancel()
         installedJob = viewModelScope.launch {
             // Only an already-loaded list is re-marked as refreshing; the
-            // initial Loading state already renders the spinner (§1.93).
+            // initial Loading state already renders the spinner.
             updateInstalledState { if (it is InstalledState.Loaded) it.copy(refreshing = true) else it }
             val result = runCatching { p.listInstalled(b, ws) }
             // A cancelled fetch must not write a Failed row: runCatching
@@ -271,6 +369,58 @@ class PackageManagerViewModel @Inject constructor(
     }
 
     fun refreshInstalled() = loadInstalled(force = false)
+
+    // ── package recovery ────────────────────────────────────────────
+
+    /**
+     * Host-only inspection: journal/generation/queue/lock probes. Never runs a
+     * guest command, so it is safe on every ON_RESUME.
+     */
+    fun refreshRecovery() = runRecovery(allowRepair = null)
+
+    /** Runs the coordinator's read-only `dpkg --audit` path. */
+    fun checkPackages() = runRecovery(allowRepair = false)
+
+    /**
+     * Runs the explicit repair path. The screen calls this only after its
+     * confirmation dialog; the coordinator still re-checks every precondition.
+     */
+    fun repairPackages() = runRecovery(allowRepair = true)
+
+    private fun runRecovery(allowRepair: Boolean?) {
+        val ws = workspaceId ?: return
+        recoveryJob?.cancel()
+        recoveryJob = viewModelScope.launch {
+            _recoveryBusy.value = true
+            try {
+                val snapshot = if (allowRepair == null) {
+                    recoveryService.inspect(ws)
+                } else {
+                    recoveryService.recover(ws, allowRepair)
+                }
+                coroutineContext.ensureActive()
+                if (workspaceId == ws) _recovery.value = snapshot
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Logger.e(TAG, "package recovery failed", e)
+                if (workspaceId == ws) {
+                    _recovery.value = DpkgRecoverySnapshot(
+                        phase = DpkgRecoveryPhase.FAILED,
+                        reason = e.message ?: "package recovery failed",
+                        canCheck = true,
+                        canRepair = false
+                    )
+                }
+            } finally {
+                // A newer request owns the busy flag; only the job that was
+                // not superseded clears it.
+                if (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    _recoveryBusy.value = false
+                }
+            }
+        }
+    }
 
     private fun updateInstalledState(transform: (InstalledState) -> InstalledState) {
         _uiState.value = applyInstalledUpdate(_uiState.value, transform)
@@ -314,7 +464,10 @@ class PackageManagerViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 Logger.e(TAG, "Store search failed", e)
-                updateStoreState { StoreState.Failed(query, "Search failed: ${e.message}") }
+                val message = getApplication<Application>().linexaString(
+                    R.string.pkg_manager_search_failed, e.message ?: ""
+                )
+                updateStoreState { StoreState.Failed(query, message) }
             }
         }
     }
@@ -351,7 +504,7 @@ class PackageManagerViewModel @Inject constructor(
         }
     }
 
-    // §1.147: there is no separate `refreshStore()`. The top bar's refresh
+    // there is no separate `refreshStore`. The top bar's refresh
     // runs `refreshSources` (the manager's real `update`/`-Sy`/`makecache`) and
     // then re-runs the active query, so re-searching against stale metadata is
     // one action rather than two entry points that could disagree.
@@ -389,9 +542,28 @@ class PackageManagerViewModel @Inject constructor(
 
     fun dismissOperation() {
         val state = _uiState.value
-        if (state is PackageManagerUiState.Ready && state.operation != null && state.operation.status != OperationStatus.RUNNING) {
+        val op = (state as? PackageManagerUiState.Ready)?.operation ?: return
+        if (op.status.isActive) return
+        val id = op.operationId
+        if (id != null) {
+            // The session owns the state; clearing it emits null and the
+            // observer updates this screen.
+            operationSession.dismiss(id)
+        } else {
             _uiState.value = state.copy(operation = null)
         }
+    }
+
+    /**
+     * cooperative cancel of THIS screen's active operation. The
+     * runtime sends the guest process tree a graceful stop, waits a bounded
+     * grace period, and escalates only within that recorded tree. Nothing is
+     * killed by name and no native package-manager lock is deleted.
+     */
+    fun cancelOperation() {
+        val op = (_uiState.value as? PackageManagerUiState.Ready)?.operation ?: return
+        val id = op.operationId ?: return
+        operationSession.cancel(id)
     }
 
     private fun runOperation(
@@ -402,87 +574,50 @@ class PackageManagerViewModel @Inject constructor(
         val p = provider ?: return
         val b = binder ?: return
         val ws = workspaceId ?: return
-        operationJob?.cancel()
-        operationJob = viewModelScope.launch {
-            setOperation(OperationUi(operation, packageName, "", OperationStatus.RUNNING))
-            try {
-                launch(p, b, ws).collect { event ->
-                    when (event) {
-                        is OperationEvent.Progress -> appendOperationOutput(event.outputTail)
-                        is OperationEvent.Success -> {
-                            setOperation(
-                                OperationUi(
-                                    operation = operation,
-                                    packageName = packageName,
-                                    output = event.output.takeLast(MAX_OUTPUT_CHARS),
-                                    status = OperationStatus.SUCCESS
-                                )
-                            )
-                            // Issue #1 (2026-09-03): forced — the running state
-                            // predates this mutation, so an in-flight load must be
-                            // replaced, not coalesced (coalescing would show the
-                            // pre-operation package list).
-                            loadInstalled(force = true)
-                            // §1.147: only re-run the Store query if the user
-                            // already searched. Refreshing sources must not
-                            // materialise a catalog the user never asked for.
-                            if (operation == PackageOperation.REFRESH && _searchQuery.value.isNotBlank()) {
-                                loadStoreFirstPage()
-                            }
+        // the operation runs in the process-wide session, not in
+        // viewModelScope. The id is registered with the coordinator BEFORE
+        // the provider runs, so a cancel that arrives before the runtime is
+        // reached still takes effect.
+        operationSession.start(
+            workspaceId = ws,
+            operation = operation,
+            packageName = packageName,
+            commandLabel = operationLabel(operation, packageName),
+            flowFactory = { launch(p, b, ws) }
+        )
+    }
 
-                        }
-                        is OperationEvent.Failure -> setOperation(
-                            OperationUi(
-                                operation = operation,
-                                packageName = packageName,
-                                output = event.output.takeLast(MAX_OUTPUT_CHARS),
-                                status = OperationStatus.FAILED,
-                                // Finding 021: the app cannot queue a package
-                                // command the user typed into a terminal. Name
-                                // the holder when apt/dpkg did; never kill it.
-                                lockContention = PackageLockDiagnostics.detect(event.output)
-                            )
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                // Pre-release audit fix (2026-09-02, finding U5/M-2): the old
-                // generic catch turned a cancelled operation into a FAILED
-                // operation row — and because runOperation cancels the
-                // previous job right before starting a new one, the OLD
-                // coroutine's catch fired AFTER the new operation had set
-                // RUNNING, clobbering the fresh state with the old failure.
-                // Cancellation is not an operation result: rethrow.
-                throw e
-            } catch (e: Exception) {
-                Logger.e(TAG, "Operation $operation failed", e)
-                setOperation(
-                    OperationUi(
-                        operation = operation,
-                        packageName = packageName,
-                        output = e.message.orEmpty(),
-                        status = OperationStatus.FAILED,
-                        lockContention = PackageLockDiagnostics.detect(e.message.orEmpty())
-                    )
-                )
+    /** Projects the process-wide session state onto this screen. */
+    private fun applySession(snapshot: PackageOperationSession.Snapshot?) {
+        val state = _uiState.value
+        if (state !is PackageManagerUiState.Ready) return
+        if (snapshot == null || snapshot.workspaceId != workspaceId) {
+            if (state.operation != null) {
+                _uiState.value = state.copy(operation = null)
             }
+            return
         }
+        _uiState.value = state.copy(operation = snapshot.toOperationUi())
     }
 
-    private fun setOperation(op: OperationUi) {
-        val state = _uiState.value
-        if (state is PackageManagerUiState.Ready) {
-            _uiState.value = state.copy(operation = op)
-        }
-    }
+    private fun PackageOperationSession.Snapshot.toOperationUi(): OperationUi = OperationUi(
+        operation = operation,
+        packageName = packageName,
+        output = output,
+        status = status,
+        operationId = operationId,
+        lockContention = lockContention
+    )
 
-    private fun appendOperationOutput(tail: String) {
-        val state = _uiState.value
-        if (state is PackageManagerUiState.Ready && state.operation != null && state.operation.status == OperationStatus.RUNNING) {
-            val current = state.operation.output
-            val combined = if (current.isEmpty()) tail else "$current\n$tail"
-            _uiState.value = state.copy(operation = state.operation.copy(output = combined.takeLast(MAX_OUTPUT_CHARS)))
+    private fun operationLabel(operation: PackageOperation, packageName: String?): String {
+        val verb = when (operation) {
+            PackageOperation.INSTALL -> "install"
+            PackageOperation.REMOVE -> "remove"
+            PackageOperation.UPDATE -> "update"
+            PackageOperation.UPGRADE -> "upgrade"
+            PackageOperation.REFRESH -> "refresh"
         }
+        return if (packageName.isNullOrBlank()) verb else "$verb $packageName"
     }
 }
 
@@ -526,13 +661,37 @@ sealed interface StoreState {
     data class Failed(val query: String, val message: String) : StoreState
 }
 
-enum class OperationStatus { RUNNING, SUCCESS, FAILED }
+/**
+ * the full operation lifecycle the panel renders. WAITING and
+ * ACQUIRING_LOCK come from the coordinator's queue (in-process mutex, then
+ * cross-process rootfs lock); CANCELLING is the bounded stop window; the
+ * terminal states distinguish a user cancel and a timeout from a failure.
+ */
+enum class OperationStatus {
+    WAITING,
+    ACQUIRING_LOCK,
+    RUNNING,
+    CANCELLING,
+    SUCCESS,
+    FAILED,
+    CANCELLED,
+    TIMED_OUT;
+
+    /** True while the operation has not reached a terminal result. */
+    val isActive: Boolean
+        get() = this == WAITING || this == ACQUIRING_LOCK || this == RUNNING || this == CANCELLING
+}
 
 data class OperationUi(
     val operation: PackageOperation,
     val packageName: String?,
     val output: String,
     val status: OperationStatus,
+    /**
+     * the coordinator/session identity used by the Cancel action.
+     * Null only for a row restored from a legacy state.
+     */
+    val operationId: String? = null,
     /**
      * Finding 021: set only when a failed operation's output names a package
      * lock held by another process. The UI explains it; nothing is killed or
@@ -544,14 +703,14 @@ data class OperationUi(
 // ── pure installed-tab transitions (JVM-tested) ─────────────────────────────
 
 /**
- * §1.147 — Installed-tab ordering the user can choose. Only the three orders
+ * Installed-tab ordering the user can choose. Only the three orders
  * the list can actually be sorted by from data the providers really return:
  * name, whether an update is available, and installed size.
  */
 enum class InstalledSort { NAME, UPDATES, SIZE }
 
 /**
- * §1.147 — Pure ordering for the Installed list.
+ * Pure ordering for the Installed list.
  *
  * - [InstalledSort.NAME] is case-insensitive alphabetical.
  * - [InstalledSort.UPDATES] floats the packages with an available update to
@@ -583,15 +742,15 @@ internal fun sortInstalled(packages: List<InstalledPkg>, sort: InstalledSort): L
 internal fun shouldCoalesceInstalledLoad(loadInFlight: Boolean): Boolean = loadInFlight
 
 /**
- * §1.93 — Terminal [InstalledState] after a `listInstalled` fetch completes,
+ * Terminal [InstalledState] after a `listInstalled` fetch completes,
  * REPLACING whatever the current state was (including the initial
  * [InstalledState.Loading]). A fetch result must never be gated on the prior
- * state being [InstalledState.Loaded] — that gate (the pre-§1.93
+ * state being [InstalledState.Loaded] — that gate (the pre-
  * `updateInstalledState` guard) kept the Installed tab on
  * [InstalledState.Loading] forever and silently swallowed the Failed path too,
  * so neither packages nor an error could ever render.
  *
- * §1.147: the successful list is ordered by [sort] here, so the state always
+ * the successful list is ordered by [sort] here, so the state always
  * holds the list in the order the UI renders it.
  */
 internal fun installedAfterFetch(
@@ -603,7 +762,7 @@ internal fun installedAfterFetch(
 )
 
 /**
- * §1.93 — Pure guard for writing a new [InstalledState]: applies [transform]
+ * Pure guard for writing a new [InstalledState]: applies [transform]
  * once the parent state is [PackageManagerUiState.Ready] (before that the
  * screen isn't even showing the tab). Any [InstalledState] may be transformed
  * — Loading → Loaded/Failed, Loaded → refreshed Loaded, Failed → Loaded

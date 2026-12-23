@@ -8,19 +8,19 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.118 — read access to an *installed* workspace's declared RootFS
+ * read access to an *installed* workspace's declared RootFS
  * metadata, for the runtime consumers that would otherwise probe the guest.
- * §1.123 — extended to the workspace's full *declaration*, in either format,
+ * extended to the workspace's full *declaration*, in either format,
  * for the UI consumers that want the image's own name/description/preview and
  * shortcuts.
  *
  * The declaration is not stored separately. Two files are read, in the priority
- * order §1.119 established:
+ * order established:
  *
  *  - `{workspace}/config.yaml` — the archive's native root file, persisted
- *    verbatim by the installer (§1.26). Carries the [RootFsMetadata] half.
+ *  verbatim by the installer. Carries the [RootFsMetadata] half.
  *  - `{workspace}/rootfs/.tiny.yaml` — a legacy Tiny Container descriptor,
- *    which is *not* persisted as `config.yaml` on purpose (§1.119: writing a
+ *  which is *not* persisted as `config.yaml` on purpose (writing a
  *    foreign document into Linexa's own schema path would make every later read
  *    log a warning about a file the app itself planted). It is read where it
  *    genuinely lives — inside the extracted rootfs, since extraction is a plain
@@ -28,7 +28,7 @@ import javax.inject.Singleton
  *    at the rootfs root.
  *
  * **Fail-open, exactly like [com.fem.linexa.service.workspaceconfig.WorkspaceConfigParser.load]
- * (§1.27).** The file was validated hard at import time, so a file that no
+ * .** The file was validated hard at import time, so a file that no
  * longer parses at launch can only mean later tampering or manual editing.
  * Every consumer of this store has a working fallback — probe the guest,
  * probe the rootfs, use a default, or render the letter avatar — so refusing to
@@ -66,13 +66,13 @@ class WorkspaceRootFsMetadata @Inject constructor(
      * those collapse into the same answer).
      *
      * Native format only, by definition: a legacy `.tiny.yaml` yields no
-     * [RootFsMetadata] at all (§1.119), so every fact-consuming caller here
-     * keeps probing for a legacy image exactly as it did before §1.119.
+     * [RootFsMetadata] at all, so every fact-consuming caller here
+     * keeps probing for a legacy image exactly as it did before
      */
     fun of(workspaceId: String): RootFsMetadata? = descriptorOf(workspaceId).metadata
 
     /**
-     * §1.123 — the workspace's full declaration, native or legacy.
+     * the workspace's full declaration, native or legacy.
      *
      * [RootFsDescriptor.UNDECLARED] when it declared nothing usable. Consumers
      * that want display text read [RootFsDescriptor.presentation]; consumers
@@ -92,7 +92,7 @@ class WorkspaceRootFsMetadata @Inject constructor(
     }
 
     /**
-     * §1.123 — the workspace's declared preview image as a readable file inside
+     * the workspace's declared preview image as a readable file inside
      * its rootfs, or null when it declared none or the declaration cannot be
      * trusted right now.
      *
@@ -121,7 +121,7 @@ class WorkspaceRootFsMetadata @Inject constructor(
 
     /**
      * The legacy descriptor's real location: the rootfs root, not the workspace
-     * root. §1.119 keeps foreign bytes out of `{workspace}/config.yaml`, and
+     * root. keeps foreign bytes out of `{workspace}/config.yaml`, and
      * extraction preserves root-level archive entries as-is, so this is where a
      * Tiny Container image's own `.tiny.yaml` already is.
      */

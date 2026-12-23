@@ -32,7 +32,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * §1.59/§1.97-W3: JVM tests for `TerminalViewModel`'s per-terminal
+ * JVM tests for `TerminalViewModel`'s per-terminal
  * pty-resolution logic. The ViewModel operates on `(workspaceId, terminalId)`
  * and resolves exactly the requested terminal:
  *  - per-terminal resolution (T0 vs T1),

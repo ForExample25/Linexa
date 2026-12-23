@@ -10,6 +10,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
@@ -78,7 +79,13 @@ data class HavenColors(
     val keyFg: Color,
     val toast: Color,
     val onToast: Color,
-    val isDark: Boolean
+    val isDark: Boolean,
+    /**
+     * Third tone step (`--s3` in the concepts): Prompt Native's progress-track
+     * segments. For Haven it equals the toast colour and is not used by any
+     * Haven surface, so Haven output is unchanged.
+     */
+    val surface3: Color = surface2
 ) {
     companion object {
         /** The concept's default dark accent (Alpine Blue key): green. */
@@ -129,7 +136,8 @@ data class HavenColors(
             keyFg = Color(0xFFD6DAE0),
             toast = Color(0xFF26282D),
             onToast = Color(0xFFF2F3F5),
-            isDark = true
+            isDark = true,
+            surface3 = Color(0xFF26282D)
         )
 
         fun lightPalette(primary: Color = defaultLightAccent): HavenColors = HavenColors(
@@ -161,7 +169,8 @@ data class HavenColors(
             keyFg = Color(0xFF2B3036),
             toast = Color(0xFF26282D),
             onToast = Color(0xFFF2F3F5),
-            isDark = false
+            isDark = false,
+            surface3 = Color(0xFFE7E6E2)
         )
     }
 
@@ -176,45 +185,59 @@ val LocalHavenColors = staticCompositionLocalOf { HavenColors.darkPalette() }
  * padding, 24px header padding, 12px card gaps, hairline 1px separators.
  */
 object HavenDim {
+    // Style-bearing values are getters over the published style (see
+    // [HavenStyle]); everything else is a constant shared by both styles.
+    // Names and call sites are unchanged so source-text pins keep matching.
+    private val t: DesignTokens get() = HavenStyle.tokens
+
     // ── Radii ──
-    val rCard = 20.dp
-    val rTile = 20.dp
-    val rBtn = 14.dp
-    val rField = 14.dp
-    val rSheet = 24.dp
-    val rDialog = 24.dp
-    val rMenu = 16.dp
-    val rRic = 12.dp
-    val rRicSm = 10.dp
-    val rBadge = 9.dp
-    val rGlyph = 13.dp
-    val rGlyphLg = 15.dp
-    val rGlyphSm = 10.dp
-    val rGlyphXs = 8.dp
-    val rEmptyIcon = 28.dp
-    val rMonoBlock = 14.dp
-    val rPreview = 12.dp
-    val rNav = 14.dp
-    val rSidebarRow = 12.dp
+    val rCard: Dp get() = t.shapes.card
+    val rTile: Dp get() = t.shapes.tile
+    /** Backward-compatible alias: the pre-rollback terminal panel reads this name. */
+    val rTileSm: Dp get() = t.shapes.tile
+    val rBtn: Dp get() = t.shapes.button
+    val rField: Dp get() = t.shapes.field
+    val rSheet: Dp get() = t.shapes.sheet
+    val rDialog: Dp get() = t.shapes.dialog
+    val rMenu: Dp get() = t.shapes.menu
+    val rRic: Dp get() = t.shapes.ric
+    val rRicSm: Dp get() = t.shapes.ricSm
+    val rBadge: Dp get() = t.shapes.badge
+    val rGlyph: Dp get() = t.shapes.glyph
+    val rGlyphLg: Dp get() = t.shapes.glyphLg
+    val rGlyphSm: Dp get() = t.shapes.glyphSm
+    val rGlyphXs: Dp get() = t.shapes.glyphXs
+    val rEmptyIcon: Dp get() = t.shapes.emptyIcon
+    val rMonoBlock: Dp get() = t.shapes.monoBlock
+    val rPreview: Dp get() = t.shapes.preview
+    val rNav: Dp get() = t.shapes.nav
+    val rSidebarRow: Dp get() = t.shapes.sidebarRow
+    val rSessionCard: Dp get() = t.shapes.sessionCard
 
     // ── Screen rhythm ──
-    val screenH = 20.dp
-    val hdrH = 24.dp
-    val hdrV = 8.dp
-    val cardPad = 20.dp
+    val screenH: Dp get() = t.spacing.screenH
+    /**
+     * Page/header gutter. Haven keeps its historical 24dp; Prompt Native aligns
+     * headers with the 16dp content gutter (`--gx`) so a page title and the
+     * list below it start on the same vertical line.
+     */
+    val hdrH: Dp get() = if (HavenStyle.isPromptNative) t.spacing.screenH else 20.dp
+    /** Concept `.h`: 18dp above the row, 10dp below it. */
+    val hdrV = 18.dp
+    val cardPad: Dp get() = t.spacing.cardPad
     val cardGap = 12.dp
     val sectionTop = 26.dp
     val hairline = 1.dp
     /** Gap between adjacent header action circles (Home, Workspace, every page header). */
     val headerActionGap = 10.dp
-    /** Inner horizontal padding of a row inside a `tight` card (equals [cardPad]). */
-    val cardRowH = 20.dp
+    /** Inner horizontal padding of a row inside a `tight` card (equals [cardPad] in Haven). */
+    val cardRowH: Dp get() = t.spacing.cardRowH
     /** Vertical padding of a single-line status row inside a `tight` card. */
-    val cardRowV = 14.dp
+    val cardRowV: Dp get() = t.spacing.cardRowV
     /** Vertical padding of a compact settings row inside a `tight` card. */
-    val cardRowCompactV = 12.dp
+    val cardRowCompactV: Dp get() = t.spacing.cardRowCompactV
     /** Vertical padding of a block that carries actions (progress, buttons). */
-    val cardBlockV = 16.dp
+    val cardBlockV: Dp get() = t.spacing.cardBlockV
 
     // ── Controls ──
     val hbtn = 40.dp
@@ -232,10 +255,10 @@ object HavenDim {
     val pillH = 26.dp
     val chipH = 32.dp
     val chipCatH = 22.dp
-    val segH = 42.dp
-    val segMiniH = 34.dp
-    val toggleW = 46.dp
-    val toggleH = 28.dp
+    val segH: Dp get() = t.controls.segH
+    val segMiniH: Dp get() = t.controls.segMiniH
+    val toggleW: Dp get() = t.controls.toggleW
+    val toggleH: Dp get() = t.controls.toggleH
     val fieldH = 50.dp
     val searchH = 46.dp
     val stepBtn = 36.dp
@@ -244,6 +267,14 @@ object HavenDim {
 
     // ── Terminal ──
     val tbarH = 46.dp
+
+    /**
+     * Height of the screenshot-style terminal window bar. It is taller than the
+     * legacy [tbarH] so the shared 48dp window controls keep their full touch
+     * target inside the bar instead of being constrained to 46dp.
+     */
+    val termWindowBarH = 52.dp
+
     val xkMinW = 38.dp
     val xkH = 34.dp
 
@@ -264,13 +295,22 @@ object HavenDim {
     val sidebarW = 238.dp
 
     // ── Bars ──
-    val storageBarH = 3.dp
-    val progressH = 6.dp
-    val progressBigH = 8.dp
-    val coreBarH = 4.dp
+    val storageBarH: Dp get() = t.controls.storageBarH
+    val progressH: Dp get() = t.controls.progressH
+    val progressBigH: Dp get() = t.controls.progressBigH
+    val coreBarH: Dp get() = t.controls.coreBarH
 
     // ── Bottom nav ──
     val bottomNavH = 64.dp
+
+    /**
+     * Radius for a call site that carried a one-off literal in Haven
+     * ([havenDp], kept verbatim for Haven Evolved). Prompt Native answers the
+     * [role] token instead, so the site follows the style without a
+     * conditional in the screen.
+     */
+    fun radius(role: ShapeRole, havenDp: Dp): Dp =
+        if (HavenStyle.isPromptNative) t.shapes.of(role) else havenDp
 }
 
 internal fun em(value: Float): TextUnit = TextUnit(value, TextUnitType.Em)
@@ -283,7 +323,19 @@ internal fun em(value: Float): TextUnit = TextUnit(value, TextUnitType.Em)
  */
 object HavenType {
     val mono = FontFamily.Monospace
-    val sans = FontFamily.Default
+
+    /**
+     * The UI text face. Haven: the system default (sans). Prompt Native: the
+     * system monospace — except for Arabic-script text, which keeps the
+     * calibrated system face (decision D2; mono has no Arabic glyphs and
+     * fallback shaping is unreliable).
+     */
+    val sans: FontFamily
+        get() = if (HavenStyle.tokens.type.monoUi && !HavenScript.isArabicScript) {
+            FontFamily.Monospace
+        } else {
+            FontFamily.Default
+        }
 
     // ── Prose styles ──
     // Declared once, in Latin metrics, in [HavenLatinType] below; each getter
@@ -292,33 +344,33 @@ object HavenType {
     // it inside a composition subscribes to the script flag, so a language
     // switch recalibrates every prose style without per-screen edits.
     /** `.h1` — 28sp semibold, tight tracking. */
-    val h1: TextStyle get() = HavenLatinType.h1.forScript()
+    val h1: TextStyle get() = HavenLatinType.h1.forStyle(ProseRole.H1).forScript()
     /** `.h2` — 26sp semibold. */
-    val h2: TextStyle get() = HavenLatinType.h2.forScript()
+    val h2: TextStyle get() = HavenLatinType.h2.forStyle(ProseRole.H2).forScript()
     /** Workspace / screen titles — 22sp semibold. */
-    val h3: TextStyle get() = HavenLatinType.h3.forScript()
+    val h3: TextStyle get() = HavenLatinType.h3.forStyle(ProseRole.H3).forScript()
     /** Card/section titles — 17sp semibold. */
-    val title: TextStyle get() = HavenLatinType.title.forScript()
+    val title: TextStyle get() = HavenLatinType.title.forStyle(ProseRole.TITLE).forScript()
     /** Hero value inside the Activity card — 18sp semibold. */
-    val titleLg: TextStyle get() = HavenLatinType.titleLg.forScript()
+    val titleLg: TextStyle get() = HavenLatinType.titleLg.forStyle(ProseRole.TITLE_LG).forScript()
     /** List row titles — 15sp semibold. */
-    val rowTitle: TextStyle get() = HavenLatinType.rowTitle.forScript()
+    val rowTitle: TextStyle get() = HavenLatinType.rowTitle.forStyle(ProseRole.ROW_TITLE).forScript()
     /** Row body — 15sp regular. */
-    val body: TextStyle get() = HavenLatinType.body.forScript()
+    val body: TextStyle get() = HavenLatinType.body.forStyle(ProseRole.BODY).forScript()
     /** Row descriptions — 13sp. */
-    val desc: TextStyle get() = HavenLatinType.desc.forScript()
+    val desc: TextStyle get() = HavenLatinType.desc.forStyle(ProseRole.DESC).forScript()
     /** Small labels — 12sp. */
-    val small: TextStyle get() = HavenLatinType.small.forScript()
+    val small: TextStyle get() = HavenLatinType.small.forStyle(ProseRole.SMALL).forScript()
     /** Section headers — 12.5sp semibold, uppercase, letter-spaced. */
-    val section: TextStyle get() = HavenLatinType.section.forScript()
+    val section: TextStyle get() = HavenLatinType.section.forStyle(ProseRole.SECTION).forScript()
     /** Eyebrow — 10sp bold uppercase, wide tracking. */
-    val eyebrow: TextStyle get() = HavenLatinType.eyebrow.forScript()
+    val eyebrow: TextStyle get() = HavenLatinType.eyebrow.forStyle(ProseRole.EYEBROW).forScript()
     /** Sidebar brand — 13sp bold uppercase. */
-    val brand: TextStyle get() = HavenLatinType.brand.forScript()
+    val brand: TextStyle get() = HavenLatinType.brand.forStyle(ProseRole.BRAND).forScript()
     /** Bottom-nav labels — 10sp semibold. */
-    val navLabel: TextStyle get() = HavenLatinType.navLabel.forScript()
+    val navLabel: TextStyle get() = HavenLatinType.navLabel.forStyle(ProseRole.NAV_LABEL).forScript()
     /** Tile label — 10.5sp bold uppercase. */
-    val tileLabel: TextStyle get() = HavenLatinType.tileLabel.forScript()
+    val tileLabel: TextStyle get() = HavenLatinType.tileLabel.forStyle(ProseRole.TILE_LABEL).forScript()
 
     /**
      * Letter-spacing for a tracked label (`em` of the font size). Latin/uppercase
@@ -440,12 +492,45 @@ object HavenScript {
     const val ARABIC_LINE_HEIGHT_EM = 1.3f
 }
 
-/** Applies the Arabic-script calibration of [HavenScript] to a prose style. */
+/** Prose roles that a style may restyle ([forStyle]). */
+private enum class ProseRole {
+    H1, H2, H3, TITLE, TITLE_LG, ROW_TITLE, BODY, DESC, SMALL, SECTION, EYEBROW, BRAND, NAV_LABEL, TILE_LABEL
+}
+
+/**
+ * Applies the active style's type profile on top of the Latin scale.
+ * Haven returns the style untouched (verbatim today's metrics). Prompt Native
+ * switches the face to monospace and adjusts only the roles the P0 matrix
+ * names: h1 (22/700, no tracking), body (13) and the eyebrow tracking (.30em).
+ * The `# ` prefix and `[ ]` brackets are decoration drawn by the primitives,
+ * never part of a text style (D7).
+ */
+private fun TextStyle.forStyle(role: ProseRole): TextStyle {
+    val profile = HavenStyle.tokens.type
+    if (!profile.monoUi) return this
+    val mono = copy(fontFamily = FontFamily.Monospace)
+    return when (role) {
+        ProseRole.H1 -> mono.copy(
+            fontSize = profile.h1SizeSp.sp,
+            fontWeight = if (profile.h1Bold) FontWeight.Bold else fontWeight,
+            letterSpacing = em(profile.h1TrackingEm)
+        )
+        ProseRole.BODY -> mono.copy(fontSize = profile.bodySizeSp.sp)
+        ProseRole.EYEBROW -> mono.copy(letterSpacing = em(profile.eyebrowTrackingEm))
+        else -> mono
+    }
+}
+
+/**
+ * Applies the Arabic-script calibration of [HavenScript] to a prose style.
+ * Arabic-script text never keeps a style's monospace face (D2).
+ */
 private fun TextStyle.forScript(): TextStyle =
     if (!HavenScript.isArabicScript) {
         this
     } else {
         copy(
+            fontFamily = null,
             letterSpacing = 0.sp,
             lineHeight = if (lineHeight == TextUnit.Unspecified) em(HavenScript.ARABIC_LINE_HEIGHT_EM) else lineHeight
         )

@@ -1,7 +1,7 @@
 package com.fem.linexa.ui.screens.settings
 
 /**
- * UI/UX Phase 4 (2) — the Help / Information links, as a pure Compose-free catalog.
+ * UI/UX — the Help / Information links, as a pure Compose-free catalog.
  *
  * The plan's constraint on this section is unusually strict and worth restating,
  * because it is the whole reason this is a typed catalog rather than four

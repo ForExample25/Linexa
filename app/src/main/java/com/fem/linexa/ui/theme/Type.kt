@@ -186,3 +186,36 @@ object StatTypography {
         letterSpacing = 0.sp
     )
 }
+
+/**
+ * M3 typography for the active style. Haven returns [AppTypography] untouched.
+ * A mono-UI style (Prompt Native) switches the face for legacy Material text
+ * too — except for Arabic-script UI languages, which keep the system face
+ * (decision D2).
+ */
+fun appTypographyFor(
+    tokens: com.fem.linexa.ui.theme.haven.DesignTokens,
+    arabicScript: Boolean
+): androidx.compose.material3.Typography {
+    if (!tokens.type.monoUi || arabicScript) return AppTypography
+    val mono = androidx.compose.ui.text.font.FontFamily.Monospace
+    return AppTypography.run {
+        copy(
+            displayLarge = displayLarge.copy(fontFamily = mono),
+            displayMedium = displayMedium.copy(fontFamily = mono),
+            displaySmall = displaySmall.copy(fontFamily = mono),
+            headlineLarge = headlineLarge.copy(fontFamily = mono),
+            headlineMedium = headlineMedium.copy(fontFamily = mono),
+            headlineSmall = headlineSmall.copy(fontFamily = mono),
+            titleLarge = titleLarge.copy(fontFamily = mono),
+            titleMedium = titleMedium.copy(fontFamily = mono),
+            titleSmall = titleSmall.copy(fontFamily = mono),
+            bodyLarge = bodyLarge.copy(fontFamily = mono),
+            bodyMedium = bodyMedium.copy(fontFamily = mono),
+            bodySmall = bodySmall.copy(fontFamily = mono),
+            labelLarge = labelLarge.copy(fontFamily = mono),
+            labelMedium = labelMedium.copy(fontFamily = mono),
+            labelSmall = labelSmall.copy(fontFamily = mono)
+        )
+    }
+}

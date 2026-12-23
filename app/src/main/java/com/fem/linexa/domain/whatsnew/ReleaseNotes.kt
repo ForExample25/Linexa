@@ -3,13 +3,13 @@ package com.fem.linexa.domain.whatsnew
 /**
  * What one released version changed, as data.
  *
- * This is the shape the What's New card renders, and it is deliberately a plain
- * Kotlin type in `domain/` with no Android and no Compose on it: the interesting
- * cases (a release with no summary, a release with twenty changes, a version the
- * catalog has no entry for) are *data* cases, and this repo has no Compose UI test
- * harness (§1.124(a)). Keeping the payload pure is what lets every one of them be
- * asserted on the JVM instead of inspected in a screenshot of whichever build the
- * developer happens to have installed.
+ * This is the shape the Settings What's New screen renders, and it is deliberately
+ * a plain Kotlin type in `domain/` with no Android and no Compose on it: the
+ * interesting cases (a release with no summary, a release with twenty changes, a
+ * version the catalog has no entry for) are *data* cases, and this repo has no
+ * Compose UI test harness ((a)). Keeping the payload pure is what lets every
+ * one of them be asserted on the JVM instead of inspected in a screenshot of
+ * whichever build the developer happens to have installed.
  *
  * Deliberately **not** carrying string resources. A [ChangeCategory] is an enum with
  * no `@StringRes` on it and the entry text is plain literal prose, so this file never
@@ -73,10 +73,10 @@ data class ReleaseNotes(
     /**
      * Whether this entry says anything at all.
      *
-     * The card must never appear empty. An entry with no summary and no changes is a
+     * Must never appear empty. An entry with no summary and no changes is a
      * catalog mistake rather than a legitimate state, but it is a mistake that would
-     * otherwise render as a titled card with a blank body, so it is treated as
-     * absent — see `WhatsNewDecision`, which refuses to show it.
+     * otherwise render as a titled release with a blank body, so it is treated as
+     * absent — `whatsNewReleases()` filters it out.
      */
     val hasContent: Boolean
         get() = changes.isNotEmpty() || !summary.isNullOrBlank()
@@ -102,10 +102,11 @@ data class ReleaseChange(
  * into `domain/` and, more importantly, would make this type un-instantiable in a
  * plain JVM test — resource ids are generated per variant and are not meaningfully
  * on the unit-test classpath. The label lookup lives in the UI layer
- * (`WhatsNewCard`), which is the layer that already owns every other
- * `stringResource` call. This mirrors the split `HomeChromeState` uses in the other
- * direction, and the reasoning `AppVersionLabel` gives for taking its values as
- * parameters rather than reading `BuildConfig` itself.
+ * (`HCatChip` and the Settings What's New screen), which is the layer that
+ * already owns every other `stringResource` call. This mirrors the split
+ * `HomeChromeState` uses in the other direction, and the reasoning
+ * `AppVersionLabel` gives for taking its values as parameters rather than
+ * reading `BuildConfig` itself.
  *
  * Persisted nowhere, so unlike `ThemeMode` these entries carry no stable string key:
  * the catalog is compiled into the build that ships it, and nothing reads a category

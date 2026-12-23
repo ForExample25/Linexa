@@ -12,7 +12,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Phase 04 / RootFS R1: the extraction timeout path runs the tree
+ *  / RootFS R1: the extraction timeout path runs the tree
  * containment helper instead of a bare `destroyForcibly()`, and the test-only
  * timeout/containment overrides make the path reachable in milliseconds.
  *

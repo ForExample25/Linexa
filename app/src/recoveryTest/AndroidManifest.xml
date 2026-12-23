@@ -21,6 +21,7 @@
 
     <application
         android:debuggable="true"
+        tools:ignore="HardcodedDebugMode"
         tools:replace="android:debuggable" />
 
 </manifest>

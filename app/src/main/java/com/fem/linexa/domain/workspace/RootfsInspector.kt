@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.workspace
 
 /**
- * Phase 9A (OPT-ARCH-001) — the domain's vocabulary for "what is actually on
+ * the domain's vocabulary for "what is actually on
  * disk for this workspace".
  *
  * `WorkspaceLaunchValidator` (the single source of truth for "is this
@@ -16,7 +16,7 @@ package com.fem.linexa.domain.workspace
  * invalidation — those are service-level file-management concerns. Paths
  * themselves are never passed across this port: every method takes the
  * workspace ID, so the service layer stays the single authority for where a
- * rootfs lives (Phase 9B keeps that true).
+ * rootfs lives (keeps that true).
  *
  * Implemented by `service.runtime.WorkspaceFileManager` (its existing
  * `hasValidRootfs`/`getRootfsSize` bodies already match; a `@Binds` in
@@ -47,12 +47,12 @@ interface RootfsInspector {
      *
      * Still the right call for DISPLAY (Home card, detail screen). Readiness
      * decisions must use [hasAnyRegularFile], not `getRootfsSize() <= 0` —
-     * see P0-3.
+     * see.
      */
     fun getRootfsSize(workspaceId: String): Long
 
     /**
-     * P0-3 (2026-11-23): true when the rootfs contains at least one regular
+     *  (2026-11-23): true when the rootfs contains at least one regular
      * file. Short-circuits at the first file and never follows symlinks, so a
      * readiness/install gate no longer pays for a full size walk. A rootfs
      * with only directories or only symlinks returns false, matching the size

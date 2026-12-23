@@ -10,7 +10,7 @@ import java.io.ByteArrayOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 
 /**
- * §1.118 — magic-byte format detection, extracted from
+ * magic-byte format detection, extracted from
  * `StagedRootFsInstaller.resolveDecompressor` so it is testable at all (it
  * previously existed only as a private method behind a content-provider read).
  *

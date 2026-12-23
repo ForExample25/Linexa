@@ -25,8 +25,11 @@ fun interface QuickCommandsCatalogSource {
  *   screen's state-build path.
  * - A structurally invalid catalog is logged and surfaced as `null` — the
  *   Commands screen then renders without built-ins (plus the user's own
- *   commands) instead of crashing. Per-node defects do not reach this class:
- *   the parser already skipped them and reported them in [issues].
+ *   commands) instead of crashing. This includes a schema version newer than
+ *   this build understands (a v2 file opened by a v1-only build), which is the
+ *   documented fail-soft contract for catalog schema bumps. Per-node defects
+ *   do not reach this class: the parser already skipped them and reported them
+ *   in [issues].
  * - `.tiny.yaml` has no role here: built-in Quick Commands come from this
  *   project-owned file alone.
  */
@@ -59,10 +62,17 @@ class QuickCommandsCatalogLoader @Inject constructor(
 
             is QuickCommandsCatalogParser.Result.Parsed -> {
                 result.issues.forEach { Logger.w(TAG, "catalog issue: $it") }
+                result.policyFindings.forEach {
+                    Logger.w(
+                        TAG,
+                        "catalog install-policy ${it.violation.name} at ${it.location}: ${it.detail}"
+                    )
+                }
                 Logger.i(
                     TAG,
                     "Quick Commands catalog loaded: ${result.catalog.distributions.size} distribution " +
-                        "branch(es), ${result.issues.size} skipped entr${if (result.issues.size == 1) "y" else "ies"}"
+                        "branch(es), ${result.issues.size} skipped entr${if (result.issues.size == 1) "y" else "ies"}, " +
+                        "${result.policyFindings.size} install-policy finding(s)"
                 )
                 result.catalog
             }

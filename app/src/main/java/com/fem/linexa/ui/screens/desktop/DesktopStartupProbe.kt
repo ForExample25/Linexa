@@ -1,12 +1,12 @@
 package com.fem.linexa.ui.screens.desktop
 
 /**
- * §16.3.1 — the **combined cold-start discovery probe**: `command -v Xvnc` and
+ * the **combined cold-start discovery probe**: `command -v Xvnc` and
  * the desktop-session probe in a single guest exec instead of two.
  *
  * ## Why
  *
- * The forensic audit's §10.1/§10.2 counted the cold Desktop start as four
+ * The forensic audit's counted the cold Desktop start as four
  * independent one-shot PRoot launches before Xvnc is even asked to start. Each
  * one is a full `libproot.so` process: `BootstrapManager.setup()` re-runs, a
  * `busybox chmod` spawns for guest `/tmp`, a scoped `PROOT_TMP_DIR` is created
@@ -20,7 +20,7 @@ package com.fem.linexa.ui.screens.desktop
  *
  * ## What is deliberately **not** merged
  *
- * `pkill Xvnc || true` stays a separate exec. The audit's original §16.3
+ * `pkill Xvnc || true` stays a separate exec. The audit's original
  * recommendation proposed a three-way merge including it, and the follow-up
  * review established that this is **not semantically neutral**: `pkill` runs
  * only when a session was found (`DesktopViewModel` returns
@@ -76,7 +76,7 @@ package com.fem.linexa.ui.screens.desktop
  * mid-stream and [XVNC_STATUS_MARKER] never arrives — is classified as
  * [ProbeQuality.INCOMPLETE] and reports [Result.probeFailed] = true. Callers
  * must **not** read that as "Xvnc is absent": an exec that never answered says
- * nothing about the guest's filesystem (finding 009). The pre-§16.3.1
+ * nothing about the guest's filesystem (finding 009). The pre-
  * `exitCode != 0` test had the same flaw — a timeout also produced `-1` — and
  * routed a transient PRoot failure into a package-manager install. The start
  * paths now show a retryable error instead.
@@ -94,7 +94,7 @@ package com.fem.linexa.ui.screens.desktop
  * No value from outside this object is interpolated. The session half is
  * [DesktopSessionProvisioner.detectSessionCommand]'s output used verbatim — that
  * function remains the single source of truth for the candidate list and the
- * only place a declared session binary is validated and spliced (§1.14), so the
+ * only place a declared session binary is validated and spliced, so the
  * 19 candidates are not restated here and a declaration cannot reach the guest
  * through a second, unvalidated path. Everything else is a compile-time
  * constant.
@@ -129,7 +129,7 @@ object DesktopStartupProbe {
      *
      * [declaredSession] is passed straight through to
      * [DesktopSessionProvisioner.detectSessionCommand], which owns both the
-     * candidate list and the §1.14 validation of the declared value. This
+     * candidate list and the validation of the declared value. This
      * function never inspects or interpolates it.
      *
      * `command -v Xvnc` runs **first** and its `$?` is captured immediately:
@@ -208,7 +208,7 @@ object DesktopStartupProbe {
      *   the answer as UNKNOWN rather than "absent" (finding 009).
      * @param xvncPath Xvnc's absolute guest path when it printed one. Recorded
      *   for diagnostics only: the start path decides on [xvncFound], exactly as
-     *   it decided on the standalone probe's exit code before §16.3.1.
+     *  it decided on the standalone probe's exit code before
      * @param sessionProbeOutput the session probe's stdout, verbatim and
      *   unparsed, ready for [DesktopSessionProvisioner.parseSessionPath]. Empty
      *   when the section is missing.

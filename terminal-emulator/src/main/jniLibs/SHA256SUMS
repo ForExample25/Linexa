@@ -1,4 +1,4 @@
-# F-045 / R-11: supply-chain pin for the prebuilt JNI layer.
+# Supply-chain pin for the prebuilt JNI layer.
 #
 # These binaries are copied verbatim from termux/termux-app v0.118.3
 # (commit 5b657c6adf4304e5198951ce815fe0205dcac29c) and are NOT produced by

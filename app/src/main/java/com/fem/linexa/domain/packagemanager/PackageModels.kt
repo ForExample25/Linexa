@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Rich package data model shared by every [PackageProvider].
+ * Rich package data model shared by every [PackageProvider].
  *
  * Replaces the old `PackageInfo(name, version, description, isInstalled)`
  * with real fields a production Package Manager needs: sizes (in bytes, so
@@ -21,7 +21,7 @@ data class PkgManagerInfo(
 /**
  * A package installed in the workspace.
  *
- * §1.147 — three fields the Installed tab's cards render directly:
+ * three fields the Installed tab's cards render directly:
  *
  * - [section] is the *category* the distro files the package under (apt's
  *   `Section: admin`, pacman's `Groups`, rpm's `Group`), which is a different
@@ -57,7 +57,7 @@ data class InstalledPkg(
 /**
  * A package available in the workspace's repositories (Store tab).
  *
- * §1.147 — [homepageUrl] is the upstream project page the manager's own
+ * [homepageUrl] is the upstream project page the manager's own
  * metadata carries (`apt-cache show` → `Homepage`, `pacman -Si` → `URL`,
  * `dnf repoquery %{url}`, `zypper info` → `URL`, `apk info -w`). It backs the
  * Store card's OPEN action, which is only rendered when a real `http(s)` URL

@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.118 — [RootFsDescriptor]'s two jobs, separately from the parsing pipeline
+ * [RootFsDescriptor]'s two jobs, separately from the parsing pipeline
  * that produces it: translating a declaration into [RootFsProbe]'s vocabulary
  * (so declaring and probed archives are interchangeable downstream) and
  * deciding what counts as a warning rather than a failure.

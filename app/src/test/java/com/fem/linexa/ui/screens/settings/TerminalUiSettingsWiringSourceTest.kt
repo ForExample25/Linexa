@@ -107,8 +107,8 @@ class TerminalUiSettingsWiringSourceTest {
         assertTrue(layoutScreen.contains("RecentSessionsLayout.HORIZONTAL"))
         assertTrue(
             "a tap writes the app-scoped setting",
-            layoutScreen.contains("viewModel.setRecentSessionsLayout(RecentSessionsLayout.VERTICAL)") &&
-                layoutScreen.contains("viewModel.setRecentSessionsLayout(RecentSessionsLayout.HORIZONTAL)")
+            layoutScreen.contains("appSettings.setRecentSessionsLayout(RecentSessionsLayout.VERTICAL)") &&
+                layoutScreen.contains("appSettings.setRecentSessionsLayout(RecentSessionsLayout.HORIZONTAL)")
         )
         assertTrue(
             "previews use the real overview geometry",
@@ -146,11 +146,11 @@ class TerminalUiSettingsWiringSourceTest {
         )
         assertTrue(
             "the editor exposes add / remove / reorder / assign / restore",
-            toolbarScreen.contains("viewModel.addToolbarShortcut(") &&
-                toolbarScreen.contains("viewModel.removeToolbarShortcut(") &&
-                toolbarScreen.contains("viewModel.moveToolbarShortcut(") &&
-                toolbarScreen.contains("viewModel.moveToolbarShortcutToOtherRow(") &&
-                toolbarScreen.contains("viewModel::restoreToolbarDefaults")
+            toolbarScreen.contains("appSettings.addToolbarShortcut(") &&
+                toolbarScreen.contains("appSettings.removeToolbarShortcut(") &&
+                toolbarScreen.contains("appSettings.moveToolbarShortcut(") &&
+                toolbarScreen.contains("appSettings.moveToolbarShortcutToOtherRow(") &&
+                toolbarScreen.contains("appSettings::restoreToolbarDefaults")
         )
     }
 
@@ -158,7 +158,7 @@ class TerminalUiSettingsWiringSourceTest {
     fun bothTerminalPanelsReadTheLiveToolbar() {
         assertTrue(
             "the workspace panel observes the shared settings",
-            panel.contains("uiSettingsViewModel.toolbarSettings.collectAsState()")
+            panel.contains("appSettings.terminalToolbar.collectAsState()")
         )
         assertTrue(
             "the workspace panel paints the active configuration",
@@ -166,7 +166,7 @@ class TerminalUiSettingsWiringSourceTest {
         )
         assertTrue(
             "the management shell paints the same active configuration",
-            managementPanel.contains("settingsViewModel.toolbarSettings.collectAsState()") &&
+            managementPanel.contains("appSettings.terminalToolbar.collectAsState()") &&
                 managementPanel.contains("config = toolbar.config")
         )
         assertTrue(
@@ -183,7 +183,7 @@ class TerminalUiSettingsWiringSourceTest {
     fun theLayoutIsObservedLiveButNeverRecreatesThePtyAttachment() {
         assertTrue(
             "the panel observes the selected layout",
-            panel.contains("uiSettingsViewModel.recentSessionsLayout.collectAsState()")
+            panel.contains("appSettings.recentSessionsLayout.collectAsState()")
         )
         assertTrue(
             "the overview receives it directly",
@@ -224,28 +224,28 @@ class TerminalUiSettingsWiringSourceTest {
     }
 
     @Test
-    fun workspaceNameAndTechnicalLabelsAreNotRepeatedInTheWindowBar() {
+    fun theWindowBarCarriesTheCompactLabelAndWorkspaceIdentityOnce() {
         val topBar = panel.substringAfter("private fun TerminalWindowTopBar(")
             .substringBefore("private fun TerminalWindowSurface(")
-        assertFalse(
-            "the window bar no longer prints the workspace name beside the window title",
-            topBar.contains("text = workspaceName")
+        assertTrue(
+            "the title is the compact window label plus the workspace name",
+            topBar.contains("window?.displayLabel") && topBar.contains("workspaceName.takeIf")
         )
         assertTrue(
-            "the workspace name survives only as the no-window fallback",
-            topBar.contains("window?.title ?: workspaceName")
+            "the two identities are joined once into the shared bar title",
+            topBar.contains("joinToString(\" · \")")
         )
         assertFalse(
-            "the bar does not print technical display labels",
-            topBar.contains("window.displayLabel")
+            "the bar does not add a second title line or status row",
+            topBar.contains("TerminalWindowIdentityIcon(") || topBar.contains("HDot(")
         )
     }
 
     @Test
     fun settingsCardsDoNotDoublePadTheirRows() {
-        val swatch = settings.substringAfter("private fun ColorSwatchRow(")
+        val swatch = settings.substringAfter("private fun ColorThemeGrid(")
         assertFalse(
-            "ColorSwatchRow lives inside a padded HCard and must not add a second horizontal inset",
+            "the swatch grid lives inside a padded HCard and must not add a second horizontal inset",
             swatch.contains(".padding(horizontal = 20.dp")
         )
     }

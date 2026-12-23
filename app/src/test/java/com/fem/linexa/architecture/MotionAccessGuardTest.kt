@@ -6,7 +6,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Phase 2 (MOT-1) — exactly one motion provider.
+ * exactly one motion provider.
  *
  * `rememberHavenMotions()` performs a `ContentResolver` read of the system
  * animator scale. The whole point of `LocalHavenMotions` is that this happens

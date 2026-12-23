@@ -8,7 +8,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.72 — Roadmap Item 6: the singleton [LinexaManager] implementation. It
+ * Roadmap Item 6: the singleton [LinexaManager] implementation. It
  * only forwards to the injected instances — grouping, no behavior. All four
  * grouped classes keep their own `@Singleton` scopes and constructor
  * injection, so existing direct injection sites are unaffected.

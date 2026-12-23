@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.settings
 
 /**
- * UI/UX Phase 7 — the app's color-theme dimension, separate from [ThemeMode].
+ * UI/UX — the app's color-theme dimension, separate from [ThemeMode].
  *
  * [ThemeMode] answers "light or dark?", and the answer is resolved against the live
  * device value when the user picks `SYSTEM`. [ColorTheme] answers "which palette?",

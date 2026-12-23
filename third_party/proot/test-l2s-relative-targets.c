@@ -1,9 +1,9 @@
 /*
  * Regression test for the link2symlink relative-target resolution fix
- * (Linexa patch 0002, audit finding F-1/F-2).
+ * (Linexa patch 0002).
  *
  * Creates a --link2symlink hardlink family in the RELATIVE-target spelling
- * Linexa's L2sLinkRewriter (§1.168) leaves in installed rootfs trees:
+ * Linexa's L2sLinkRewriter leaves in installed rootfs trees:
  *
  *     .l2s.base0001.0003            (data file, the real bytes)
  *     .l2s.base0001  -> .l2s.base0001.0003     (sentinel, relative)
@@ -74,7 +74,7 @@ int main(int argc, char **argv)
 	unlink(base); unlink(link1); unlink(link2);
 	unlink(sentinel); unlink(data);
 
-	/* 1. The §1.168 post-install family shape, relative targets. */
+	/* 1. The post-install family shape, relative targets. */
 	f = fopen(data, "w");
 	if (!f) { perror("fopen data"); return 1; }
 	fputs("L2S-REGRESSION-PAYLOAD", f);
@@ -84,7 +84,7 @@ int main(int argc, char **argv)
 	if (symlink(".l2s.base0001", link1) != 0) { perror("symlink link1"); return 1; }
 	if (symlink(".l2s.base0001", link2) != 0) { perror("symlink link2"); return 1; }
 
-	/* 2. THE F-1 CHECKS — all EPERM before the fix: */
+	/* 2. THE CHECKS — all EPERM before the fix: */
 	errno = 0;
 	if (lstat(base, &st) == 0) {
 		check(S_ISREG(st.st_mode), "member lstat shows a regular file (hardlink emulation)");

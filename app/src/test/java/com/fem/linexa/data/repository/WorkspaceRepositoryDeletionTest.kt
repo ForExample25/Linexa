@@ -32,7 +32,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * OPT-REL-001 / OPT-REL-006 — the deletion contract at the repository seam.
+ *  / — the deletion contract at the repository seam.
  *
  * These use a real [WorkspaceFileManager] over a temporary `filesDir`, so the
  * disk assertions are about real filesystem behaviour (including POSIX modes),

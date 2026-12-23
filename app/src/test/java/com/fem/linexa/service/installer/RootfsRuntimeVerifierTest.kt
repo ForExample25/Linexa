@@ -2,6 +2,7 @@ package com.fem.linexa.service.installer
 
 import com.fem.linexa.service.runtime.bootstrap.BootstrapManager
 import com.fem.linexa.service.runtime.container.PRootLauncher
+import com.fem.linexa.service.runtime.exec.ProcessRunner
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,7 +14,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.147 — the pre-activation smoke test's contract.
+ * the pre-activation smoke test's contract.
  *
  * The verifier itself executes PRoot, which cannot run on the JVM host. The
  * parts that decide *what* runs and *whether a failure is reported* are pure
@@ -28,7 +29,8 @@ class RootfsRuntimeVerifierTest {
     private fun verifier(): RootfsRuntimeVerifier =
         RootfsRuntimeVerifier(
             Mockito.mock(PRootLauncher::class.java),
-            Mockito.mock(BootstrapManager::class.java)
+            Mockito.mock(BootstrapManager::class.java),
+            Mockito.mock(ProcessRunner::class.java)
         )
 
     private fun analysis(

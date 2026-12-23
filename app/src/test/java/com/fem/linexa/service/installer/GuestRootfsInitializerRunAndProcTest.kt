@@ -24,7 +24,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * R-5 / R-6 (2026-08-26 runtime parity audit) regression tests for
+ *  / (2026-08-26 runtime parity audit) regression tests for
  * [GuestRootfsInitializer.ensureGuestRun] and
  * [GuestRootfsInitializer.ensureProcSnapshots].
  *
@@ -58,7 +58,7 @@ class GuestRootfsInitializerRunAndProcTest {
 
         rootfs = tmp.newFolder("rootfs")
 
-        // Phase 2E-2: substitute android.system.Os.lstat (unavailable in JVM
+        // substitute android.system.Os.lstat (unavailable in JVM
         // unit tests) with the java.nio NOFOLLOW equivalent — same st_mode
         // semantics (dir 41777, symlink 120777, ENOENT → null).
         GuestRootfsInitializer.LstatTestSeam.override = { path ->
@@ -199,7 +199,7 @@ class GuestRootfsInitializerRunAndProcTest {
             firstMode.toLong(), secondMode.toLong())
     }
 
-    // ── Phase 2E-2: the steady-state lstat gate — correctness matrix ──────
+    // the steady-state lstat gate — correctness matrix ──────
     //
     // skip   = steady state: no chmod subprocess spawned at all.
     // repair = the existing body runs unchanged: chmod spawns, on-disk result

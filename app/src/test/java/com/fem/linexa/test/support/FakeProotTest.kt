@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.70 — sanity tests for the fake PRoot stand-in itself: the script must
+ * sanity tests for the fake PRoot stand-in itself: the script must
  * actually be executable via [ProcessBuilder], emit the configured
  * output/exit-code behavior, and record argv/env faithfully. If any of
  * these fail, every test built on the harness is untrustworthy.
@@ -80,7 +80,7 @@ class FakeProotTest {
 
     @Test
     fun seccompBugOn3rdEmitsMarkerOnlyOnThirdInvocation() {
-        // §1.70: the §1.46/§1.52 forensics in RootfsExtractor launch the fake
+        // the forensics in RootfsExtractor launch the fake
         // twice before its first ProcessBuilder attempt, so the extraction test
         // drives the marker onto invocation #3.
         val (_, fake) = fake(FakeProot.Scenario.SECCOMP_BUG_ON_3RD)

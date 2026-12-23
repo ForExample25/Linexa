@@ -17,7 +17,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.97/W1 — sessions are keyed by [TerminalKey] (workspaceId, terminalId),
+ * sessions are keyed by [TerminalKey] (workspaceId, terminalId),
  * not by workspace alone. These tests exercise the new keying shape against
  * the REAL [PRootContainerRuntime] through the fake-PRoot harness:
  *

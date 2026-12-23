@@ -15,14 +15,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- §1.104: surfaced as the "File Access" row in Workspace Settings (API 30+).
+    <!-- surfaced as the "File Access" row in Workspace Settings (API 30+).
          Granted only when the user opts in via the system "All files access"
          screen — never requested automatically. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
-    <!-- §1.104: lets the "Disable Battery Optimization" row show the system
+    <!-- lets the "Disable Battery Optimization" row show the system
          whitelist-request dialog for the long-lived workspace runtime. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- §1.142: the Workspace-runtime wake lock (§1.100(5)) — a PARTIAL_WAKE_LOCK
+    <!-- the Workspace-runtime wake lock ((5)) — a PARTIAL_WAKE_LOCK
          taken only when the user turns it on from the runtime notification, with a
          hard 60-minute ceiling (WakeLockPolicy.MAX_HOLD_MS) and released by every
          teardown path. Never held for a workspace that is not running. -->
@@ -34,15 +34,14 @@
          itself is Android's normal confirmation dialog — never silent, never root. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Global LTR layout policy. `android:supportsRtl="false"` asks the
-         platform to keep the app's layout direction left-to-right regardless
-         of the selected locale (the documented meaning of that attribute). It
-         does NOT disable Persian: values-fa/ still resolves, and text rendering
-         keeps Unicode bidi, so Persian sentences and punctuation retain their
-         RTL text direction. The Compose root independently pins
-         LocalLayoutDirection to Ltr and AppLocale.localizedContext clears the
-         RTL configuration bit. See
-         docs/design/ACCESSIBILITY_AND_LOCALIZATION.md §4.2.1. -->
+    <!-- Right-to-left support is enabled app-wide. Persian (`fa`) therefore
+         gets a genuinely mirrored Compose layout, platform dialogs and
+         configuration direction. `android:supportsRtl` does not translate any
+         text and does not affect the embedded-Linux surfaces: terminal, shell,
+         code, file-path, VNC and remote-desktop subtrees re-provide
+         `LocalLayoutDirection = Ltr` locally (see `EmbeddedLinuxSurface`).
+         This replaces the former global LTR policy documented in
+         docs/design/ACCESSIBILITY_AND_LOCALIZATION.md -->
     <application
         android:name=".LinexaApplication"
         android:allowBackup="true"
@@ -52,7 +51,7 @@
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"
         android:localeConfig="@xml/locales_config"
-        android:supportsRtl="false"
+        android:supportsRtl="true"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Linexa">
         <!-- Security fix (2026-09-02): allowBackup stays true (preferences and
@@ -64,7 +63,7 @@
              excluded as defence in depth), the workspaces tree
              (rootfs payloads), the runtime logs and the bootstrap dir are
              excluded from cloud backup AND device transfer. -->
-        <!-- UI/UX Phase 9: opt into Android's modern (predictive) back
+        <!-- UI/UX: opt into Android's modern (predictive) back
              dispatch. With this flag, every back press — Compose BackHandler,
              the NavHosts' pop, dialogs — is routed by androidx.activity
              (OnBackPressedDispatcher → OnBackInvokedCallback) through the
@@ -83,7 +82,7 @@
             android:windowSoftInputMode="adjustResize"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|uiMode">
-            <!-- UI/UX Phase 8 (§1.138): `configChanges` covers the rotation the
+            <!-- UI/UX: `configChanges` covers the rotation the
                  Desktop surface requests for itself. Without it the activity is
                  destroyed and recreated on entering AND leaving the desktop, which
                  restarts the nav graph, drops the VNC socket and re-runs the
@@ -102,7 +101,7 @@
             android:name=".service.runtime.RuntimeService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
-            <!-- §W6 bug fix: Android 14+ REQUIRES the FGS subtype property on
+            <!--  bug fix: Android 14+ REQUIRES the FGS subtype property on
                  specialUse services, and the missing property also left the
                  foreground notification un-publishable on some devices. -->
             <property
@@ -143,10 +142,10 @@
             </intent-filter>
         </receiver>
 
-        <!-- §1.74: SAF DocumentsProvider. Browses every workspace rootfs and
+        <!-- SAF DocumentsProvider. Browses every workspace rootfs and
              the Public shared folder; create/delete/rename/write are allowed
              for inactive workspaces and the Public root, refused while a
-             workspace is Starting/Running/Stopping (OPT-SEC-001). -->
+             workspace is Starting/Running/Stopping. -->
         <provider
             android:name=".ui.misc.LinexaDocumentsProvider"
             android:authorities="${applicationId}.docs"

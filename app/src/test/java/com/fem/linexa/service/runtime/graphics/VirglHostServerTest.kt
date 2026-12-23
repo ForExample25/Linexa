@@ -11,7 +11,7 @@ import org.junit.rules.TemporaryFolder
 /**
  * 2026-09 GPU work: the pure provisioning logic — availability probe, host
  * command/env construction, and the guest/host socket-path pairing that the
- * R-5 `/run` bind makes a single directory. All plain-JUnit; no Android.
+ *  `/run` bind makes a single directory. All plain-JUnit; no Android.
  */
 class VirglHostServerTest {
 
@@ -98,7 +98,7 @@ class VirglHostServerTest {
         assertEquals(mapOf("LD_LIBRARY_PATH" to "/data/app/lib/arm64"), env)
     }
 
-    // ── Socket path pairing (the R-5 invariant) ───────────────────────────
+    // ── Socket path pairing (the invariant) ───────────────────────────
 
     @Test
     fun `host socket dir sits under the rootfs run directory`() {
@@ -106,7 +106,7 @@ class VirglHostServerTest {
 
         assertEquals("/workspaces/ws1/rootfs/run/linexa-gpu", hostDir.path)
         assertEquals(
-            // The R-5 bind maps {rootfs}/run ↔ /run, so the guest view of the
+            // The bind maps {rootfs}/run ↔ /run, so the guest view of the
             // socket file must be exactly the host path with the rootfs
             // prefix stripped. This equality is the whole feature's glue.
             hostDir.path.removeSuffix("/run/linexa-gpu") + VirglHostServer.GUEST_SOCKET_PATH,
@@ -126,7 +126,7 @@ class VirglHostServerTest {
             env
         )
         // The socket the guest connects to must live under /run — the only
-        // path the existing R-5 bind already exposes.
+        // path the existing bind already exposes.
         assertTrue(VirglHostServer.GUEST_SOCKET_PATH.startsWith("/run/"))
     }
 }

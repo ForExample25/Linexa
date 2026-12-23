@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 — JVM tests for the apt output parsers.
+ * JVM tests for the apt output parsers.
  *
  * These pin the parsing against real `dpkg-query`/`apt-cache` output shapes,
  * including size units (KiB → bytes) and status filtering.
@@ -27,7 +27,7 @@ class AptOutputParserTest {
         assertEquals("bash", bash.name)
         assertEquals("5.2.15-2+b2", bash.version)
         assertEquals(3128L * 1024L, bash.installedSizeBytes)
-        // §1.147: dpkg's Section is the *category*, not a mirror; repository
+        // dpkg's Section is the *category*, not a mirror; repository
         // stays null because dpkg has no such field, and the card's label
         // falls back through `section ?: repository`.
         assertEquals("shells", bash.section)
@@ -36,7 +36,7 @@ class AptOutputParserTest {
     }
 
     /**
-     * §1.147 — the 5-column format predates the Essential/Priority columns.
+     * the 5-column format predates the Essential/Priority columns.
      * Its absence must mean "not marked protected" (dpkg's default), not a
      * parse failure.
      */
@@ -47,7 +47,7 @@ class AptOutputParserTest {
     }
 
     /**
-     * §1.147 — `Essential: yes` (bash) and `Priority: required` (libc6) are
+     * `Essential: yes` (bash) and `Priority: required` (libc6) are
      * dpkg's own declarations that a package must not be removed, and are the
      * only reason the DEL action renders disabled.
      */

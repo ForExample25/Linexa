@@ -58,7 +58,8 @@ Closing a terminal is therefore a component teardown, not just a pty kill:
    SIGHUP/SIGTERM, and SIGKILLing only the tracer orphans its tracees to init.
 3. `destroy()` the pty session, wait up to `TERMINAL_EXIT_GRACE_MS` for the exit, and release
    the terminal's `PROOT_TMP_DIR` scope **only if** termination was confirmed. An unconfirmed
-   survivor keeps its scratch tree; the next open of that scope reclaims it.
+   survivor keeps its slot and scratch tree, blocks replacement of that terminal, and requires
+   retry through its owning cleanup path; a later open does not assume the prior owner is gone.
 
 Component termination (`ProcessTreeTerminator`, used by daemon stop, exec timeout, and the
 extraction timeout) works in this order:
@@ -67,26 +68,106 @@ extraction timeout) works in this order:
    the PRoot host; after the host dies they reparent to init and the PPID chain is gone.
 2. Build the target set from the snapshot: the rooted host, its live descendants, and — when
    the host is a group leader — every live member of that group. This covers a member that
-   double-forked and left the PPID chain while remaining in the group.
+   double-forked and left the PPID chain while remaining in the group. The set is then closed
+   over the kernel tracer relation (`TracerPid` in `/proc/<pid>/status`) to a fixed point:
+   PRoot is the tracer of every guest process, so a `setsid`-detached tracee that reparented
+   to init and owns its own group is still identified by its tracer.
 3. Refuse incomplete identities and foreign UIDs. Send SIGTERM to each still-identical
-   member, wait a bounded grace window, re-snapshot descendants of the survivors, then send
-   SIGKILL and verify every target is gone (row vanished, start time changed, or zombie).
+   member, wait a bounded grace window, re-snapshot descendants and tracees of the survivors,
+   then send SIGKILL and verify every target is gone (row vanished, start time changed, or
+   zombie).
 4. Report `confirmed` only when no survivor remains. An unconfirmed result is logged and the
    caller must not treat the tree as dead.
 
-No component operation performs a workspace-wide cmdline sweep. `killRootfsProcesses()` is
-retained only for two whole-workspace operations:
+The tracer source is not a guarantee: if the PRoot host is killed **before** the snapshot,
+the kernel clears its tracees' `TracerPid`, and user-space attribution cannot find them. That
+residual case remains unresolved; startup recovery is non-destructive inventory only and does
+not recover it by scanning or signaling command-line matches.
 
-- `closeWorkspaceSessions()` — final teardown after every owned component has already been
-  stopped; catches genuine leftovers of that rootfs.
-- `startupRecoverySweep()` — a fresh app process owns no live sessions, so own-UID processes
-  still referencing a workspace rootfs path are orphans of a previous app process.
+No component or whole-workspace operation performs a workspace-wide cmdline sweep;
+`killRootfsProcesses()` has been removed. `closeWorkspaceSessions()` tears down only
+the workspace's owned component slots and helpers, with confirmed-only cleanup and retention on
+failure.
+
+Startup recovery is strictly **non-destructive inventory** (`startupRecoverySweep()`): it
+counts and preserves unverified `PROOT_TMP_DIR` scopes, workspace `.tmux.sock` files and
+`.shutdown-pending` markers, logs inspection failures, and returns
+`RecoverySweepReport(releasedScopes = 0, staleSocketsCleaned = 0, ...)`. It does not signal
+processes, delete scratch scopes, remove stale tmux sockets, or terminate GPU host processes.
+Marked workspaces are isolated and refused for start until an explicit stop confirms teardown;
+unrelated workspaces remain startable. Unknown or ambiguous ownership is retained rather than
+automatically terminated, and there is no automatic reattach path after app-process death.
+A durable ownership journal (`RuntimeOwnershipJournal`, schema v1) exists only as a dormant
+contract with no production caller; automatic process-death recovery is not implemented.
+
+For the GPU host, the only production teardown is
+`WorkspaceGpuSupervisor.stopFor(workspaceId)` on the confirmed-success path of
+`closeWorkspaceSessions()`: it cancels the runtime's watcher, calls `destroy()` on the
+in-memory process handle without confirming process exit, removes the socket file/directory
+where possible, and forgets the in-memory runtime. The process handle, identity and socket are
+not durably journaled, so GPU host recovery after app-process death is deferred and unknown
+hosts are retained. The existing `WorkspaceGpuSupervisor.killStaleServers()` has no production
+caller; it scans numeric `/proc` entries for a binary-name substring in `cmdline` and sends
+`SIGKILL` without exact identity/ownership confirmation. It is unsafe and must remain
+uncalled; it is not startup recovery, no command-line-based or global `/proc` cleanup is
+permitted, and the GPU host is not covered by the dormant ownership journal.
 
 A dead daemon host contributes no targets, so stopping it sends **zero signals**; if the host
 identity was never captured, termination degrades to the recorded `Process` object only and
 logs that guest-tree containment was unavailable. It never falls back to the workspace sweep.
 `stopAllDaemons()` removes all requested daemons first and runs one termination pass for the
 whole batch, so `N` daemons do not cause `N` `/proc` scans.
+
+#### Whole-workspace stop guarantees
+
+`closeWorkspaceSessions()` runs the **entire** owned teardown — terminal trees, confirmed
+PTY destroy/exit and scratch release, `stopAllDaemons`, `stopRootExecBridge`,
+`killTmuxServer`, and `gpuSupervisor.stopFor(workspaceId)` — inside one cancellation-insulated
+region. There is no final `/proc` sweep. The phases retain their existing bounds, so the region
+is finite, and a caller's time budget (the lifecycle manager's stop guard, the service's
+`onDestroy` bound) cannot cut the sequence short between phases. The teardown is also a **launch gate**: for its duration the workspace is marked stopping and
+`openTerminal`, one-shot `exec` and `startDaemon` refuse to fork a new PRoot host for it, so a
+create that races a committed stop cannot leave a freshly forked tree outside the teardown's
+snapshot. If teardown cannot be confirmed, the runtime retains the gate, terminal/daemon records and
+scratch, and isolates the workspace for retry; the gate is cleared only after successful
+confirmation, so an unresolved stop cannot be mistaken for a clean `Stopped` state.
+
+The manager's own bookkeeping (`WorkspaceTerminalManager.closeWorkspace` / `closeTerminal`)
+runs non-cancellably on the confirmed-success path: only then does it release session slots,
+complete `workspaceEnd`, and clear `Stopping` state/gates. A failed or cancelled teardown
+retains those records and isolation state for retry rather than leaving phantom state or
+reporting success.
+
+Because the container teardown ignores the caller's cancellation, `RuntimeLifecycleManager`'s
+stop budget cannot truncate it. The manager therefore tracks whether the teardown actually
+completed: a cleanup that finishes after the budget fired is reported as a successful stop
+(`Stopped`), while a genuinely unconfirmed or wedged teardown retains `Stopping` state,
+records, scratch and isolation, and returns failure rather than reporting `Stopped`. A
+completed teardown is never downgraded merely because it was slow.
+
+Replacing an existing terminal id (replace-on-open / an explicit restart) retires the
+previous session with the same component-scoped termination, never a bare `destroy()`: the
+old session is out of the session map, so nothing else could ever find its tracees.
+
+### 2.2 Package operations share one queue per canonical rootfs
+
+A one-shot exec whose command `PackageOperationClassifier` classifies as a package
+operation does not start immediately. `execInternal` resolves the canonical rootfs and
+enters `PackageOperationCoordinator.runExclusiveControlled`, which owns an in-process
+mutex per rootfs plus a cross-process `package.lock`. The Apps path is:
+
+`AppInstallCoordinator.install/remove` → `runPackageCommand` →
+`RuntimeBinder.execCommandStreaming` → `PRootContainerRuntime.execStreaming` →
+`execInternal` → classifier → coordinator.
+
+The Package Manager reaches the same `execInternal` through the same
+`execCommandStreaming`; `PackageOperationSession` launches its providers with
+`PackageOperationContext(operationId)`, so the coordinator can publish the operation's
+owner/waiting/cancel state. Queue identity is the canonical rootfs path, not the
+workspace id: two workspace ids that alias one rootfs serialize, while two genuine rootfs
+run concurrently. Non-package exec and user-typed terminal commands are not queued;
+`execRecoveryCommand` skips the queue because the recovery service already owns
+`package.lock`.
 
 ## 3. Session lifecycle
 
@@ -194,6 +275,8 @@ On the first terminal open, `resolveSeccompFallback` runs one bounded probe
 `PROOT_NO_SECCOMP=1`. `execInternal` also retries once when it sees the failure signature.
 The installer uses the same flag. Root-emulated launches always set the flag, as described
 in [`../features/ROOT_SHELL_AND_SUDO.md`](../features/ROOT_SHELL_AND_SUDO.md).
+Removing or narrowing this workaround is deferred until on-device measurement
+and a reproducer are available; no blind removal is made.
 
 ## 6. Guest compatibility surface
 
@@ -216,7 +299,10 @@ unreadable or incomplete, so Linexa overlays selected files with a stable guest-
 Values that Android exposes are used directly; values that are genuinely unavailable are
 reported as unavailable rather than fabricated as zero. `/dev/shm` is created inside the
 rootfs with mode `1777` and bound over `/dev/shm`; `/run` is created with mode `1777` and
-bound over `/run`.
+bound over `/run`. `/sys` is bound whole, but `/sys/class/power_supply` is masked with an
+empty rootfs-owned directory (`{rootfs}/run/.linexa/sys-empty/power_supply`): the app UID
+cannot read the host's power-supply entries, and btop 1.2.3 aborts when that read fails. The
+guest therefore reports "no battery" instead of failing to start.
 
 The kernel release is spoofed with `--kernel-release=6.1.0-linexa` so guest software does
 not see the Android kernel string. `--sysvipc` is emitted so guest IPC syscalls use the host
@@ -310,9 +396,12 @@ graph TD
   in to prevent debconf stalls.
 - Android `/proc` visibility limits what the guest and the host process list can observe.
   Linexa overlays the files it can answer and leaves the rest to PRoot.
-- After app-process death there is no reattach path. Runtime state resets and the startup
-  recovery sweep reaps orphaned workspace processes. Per-component stops never use that
-  sweep; they terminate their launch's recorded process tree (see §2.1).
+- After app-process death there is no reattach path. Runtime state resets, while the startup
+  recovery sweep is inventory-only: it preserves unverified scratch scopes, tmux sockets and
+  shutdown markers, and isolates marked workspaces without signaling processes or cleaning
+  artifacts. Per-component stops never use a workspace-wide sweep; they terminate their
+  launch's recorded process tree (see §2.1). Unknown or ambiguous ownership is retained, and
+  GPU host app-death recovery is deferred because durable ownership is not established.
 - x86_64 hosts are not supported because no x86_64 PRoot binary is packaged.
 - The guest `/proc` overlay is a compatibility view, not a full kernel emulation. Tools that
   depend on kernel-specific counters may see reduced detail when Android denies the source.

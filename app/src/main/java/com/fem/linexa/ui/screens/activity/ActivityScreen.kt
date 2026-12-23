@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -23,7 +24,10 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.fem.linexa.R
 import com.fem.linexa.core.format.FileSizeFormatter
+import com.fem.linexa.domain.process.OperationRegistry
 import com.fem.linexa.domain.resource.HostProcessSample
 import com.fem.linexa.ui.components.DistroIdentity
 import com.fem.linexa.ui.components.rememberIsForeground
@@ -66,9 +71,13 @@ import com.fem.linexa.ui.components.haven.HButton
 import com.fem.linexa.ui.components.haven.HChip
 import com.fem.linexa.ui.components.haven.HChipRow
 import com.fem.linexa.ui.components.haven.HDialog
+import com.fem.linexa.ui.components.haven.HHairline
 import com.fem.linexa.ui.components.haven.HMetricPair
+import com.fem.linexa.ui.components.haven.HProgress
 import com.fem.linexa.ui.components.haven.HResourceCard
 import com.fem.linexa.ui.components.haven.HResourceMetric
+import com.fem.linexa.ui.components.haven.HSegmented
+import com.fem.linexa.ui.components.haven.HSpinner
 import com.fem.linexa.ui.components.haven.ResourceText
 import com.fem.linexa.ui.theme.haven.HavenType
 
@@ -85,33 +94,58 @@ import com.fem.linexa.ui.theme.haven.HavenType
 fun ActivityScreen(
     onOpenWorkspace: (workspaceId: String, terminalId: String?) -> Unit,
     onSelectTab: (HavenDestination) -> Unit,
+    onOpenOperation: (OperationRegistry.OperationSnapshot) -> Unit = {},
     viewModel: ActivityViewModel = hiltViewModel(),
     terminalViewModel: com.fem.linexa.ui.screens.terminal.ManagementTerminalViewModel = hiltViewModel()
 ) {
     val h = HavenTheme.colors
     val state by viewModel.uiState.collectAsState()
+    val operations by viewModel.operations.collectAsState()
+    val operationHistory by viewModel.operationHistory.collectAsState()
     val terminalSession by terminalViewModel.session.collectAsState()
+    // Elapsed-time labels tick once a second while something is actually active.
+    var operationNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(operations.isNotEmpty()) {
+        while (operations.isNotEmpty()) {
+            operationNow = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
     var hostEndTarget by remember { mutableStateOf<HostProcessSample?>(null) }
     var terminalOpen by androidx.compose.runtime.saveable.rememberSaveable {
         androidx.compose.runtime.mutableStateOf(false)
     }
-    // ACT-2: collapsed on first paint and saved across rotation/process death.
-    // The section header is the ONE toggle — no separate Show/Hide control.
-    var hostExpanded by rememberSaveable { mutableStateOf(false) }
-    // PERF-001 (phase 8): the section starts collapsed and composes zero process
-    // rows in that state, so ordering the full process table every poll tick was
-    // pure cost on the tab-entry path. The header count and the empty state read
-    // the raw sample; the sort (and its per-comparison name lowercasing) is
-    // deferred until an expand can actually show rows.
+    // Task 3: live info (operations, host process table, terminal sessions) is
+    // ONE bounded card with three always-visible tabs. The selection is saved
+    // across rotation/process death like the old expansion flag was.
+    var liveTab by rememberSaveable { mutableIntStateOf(LIVE_TAB_OPERATIONS) }
+    val hostTabSelected = liveTab == LIVE_TAB_HOST
+    // One scroll state per tab, so switching tabs never re-scrolls another
+    // tab's list and the card's content never grows the screen.
+    val operationsListState = rememberLazyListState()
+    val hostListState = rememberLazyListState()
+    val sessionsListState = rememberLazyListState()
+    //  (phase 8): the process list is ordered and its PSS
+    // page-table walk is paid for only while the Host tab is visible. The raw
+    // sample still feeds the tab's count, and the sort (with its per-comparison
+    // name lowercasing) is deferred until the tab can actually show rows.
     val hostProcessCount = state.hostProcesses?.processes?.size ?: 0
-    val hostRows = remember(state.hostProcesses?.processes, hostExpanded) {
-        if (hostExpanded) {
+    val hostRows = remember(state.hostProcesses?.processes, hostTabSelected) {
+        if (hostTabSelected) {
             HostProcessPresentation.ordered(state.hostProcesses?.processes.orEmpty())
         } else {
             emptyList()
         }
     }
-    val hostVisible = HostProcessPresentation.visible(hostRows, hostExpanded)
+    val hostVisible = HostProcessPresentation.visible(hostRows, hostTabSelected)
+    // The card is bounded to a share of the window so the page keeps scrolling
+    // as one surface while each tab scrolls internally. Clamped so a short
+    // phone still gets a usable list and a tall tablet/foldable does not turn
+    // the card into a second full screen.
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val liveMaxHeight = remember(configuration.screenHeightDp) {
+        (configuration.screenHeightDp.dp * 0.58f).coerceIn(240.dp, 520.dp)
+    }
 
     androidx.compose.runtime.LaunchedEffect(terminalOpen) {
         if (terminalOpen) terminalViewModel.start()
@@ -124,7 +158,7 @@ fun ActivityScreen(
     // poll loop (the composable stays composed in the background, so keying on
     // composition alone would keep reading /proc for nobody).
     val foreground by rememberIsForeground()
-    // PERF-006: start after the destination's first frame. `withFrameNanos` is
+    // start after the destination's first frame. `withFrameNanos` is
     // the real frame signal, not a sleep — the effect resumes at the next
     // frame, so the first /proc scan can never race first composition (it used
     // to fire in the same frame, while ~1 000 pid entries were being probed).
@@ -138,10 +172,10 @@ fun ActivityScreen(
         if (!foreground) viewModel.pause()
         onDispose { viewModel.pause() }
     }
-    // PERF-006: only the expanded section renders process rows, so only then is
+    // only the visible Host tab renders process rows, so only then is
     // the PSS page-table walk worth paying for.
-    androidx.compose.runtime.LaunchedEffect(hostExpanded) {
-        viewModel.setHostProcessesExpanded(hostExpanded)
+    androidx.compose.runtime.LaunchedEffect(hostTabSelected) {
+        viewModel.setHostProcessesExpanded(hostTabSelected)
     }
 
     Scaffold(
@@ -150,7 +184,8 @@ fun ActivityScreen(
             HBottomNav(
                 selected = HavenDestination.ACTIVITY,
                 onSelect = onSelectTab,
-                modifier = Modifier.graphicsLayer { alpha = if (terminalOpen) 0f else 1f }
+                modifier = Modifier.graphicsLayer { alpha = if (terminalOpen) 0f else 1f },
+                enabled = !terminalOpen
             )
         }
     ) { padding ->
@@ -242,156 +277,57 @@ fun ActivityScreen(
                         }
                     }
 
-                    // ── Android host processes (unprivileged /proc view) ──
-                    item(key = "host-header") {
-                        HostProcessHeader(
-                            count = hostProcessCount,
-                            expanded = hostExpanded,
-                            onToggle = { hostExpanded = !hostExpanded }
+                    // ── Live activity: ONE bounded card with three tabs ──
+                    // Operations, host processes and terminal sessions used to
+                    // be three stacked sections; they are now three
+                    // always-visible tabs of a single card, so the page keeps
+                    // one stable height and every list scrolls inside it.
+                    item(key = "live-header") {
+                        SectionHeader(
+                            title = stringResource(R.string.activity_section_live),
+                            topPadding = 4.dp
                         )
                     }
-                    item(key = "host-scope") {
-                        val host = state.hostProcesses
-                        HCard {
-                            Text(
-                                text = when {
-                                    host == null -> stringResource(R.string.activity_measuring)
-                                    !host.scopeLimited ->
-                                        stringResource(R.string.activity_host_scope_complete, host.readableProcesses)
-                                    else -> stringResource(
-                                        R.string.activity_host_scope_limited,
-                                        host.readableProcesses,
-                                        host.inaccessibleProcesses
-                                    )
-                                },
-                                style = HavenType.desc,
-                                color = h.muted
-                            )
-                        }
-                    }
-                    if (hostProcessCount == 0) {
-                        item(key = "host-empty") {
-                            HCard {
-                                Text(
-                                    text = stringResource(R.string.processes_empty),
-                                    style = HavenType.rowTitle,
-                                    color = h.text2
-                                )
-                            }
-                        }
-                    } else if (hostVisible.isNotEmpty()) {
-                        // Lazy `items` are emitted only while expanded: a
-                        // collapsed section composes zero process cards. A
-                        // literal HExpandablePanel would compose every row
-                        // inside its Column before animating, which is exactly
-                        // the unbounded first-paint cost ACT-2 removes.
-                        items(
-                            count = hostVisible.size,
-                            key = { HostProcessPresentation.key(hostVisible[it]) }
-                        ) { index ->
-                            HostProcessCard(
-                                process = hostVisible[index],
-                                onEnd = { hostEndTarget = hostVisible[index] }
-                            )
-                        }
+                    item(key = "live") {
+                        LiveActivityCard(
+                            operations = operations,
+                            operationNow = operationNow,
+                            host = state.hostProcesses,
+                            hostProcessCount = hostProcessCount,
+                            hostVisible = hostVisible,
+                            sessions = state.sessions,
+                            selectedTab = liveTab,
+                            onSelectTab = { liveTab = it },
+                            operationsListState = operationsListState,
+                            hostListState = hostListState,
+                            sessionsListState = sessionsListState,
+                            maxHeight = liveMaxHeight,
+                            onOpenOperation = onOpenOperation,
+                            onCancelOperation = viewModel::cancelOperation,
+                            onEndProcess = { hostEndTarget = it },
+                            onOpenSession = onOpenWorkspace
+                        )
                     }
 
-                    // ── Terminal sessions ──
-                    item(key = "sessions-header") {
-                        SectionHeader(
-                            title = stringResource(R.string.activity_section_sessions),
-                            trailing = if (state.sessions.isNotEmpty()) {
-                                stringResource(R.string.sessions_count, state.sessions.size)
-                            } else {
-                                null
-                            }
-                        )
-                    }
-                    if (state.sessions.isEmpty()) {
-                        item(key = "sessions-empty") {
-                            HCard {
-                                Text(
-                                    text = stringResource(R.string.activity_no_open_sessions),
-                                    style = HavenType.rowTitle,
-                                    color = h.text2
+                    // ── Recent operations: history, never mixed into live rows ──
+                    if (operationHistory.isNotEmpty()) {
+                        item(key = "history-header") {
+                            SectionHeader(
+                                title = stringResource(R.string.activity_section_recent_operations),
+                                trailing = stringResource(
+                                    R.string.operations_history_count,
+                                    operationHistory.size
                                 )
-                                Text(
-                                    text = stringResource(R.string.activity_no_open_sessions_desc),
-                                    style = HavenType.desc,
-                                    color = h.muted,
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
+                            )
                         }
-                    } else {
                         items(
-                            count = state.sessions.size,
-                            key = { index ->
-                                val row = state.sessions[index]
-                                "session-${row.workspaceId}-${row.terminalId}"
-                            }
+                            count = operationHistory.take(MAX_HISTORY_ROWS).size,
+                            key = { index -> "hist-${operationHistory[index].id}" }
                         ) { index ->
-                            val session = state.sessions[index]
-                            HCard(tight = true) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onOpenWorkspace(session.workspaceId, session.terminalId)
-                                        }
-                                        .padding(horizontal = 20.dp, vertical = 10.dp)
-                                        .heightIn(min = com.fem.linexa.ui.theme.haven.HavenDim.rowMin),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(HavenDim.ric)
-                                            .clip(RoundedCornerShape(HavenDim.rRic))
-                                            .background(h.tint),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            // 2026-08-31 (Phase 6): compact
-                                            // display label; the row click
-                                            // below stays on the internal id.
-                                            text = session.displayId,
-                                            style = HavenType.small.copy(
-                                                fontFamily = HavenType.mono,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = androidx.compose.ui.unit.TextUnit(13f, androidx.compose.ui.unit.TextUnitType.Sp)
-                                            ),
-                                            color = h.primary
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            // 2026-08-31 (Phase 6): compact
-                                            // display label in the title;
-                                            // navigation stays on terminalId.
-                                            text = "${session.displayId} · ${session.workspaceName}",
-                                            style = HavenType.rowTitle,
-                                            color = h.text,
-                                            maxLines = 2
-                                        )
-                                    }
-                                    val sessionStatus = if (session.isRunning) {
-                                        stringResource(R.string.terminal_state_running)
-                                    } else {
-                                        stringResource(R.string.terminal_state_starting)
-                                    }
-                                    // One quiet dot carries the state; the old
-                                    // row printed "Running" twice (once as a
-                                    // subtitle and once in HStatus).
-                                    HDot(
-                                        color = if (session.isRunning) h.primary else h.blue,
-                                        size = 6.5f,
-                                        modifier = Modifier.semantics {
-                                            contentDescription = sessionStatus
-                                        }
-                                    )
-                                }
-                            }
+                            OperationHistoryCard(
+                                operation = operationHistory[index],
+                                onDismiss = { viewModel.dismissHistory(operationHistory[index].id) }
+                            )
                         }
                     }
 
@@ -455,7 +391,7 @@ fun ActivityScreen(
             }
 
             // Management terminal overlay — FULLSCREEN takeover.
-            // 2026-08-31 (Phase 1): a SIBLING of the Scaffold-padded box, not
+            // 2026-08-31: a SIBLING of the Scaffold-padded box, not
             // a child — inside it the Scaffold padding (status-bar top inset +
             // the bottom-bar band under alpha 0) left blank strips above and
             // below the terminal. At this level the overlay spans the whole
@@ -468,6 +404,10 @@ fun ActivityScreen(
                 com.fem.linexa.ui.screens.terminal.HavenManagementTerminalPanel(
                     session = terminalSession,
                     onDismiss = { terminalOpen = false },
+                    onClose = {
+                        terminalOpen = false
+                        terminalViewModel.close()
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -505,101 +445,348 @@ fun ActivityScreen(
 private fun HostProcessCard(process: HostProcessSample, onEnd: () -> Unit) {
     val h = HavenTheme.colors
     var expanded by remember { mutableStateOf(false) }
-    HCard(tight = true) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { expanded = !expanded }
-                .padding(horizontal = 16.dp, vertical = 11.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                HDot(
-                    color = when (process.stateChar) {
-                        'R' -> h.primary
-                        'S', 'I' -> h.text2
-                        'D', 'Z', 'T', 't' -> h.amber
-                        else -> h.red
-                    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { expanded = !expanded }
+            .padding(horizontal = 16.dp, vertical = 11.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HDot(
+                color = when (process.stateChar) {
+                    'R' -> h.primary
+                    'S', 'I' -> h.text2
+                    'D', 'Z', 'T', 't' -> h.amber
+                    else -> h.red
+                }
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp)
+            ) {
+                Text(
+                    text = process.name,
+                    style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = h.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 10.dp)
-                ) {
+                Text(
+                    text = buildString {
+                        append("PID ${process.pid}")
+                        append(" · ${ResourceText.percent(process.cpuPercentOfDevice)}")
+                        append(
+                            " · " + (process.memKb
+                                ?.let { FileSizeFormatter.format(it * 1024L) }
+                                ?: "—")
+                        )
+                        append(" · ${processStateLabel(process.stateChar)}")
+                    },
+                    style = HavenType.mono12,
+                    color = h.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            HChevron(expanded = expanded)
+        }
+        if (expanded) {
+            Column(modifier = Modifier.padding(top = 8.dp, start = 17.dp)) {
+                process.command?.let {
                     Text(
-                        text = process.name,
-                        style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
-                        color = h.text,
-                        maxLines = 1,
+                        text = it,
+                        style = HavenType.mono12,
+                        color = h.text2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                val details = buildList {
+                    process.uid?.let { add(stringResource(R.string.activity_host_uid, it)) }
+                    process.parentPid?.let { add(stringResource(R.string.tm_process_parent, it)) }
+                    process.threads?.let { add(stringResource(R.string.activity_host_threads, it)) }
+                    process.lastCore?.let { add(stringResource(R.string.activity_host_core, it)) }
+                    if (process.isSelf) add(stringResource(R.string.activity_host_self))
+                }
+                if (details.isNotEmpty()) {
                     Text(
-                        text = buildString {
-                            append("PID ${process.pid}")
-                            append(" · ${ResourceText.percent(process.cpuPercentOfDevice)}")
-                            append(
-                                " · " + (process.memKb
-                                    ?.let { FileSizeFormatter.format(it * 1024L) }
-                                    ?: "—")
-                            )
-                            append(" · ${processStateLabel(process.stateChar)}")
-                        },
+                        text = details.joinToString(" · "),
                         style = HavenType.mono12,
                         color = h.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
+                        modifier = Modifier.padding(top = 4.dp)
                     )
                 }
-                HChevron(expanded = expanded)
+                if (process.canSignal && !process.isProtected) {
+                    HButton(
+                        label = stringResource(R.string.processes_terminate),
+                        onClick = onEnd,
+                        variant = com.fem.linexa.ui.components.haven.HavenButtonVariant.DANGER,
+                        size = com.fem.linexa.ui.components.haven.HavenButtonSize.SMALL,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                } else {
+                    Text(
+                        text = stringResource(
+                            if (process.isProtected) {
+                                R.string.activity_host_protected
+                            } else {
+                                R.string.activity_host_not_signalable
+                            }
+                        ),
+                        style = HavenType.small,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
             }
-            if (expanded) {
-                Column(modifier = Modifier.padding(top = 8.dp, start = 17.dp)) {
-                    process.command?.let {
-                        Text(
-                            text = it,
-                            style = HavenType.mono12,
-                            color = h.text2,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis
+        }
+    }
+}
+
+// ── Live card tabs ─────────────────────────────────────────────────────────
+
+/** Tab order is fixed: operations, host processes, terminal sessions. */
+private const val LIVE_TAB_OPERATIONS = 0
+private const val LIVE_TAB_HOST = 1
+private const val LIVE_TAB_SESSIONS = 2
+
+/** One live terminal session row; tapping opens that session's workspace. */
+@Composable
+private fun SessionRow(
+    session: ActivityViewModel.SessionRow,
+    onClick: () -> Unit
+) {
+    val h = HavenTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .heightIn(min = HavenDim.rowMin),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(HavenDim.ric)
+                .clip(RoundedCornerShape(HavenDim.rRic))
+                .background(h.tint),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                // 2026-08-31: compact display label; the row click
+                // stays on the internal id.
+                text = session.displayId,
+                style = HavenType.small.copy(
+                    fontFamily = HavenType.mono,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = androidx.compose.ui.unit.TextUnit(
+                        13f,
+                        androidx.compose.ui.unit.TextUnitType.Sp
+                    )
+                ),
+                color = h.primary
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${session.displayId} · ${session.workspaceName}",
+                style = HavenType.rowTitle,
+                color = h.text,
+                maxLines = 2
+            )
+        }
+        val sessionStatus = if (session.isRunning) {
+            stringResource(R.string.terminal_state_running)
+        } else {
+            stringResource(R.string.terminal_state_starting)
+        }
+        // One quiet dot carries the state; the old row printed "Running" twice
+        // (once as a subtitle and once in HStatus).
+        HDot(
+            color = if (session.isRunning) h.primary else h.blue,
+            size = 6.5f,
+            modifier = Modifier.semantics {
+                contentDescription = sessionStatus
+            }
+        )
+    }
+}
+
+/**
+ * Task 3 — the single bounded card that carries every live Activity list.
+ *
+ * One card, three always-visible tabs (operations, host processes, terminal
+ * sessions), each with its live count. The tab bodies scroll inside a
+ * window-relative max height, so the Activity page itself never grows with the
+ * process table and every row stays reachable. Tab selection is hoisted by the
+ * screen (saved across recreation); this composable only renders it.
+ *
+ * It reads the SAME ViewModel flows as before — no second poller, model or
+ * lifecycle. The Host tab is the only one that orders rows and turns on PSS
+ * sampling (the screen keys [ActivityViewModel.setHostProcessesExpanded] on
+ * the selection).
+ */
+@Composable
+private fun LiveActivityCard(
+    operations: List<OperationRegistry.OperationSnapshot>,
+    operationNow: Long,
+    host: ActivityViewModel.HostProcessState?,
+    hostProcessCount: Int,
+    hostVisible: List<HostProcessSample>,
+    sessions: List<ActivityViewModel.SessionRow>,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    operationsListState: androidx.compose.foundation.lazy.LazyListState,
+    hostListState: androidx.compose.foundation.lazy.LazyListState,
+    sessionsListState: androidx.compose.foundation.lazy.LazyListState,
+    maxHeight: androidx.compose.ui.unit.Dp,
+    onOpenOperation: (OperationRegistry.OperationSnapshot) -> Unit,
+    onCancelOperation: (String) -> Unit,
+    onEndProcess: (HostProcessSample) -> Unit,
+    onOpenSession: (String, String?) -> Unit
+) {
+    val h = HavenTheme.colors
+    val labels = listOf(
+        stringResource(
+            R.string.activity_tab_count,
+            stringResource(R.string.activity_tab_operations),
+            operations.size
+        ),
+        stringResource(
+            R.string.activity_tab_count,
+            stringResource(R.string.activity_tab_host),
+            hostProcessCount
+        ),
+        stringResource(
+            R.string.activity_tab_count,
+            stringResource(R.string.activity_tab_sessions),
+            sessions.size
+        )
+    )
+    HCard(tight = true) {
+        HSegmented(
+            options = labels,
+            selected = selectedTab,
+            onSelect = onSelectTab,
+            modifier = Modifier.padding(
+                start = HavenDim.cardPad,
+                end = HavenDim.cardPad,
+                top = HavenDim.cardPad,
+                bottom = 10.dp
+            )
+        )
+        val listModifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 132.dp, max = maxHeight)
+        when (selectedTab) {
+            LIVE_TAB_HOST -> LazyColumn(
+                state = hostListState,
+                modifier = listModifier,
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                item(key = "host-scope") {
+                    Text(
+                        text = when {
+                            host == null -> stringResource(R.string.activity_measuring)
+                            !host.scopeLimited -> stringResource(
+                                R.string.activity_host_scope_complete,
+                                host.readableProcesses
+                            )
+                            else -> stringResource(
+                                R.string.activity_host_scope_limited,
+                                host.readableProcesses,
+                                host.inaccessibleProcesses
+                            )
+                        },
+                        style = HavenType.desc,
+                        color = h.muted,
+                        modifier = Modifier.padding(
+                            start = HavenDim.cardPad,
+                            end = HavenDim.cardPad,
+                            top = 2.dp,
+                            bottom = 10.dp
+                        )
+                    )
+                }
+                if (host != null && hostProcessCount == 0) {
+                    item(key = "host-empty") {
+                        LiveTabEmpty(title = stringResource(R.string.processes_empty))
+                    }
+                }
+                items(
+                    count = hostVisible.size,
+                    key = { index -> HostProcessPresentation.key(hostVisible[index]) }
+                ) { index ->
+                    HostProcessCard(
+                        process = hostVisible[index],
+                        onEnd = { onEndProcess(hostVisible[index]) }
+                    )
+                    if (index < hostVisible.size - 1) {
+                        HHairline(modifier = Modifier.padding(horizontal = HavenDim.cardPad))
+                    }
+                }
+            }
+
+            LIVE_TAB_SESSIONS -> LazyColumn(
+                state = sessionsListState,
+                modifier = listModifier,
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                if (sessions.isEmpty()) {
+                    item(key = "sessions-empty") {
+                        LiveTabEmpty(
+                            title = stringResource(R.string.activity_no_open_sessions),
+                            body = stringResource(R.string.activity_no_open_sessions_desc)
                         )
                     }
-                    val details = buildList {
-                        process.uid?.let { add(stringResource(R.string.activity_host_uid, it)) }
-                        process.parentPid?.let { add(stringResource(R.string.tm_process_parent, it)) }
-                        process.threads?.let { add(stringResource(R.string.activity_host_threads, it)) }
-                        process.lastCore?.let { add(stringResource(R.string.activity_host_core, it)) }
-                        if (process.isSelf) add(stringResource(R.string.activity_host_self))
+                }
+                items(
+                    count = sessions.size,
+                    key = { index ->
+                        val row = sessions[index]
+                        "session-${row.workspaceId}-${row.terminalId}"
                     }
-                    if (details.isNotEmpty()) {
-                        Text(
-                            text = details.joinToString(" · "),
-                            style = HavenType.mono12,
-                            color = h.muted,
-                            modifier = Modifier.padding(top = 4.dp)
+                ) { index ->
+                    val session = sessions[index]
+                    SessionRow(
+                        session = session,
+                        onClick = { onOpenSession(session.workspaceId, session.terminalId) }
+                    )
+                    if (index < sessions.size - 1) {
+                        HHairline(modifier = Modifier.padding(horizontal = HavenDim.cardPad))
+                    }
+                }
+            }
+
+            else -> LazyColumn(
+                state = operationsListState,
+                modifier = listModifier,
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                if (operations.isEmpty()) {
+                    item(key = "operations-empty") {
+                        LiveTabEmpty(
+                            title = stringResource(R.string.operations_empty),
+                            body = stringResource(R.string.operations_empty_desc)
                         )
                     }
-                    if (process.canSignal && !process.isProtected) {
-                        HButton(
-                            label = stringResource(R.string.processes_terminate),
-                            onClick = onEnd,
-                            variant = com.fem.linexa.ui.components.haven.HavenButtonVariant.DANGER,
-                            size = com.fem.linexa.ui.components.haven.HavenButtonSize.SMALL,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                    } else {
-                        Text(
-                            text = stringResource(
-                                if (process.isProtected) {
-                                    R.string.activity_host_protected
-                                } else {
-                                    R.string.activity_host_not_signalable
-                                }
-                            ),
-                            style = HavenType.small,
-                            color = h.muted,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
+                }
+                items(
+                    count = operations.size,
+                    key = { index -> "op-${operations[index].id}" }
+                ) { index ->
+                    val operation = operations[index]
+                    ActiveOperationCard(
+                        operation = operation,
+                        nowMillis = operationNow,
+                        onOpen = { onOpenOperation(operation) },
+                        onCancel = { onCancelOperation(operation.id) }
+                    )
+                    if (index < operations.size - 1) {
+                        HHairline(modifier = Modifier.padding(horizontal = HavenDim.cardPad))
                     }
                 }
             }
@@ -607,42 +794,263 @@ private fun HostProcessCard(process: HostProcessSample, onEnd: () -> Unit) {
     }
 }
 
-/**
- * ACT-2 — the host-process section header is the single expand/collapse
- * control. It carries the live row count, rotates the chevron with the shared
- * [HChevron] affordance, and exposes button/state semantics for TalkBack.
- */
+/** Per-tab empty state: plain text on the card surface, never a nested card. */
 @Composable
-private fun HostProcessHeader(
-    count: Int,
-    expanded: Boolean,
-    onToggle: () -> Unit
-) {
+private fun LiveTabEmpty(title: String, body: String? = null) {
     val h = HavenTheme.colors
-    val actionLabel = stringResource(
-        if (expanded) R.string.activity_host_collapse else R.string.activity_host_expand
-    )
-    val stateLabel = stringResource(
-        if (expanded) R.string.activity_host_expanded else R.string.activity_host_collapsed
-    )
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 26.dp, bottom = 12.dp)
-            .clickable(onClickLabel = actionLabel, onClick = onToggle)
-            .semantics(mergeDescendants = true) {
-                role = Role.Button
-                stateDescription = stateLabel
-            },
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = HavenDim.cardPad, vertical = 18.dp)
     ) {
-        Text(
-            text = stringResource(R.string.activity_host_header, count),
-            style = HavenType.section,
-            color = h.muted
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        HChevron(expanded = expanded)
+        Text(text = title, style = HavenType.rowTitle, color = h.text2)
+        if (body != null) {
+            Text(
+                text = body,
+                style = HavenType.desc,
+                color = h.muted,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+private const val MAX_HISTORY_ROWS = 5
+
+/**
+ * One live Linexa operation. Every value comes from [OperationRegistry]; the
+ * card never invents a fraction, a total or a success state. Tapping returns
+ * to the owning workflow (install screen or workspace), and Cancel is offered
+ * only when the owner declared the operation cancellable.
+ */
+@Composable
+private fun ActiveOperationCard(
+    operation: OperationRegistry.OperationSnapshot,
+    nowMillis: Long,
+    onOpen: () -> Unit,
+    onCancel: () -> Unit
+) {
+    val h = HavenTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button) { onOpen() }
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            HDot(
+                color = when (operation.state) {
+                    OperationRegistry.State.PAUSED -> h.amber
+                    OperationRegistry.State.CANCELLING -> h.amber
+                    OperationRegistry.State.FAILED -> h.red
+                    else -> h.primary
+                }
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp)
+            ) {
+                Text(
+                    text = operation.title,
+                    style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
+                    color = h.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append(operationTypeLabel(operation.type))
+                        operation.workspaceName?.takeIf { it.isNotBlank() }?.let {
+                            append(" · ")
+                            append(it)
+                        }
+                        append(" · ")
+                        append(operationPhaseLabel(operation.phase))
+                    },
+                    style = HavenType.desc,
+                    color = h.text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            if (operation.progress == null &&
+                (operation.state == OperationRegistry.State.RUNNING ||
+                    operation.state == OperationRegistry.State.QUEUED)
+            ) {
+                HSpinner(small = true)
+            } else {
+                Text(
+                    text = operationStateLabel(operation.state),
+                    style = HavenType.descMono,
+                    color = if (operation.state == OperationRegistry.State.PAUSED) h.amber else h.text2
+                )
+            }
+        }
+
+        operation.progress?.let { fraction ->
+            HProgress(
+                fraction = fraction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = buildString {
+                    if (operation.bytesDone != null) {
+                        append(FileSizeFormatter.format(operation.bytesDone))
+                        operation.bytesTotal?.takeIf { it > 0 }?.let {
+                            append(" / ")
+                            append(FileSizeFormatter.format(it))
+                        }
+                        append(" · ")
+                    }
+                    operation.progress?.let {
+                        append("${(it * 100).toInt()}% · ")
+                    }
+                    append(elapsedLabel(nowMillis - operation.startedAtMillis))
+                },
+                style = HavenType.mono12,
+                color = h.muted
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            if (operation.cancellable) {
+                HButton(
+                    label = stringResource(R.string.operations_cancel),
+                    onClick = onCancel,
+                    variant = com.fem.linexa.ui.components.haven.HavenButtonVariant.GHOST,
+                    size = com.fem.linexa.ui.components.haven.HavenButtonSize.SMALL
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.operations_not_cancellable),
+                    style = HavenType.small,
+                    color = h.muted
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OperationHistoryCard(
+    operation: OperationRegistry.OperationSnapshot,
+    onDismiss: () -> Unit
+) {
+    val h = HavenTheme.colors
+    HCard(tight = true) {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                HDot(
+                    if (operation.state == OperationRegistry.State.COMPLETED) h.primary else h.red
+                )
+                Column(modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp)) {
+                    Text(
+                        text = operation.title,
+                        style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = h.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = operationTypeLabel(operation.type) + " · " +
+                            operationStateLabel(operation.state),
+                        style = HavenType.desc,
+                        color = h.text2
+                    )
+                }
+                HButton(
+                    label = stringResource(R.string.operations_dismiss),
+                    onClick = onDismiss,
+                    variant = com.fem.linexa.ui.components.haven.HavenButtonVariant.GHOST,
+                    size = com.fem.linexa.ui.components.haven.HavenButtonSize.SMALL
+                )
+            }
+            operation.error?.takeIf { it.isNotBlank() }?.let { error ->
+                Text(
+                    text = error.take(240),
+                    style = HavenType.small,
+                    color = h.red,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun operationTypeLabel(type: OperationRegistry.Type): String = stringResource(
+    when (type) {
+        OperationRegistry.Type.ROOTFS_DOWNLOAD -> R.string.operation_type_rootfs_download
+        OperationRegistry.Type.ROOTFS_ANALYZE -> R.string.operation_type_rootfs_analyze
+        OperationRegistry.Type.ROOTFS_INSTALL -> R.string.operation_type_rootfs_install
+        OperationRegistry.Type.ROOTFS_IMPORT -> R.string.operation_type_rootfs_import
+        OperationRegistry.Type.PACKAGE_INSTALL -> R.string.operation_type_package_install
+        OperationRegistry.Type.PACKAGE_REMOVE -> R.string.operation_type_package_remove
+        OperationRegistry.Type.PACKAGE_UPDATE -> R.string.operation_type_package_update
+        OperationRegistry.Type.PACKAGE_UPGRADE -> R.string.operation_type_package_upgrade
+        OperationRegistry.Type.PACKAGE_REFRESH -> R.string.operation_type_package_refresh
+        OperationRegistry.Type.APP_INSTALL -> R.string.operation_type_app_install
+        OperationRegistry.Type.WORKSPACE_FEATURE -> R.string.operation_type_feature
+    }
+)
+
+@Composable
+private fun operationStateLabel(state: OperationRegistry.State): String = stringResource(
+    when (state) {
+        OperationRegistry.State.QUEUED -> R.string.operation_state_queued
+        OperationRegistry.State.RUNNING -> R.string.operation_state_running
+        OperationRegistry.State.PAUSED -> R.string.operation_state_paused
+        OperationRegistry.State.CANCELLING -> R.string.operation_state_cancelling
+        OperationRegistry.State.COMPLETED -> R.string.operation_state_completed
+        OperationRegistry.State.FAILED -> R.string.operation_state_failed
+        OperationRegistry.State.CANCELLED -> R.string.operation_state_cancelled
+    }
+)
+
+@Composable
+private fun operationPhaseLabel(phase: OperationRegistry.Phase): String = stringResource(
+    when (phase) {
+        OperationRegistry.Phase.QUEUED -> R.string.operation_phase_queued
+        OperationRegistry.Phase.DOWNLOADING -> R.string.operation_phase_downloading
+        OperationRegistry.Phase.ANALYZING -> R.string.operation_phase_analyzing
+        OperationRegistry.Phase.WAITING_CONFIRMATION -> R.string.operation_phase_waiting_confirmation
+        OperationRegistry.Phase.EXTRACTING -> R.string.operation_phase_extracting
+        OperationRegistry.Phase.FIXING -> R.string.operation_phase_fixing
+        OperationRegistry.Phase.FINALIZING -> R.string.operation_phase_finalizing
+        OperationRegistry.Phase.VERIFYING -> R.string.operation_phase_verifying
+        OperationRegistry.Phase.INSTALLING -> R.string.operation_phase_installing
+        OperationRegistry.Phase.REMOVING -> R.string.operation_phase_removing
+        OperationRegistry.Phase.REFRESHING -> R.string.operation_phase_refreshing
+        OperationRegistry.Phase.UPGRADING -> R.string.operation_phase_upgrading
+        OperationRegistry.Phase.PROVISIONING -> R.string.operation_phase_provisioning
+        OperationRegistry.Phase.WAITING_FOR_LOCK -> R.string.operation_phase_waiting_for_lock
+    }
+)
+
+/** mm:ss under an hour, h:mm:ss above — no locale-dependent unit names. */
+private fun elapsedLabel(elapsedMs: Long): String {
+    val totalSeconds = (elapsedMs.coerceAtLeast(0L) / 1000L)
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
     }
 }
 

@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 — JVM tests for the pacman output parsers.
+ * JVM tests for the pacman output parsers.
  */
 class PacmanOutputParserTest {
 
@@ -85,7 +85,7 @@ class PacmanOutputParserTest {
     }
 
     /**
-     * §1.147 — `Groups` is pacman's category concept. `None` is the literal
+     * `Groups` is pacman's category concept. `None` is the literal
      * pacman prints for a package in no group and must not become a label.
      */
     @Test
@@ -113,7 +113,7 @@ class PacmanOutputParserTest {
     }
 
     /**
-     * §1.147 — `pacman -Qu` is pacman's own upgrade report, and the only
+     * `pacman -Qu` is pacman's own upgrade report, and the only
      * source for the UP action.
      */
     @Test
@@ -157,7 +157,7 @@ class PacmanOutputParserTest {
     }
 
     /**
-     * §1.147 — `-Si`'s `URL` backs the Store card's OPEN action and `Groups`
+     * `-Si`'s `URL` backs the Store card's OPEN action and `Groups`
      * its category. A blank URL leaves the action unrendered.
      */
     @Test
@@ -184,7 +184,7 @@ class PacmanOutputParserTest {
     }
 
     /**
-     * §1.147 — a `URL` value contains `://`, so the "first colon" field split
+     * a `URL` value contains `://`, so the "first colon" field split
      * must not truncate it at the scheme.
      */
     @Test

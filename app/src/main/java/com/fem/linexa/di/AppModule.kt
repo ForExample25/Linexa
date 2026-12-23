@@ -29,7 +29,13 @@ import com.fem.linexa.data.security.AndroidKeystoreSecretCipher
 import com.fem.linexa.domain.security.SecretAttributeCodec
 import com.fem.linexa.domain.security.SecretCipher
 import com.fem.linexa.data.repository.WorkspaceDiskStore
+import com.fem.linexa.data.repository.FolderGrantRepositoryImpl
 import com.fem.linexa.data.repository.WorkspaceRepositoryImpl
+import com.fem.linexa.data.provider.AndroidGrantDisplayNameSource
+import com.fem.linexa.data.provider.AndroidGrantPermissionGateway
+import com.fem.linexa.data.provider.AndroidProviderAncestrySource
+import com.fem.linexa.data.provider.AndroidProviderAuthoritySource
+import com.fem.linexa.data.provider.AndroidProviderAvailability
 import com.fem.linexa.data.repository.WorkspaceSecretAttributes
 import com.fem.linexa.data.repository.WorkspaceSecretStore
 import com.fem.linexa.data.settings.SettingsRepositoryImpl
@@ -38,9 +44,23 @@ import com.fem.linexa.domain.attribution.LicenseTextLoader
 import com.fem.linexa.domain.attribution.LicenseTextSource
 import com.fem.linexa.domain.resource.ResourceMonitor
 import com.fem.linexa.domain.version.AppVersionProvider
+import com.fem.linexa.ui.misc.WorkspaceProcessSampler
 import com.fem.linexa.domain.workspace.WorkspaceRepository
+import com.fem.linexa.domain.workspace.grants.FolderGrantRepository
+import com.fem.linexa.domain.workspace.grants.GrantClock
+import com.fem.linexa.domain.workspace.grants.GrantDisplayNameSource
+import com.fem.linexa.domain.workspace.grants.GrantIdSource
+import com.fem.linexa.domain.workspace.grants.GrantPermissionGateway
+import com.fem.linexa.domain.workspace.grants.ProviderAncestrySource
+import com.fem.linexa.domain.workspace.grants.ProviderAuthoritySource
+import com.fem.linexa.domain.workspace.grants.ProviderAvailability
+import com.fem.linexa.domain.workspace.grants.SystemGrantClock
+import com.fem.linexa.domain.workspace.grants.UuidGrantIdSource
 import com.fem.linexa.domain.settings.SettingsRepository
+import com.fem.linexa.service.runtime.exec.DefaultProcessRunner
+import com.fem.linexa.service.runtime.exec.ProcessRunner
 import com.fem.linexa.domain.filemanager.FileManager
+import com.fem.linexa.domain.filemanager.WorkspaceBinaryIo
 import com.fem.linexa.domain.filemanager.WorkspaceFileManagerImpl
 import com.fem.linexa.domain.filemanager.WorkspaceRootfsLocator
 import com.fem.linexa.domain.distro.DistroSourceResolver
@@ -50,11 +70,19 @@ import com.fem.linexa.service.distro.LinuxContainersResolver
 import com.fem.linexa.service.exporter.RootFsExporter
 import com.fem.linexa.service.exporter.TarRootFsExporter
 import com.fem.linexa.service.installer.AndroidProcessIdentityProvider
+import com.fem.linexa.service.installer.AppPendingMarkerStore
 import com.fem.linexa.service.installer.ProcessIdentityProvider
+import com.fem.linexa.service.installer.WorkspaceAppPendingMarkerStore
+import com.fem.linexa.service.installer.DefaultRootFsFinalizer
+import com.fem.linexa.service.installer.RootFsFinalizer
 import com.fem.linexa.service.installer.RootFsInstaller
 import com.fem.linexa.service.installer.StagedRootFsInstaller
 import com.fem.linexa.service.rootfs.profile.AssetRootFsProfileCatalog
 import com.fem.linexa.service.rootfs.profile.RootFsProfileCatalog
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryCommandPort
+import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryWorkspacePaths
+import com.fem.linexa.service.rootfs.integrity.FileManagerDpkgRecoveryWorkspacePaths
+import com.fem.linexa.service.rootfs.integrity.RuntimeDpkgRecoveryCommandPort
 import com.fem.linexa.service.update.AndroidApkMetadataReader
 import com.fem.linexa.service.update.AndroidUpdateInstaller
 import com.fem.linexa.service.update.ApkMetadataReader
@@ -71,6 +99,7 @@ import com.fem.linexa.service.manager.DefaultLinexaManager
 import com.fem.linexa.service.manager.LinexaManager
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.runtime.WorkspaceRootfsViewLocator
+import com.fem.linexa.service.runtime.HostForegroundState
 import com.fem.linexa.domain.workspace.RootfsInspector
 import com.fem.linexa.service.runtime.RuntimeTrace
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
@@ -79,6 +108,7 @@ import com.fem.linexa.service.runtime.container.PRootContainerRuntime
 import com.fem.linexa.service.runtime.features.AndroidAudioSink
 import com.fem.linexa.service.runtime.features.AndroidGuestNotificationBridge
 import com.fem.linexa.service.runtime.features.AndroidHostClipboard
+import com.fem.linexa.service.runtime.features.AndroidUrlOpener
 import com.fem.linexa.service.runtime.features.AudioBridgeProvisioner
 import com.fem.linexa.service.runtime.features.AudioSink
 import com.fem.linexa.service.runtime.features.ClipboardBridgeProvisioner
@@ -88,11 +118,16 @@ import com.fem.linexa.service.runtime.features.GuestNotificationBridge
 import com.fem.linexa.service.runtime.features.HostClipboard
 import com.fem.linexa.service.runtime.features.NotifySendProvisioner
 import com.fem.linexa.service.runtime.features.RuntimeGuestFeatureHost
+import com.fem.linexa.service.runtime.features.SpoolWatcher
+import com.fem.linexa.service.runtime.features.UrlOpener
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
+import com.fem.linexa.service.runtime.features.XdgOpenProvisioner
 import com.fem.linexa.service.runtime.hostinfo.EnvTickSampler
 import com.fem.linexa.service.runtime.hostinfo.HostInfoRuntimeBridge
+import com.fem.linexa.service.runtime.policy.BindPathPolicy
 import com.fem.linexa.domain.hostinfo.HostSystemInfoProvider
 import com.fem.linexa.domain.network.HostDnsProvider
 import java.io.File
@@ -120,6 +155,28 @@ abstract class AppModule {
     @Singleton
     abstract fun bindContainerRuntime(impl: PRootContainerRuntime): ContainerRuntime
 
+    // R2: the one gate between an installed RootFS and `Ready`. All four
+    // promotion paths (confirmed install, download, import, recovery) depend
+    // on this binding, so there is exactly one verification implementation.
+    @Binds
+    @Singleton
+    abstract fun bindRootFsFinalizer(impl: DefaultRootFsFinalizer): RootFsFinalizer
+
+    // the recovery lifecycle adapter's two seams. The path impl
+    // reuses the app's WorkspaceFileManager authority; the command impl calls
+    // ContainerRuntime.execRecoveryCommand (queue/preflight bypass).
+    @Binds
+    @Singleton
+    abstract fun bindDpkgRecoveryWorkspacePaths(
+        impl: FileManagerDpkgRecoveryWorkspacePaths
+    ): DpkgRecoveryWorkspacePaths
+
+    @Binds
+    @Singleton
+    abstract fun bindDpkgRecoveryCommandPort(
+        impl: RuntimeDpkgRecoveryCommandPort
+    ): DpkgRecoveryCommandPort
+
     @Binds
     @Singleton
     abstract fun bindPtySessionFactory(impl: TermuxPtySessionFactory): PtySessionFactory
@@ -128,7 +185,61 @@ abstract class AppModule {
     @Singleton
     abstract fun bindWorkspaceRepository(impl: WorkspaceRepositoryImpl): WorkspaceRepository
 
-    // Phase 9C (OPT-ARCH-003): the repository's two collaborators behind the
+    @Binds
+    @Singleton
+    abstract fun bindFolderGrantRepository(
+        impl: FolderGrantRepositoryImpl
+    ): FolderGrantRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindProviderAuthoritySource(
+        impl: AndroidProviderAuthoritySource
+    ): ProviderAuthoritySource
+
+    //  Stage 2: the SAF grant lifecycle. Every Android touchpoint is a
+    // port so the coordinator's add/reconcile/revoke logic is JVM-testable.
+    @Binds
+    @Singleton
+    abstract fun bindProviderAvailability(
+        impl: AndroidProviderAvailability
+    ): ProviderAvailability
+
+    @Binds
+    @Singleton
+    abstract fun bindProviderAncestrySource(
+        impl: AndroidProviderAncestrySource
+    ): ProviderAncestrySource
+
+    @Binds
+    @Singleton
+    abstract fun bindGrantPermissionGateway(
+        impl: AndroidGrantPermissionGateway
+    ): GrantPermissionGateway
+
+    @Binds
+    @Singleton
+    abstract fun bindGrantDisplayNameSource(
+        impl: AndroidGrantDisplayNameSource
+    ): GrantDisplayNameSource
+
+    @Binds
+    @Singleton
+    abstract fun bindGrantClock(impl: SystemGrantClock): GrantClock
+
+    @Binds
+    @Singleton
+    abstract fun bindGrantIdSource(impl: UuidGrantIdSource): GrantIdSource
+
+    // the durable `app.pending` marker lives in the workspace row;
+    // the coordinator and the startup reconciler share this one port.
+    @Binds
+    @Singleton
+    abstract fun bindAppPendingMarkerStore(
+        impl: WorkspaceAppPendingMarkerStore
+    ): AppPendingMarkerStore
+
+    // the repository's two collaborators behind the
     // same interface-refinement pattern — WorkspaceFileManager serves the
     // disk primitives, WorkspaceSecretAttributes the reveal/seal/migration.
     // The DB-facing impl (and its mutex) stays WorkspaceRepositoryImpl.
@@ -149,11 +260,9 @@ abstract class AppModule {
     @Singleton
     abstract fun bindSettingsRepository(impl: SettingsRepositoryImpl): SettingsRepository
 
-    // What's New: the running build's identity and how it was installed. Behind an
-    // interface because neither half can be read in a JVM test — BuildConfig is
-    // generated per variant, and firstInstallTime/lastUpdateTime come from
-    // PackageManager — so without this seam the update-detection rule could only be
-    // verified by reinstalling the APK by hand.
+    // The running build's identity, injected so the update checker and the
+    // LRS catalog compatibility filter can be exercised on the JVM against
+    // plain values instead of generated BuildConfig fields.
     @Binds
     @Singleton
     abstract fun bindAppVersionProvider(impl: BuildConfigAppVersionProvider): AppVersionProvider
@@ -201,7 +310,17 @@ abstract class AppModule {
     @Singleton
     abstract fun bindFileManager(impl: WorkspaceFileManagerImpl): FileManager
 
-    // F-003: the host-side read fast path needs the workspace rootfs and the
+    // Binary-safe import/export: a streaming port onto the same app-private
+    // rootfs the file manager reads. Kept separate from FileManager because
+    // that interface is the guest-command surface and cannot carry payloads
+    // (the 512 KiB heredoc import this replaces).
+    @Binds
+    @Singleton
+    abstract fun bindWorkspaceBinaryIo(
+        impl: com.fem.linexa.service.transfer.WorkspaceBinaryIoImpl
+    ): WorkspaceBinaryIo
+
+    // the host-side read fast path needs the workspace rootfs and the
     // guest paths that PRoot bind-mounts over it. The port keeps the file
     // manager in the domain layer.
     @Binds
@@ -210,7 +329,7 @@ abstract class AppModule {
         impl: WorkspaceRootfsViewLocator
     ): WorkspaceRootfsLocator
 
-    // Phase 9A: WorkspaceLaunchValidator asks the file manager through the
+    // WorkspaceLaunchValidator asks the file manager through the
     // domain port (domain.workspace.RootfsInspector), not the service type —
     // the second half of the domain→service import cycle. WorkspaceFileManager
     // is the single implementation; the validator's Hilt factory now
@@ -223,7 +342,7 @@ abstract class AppModule {
     @Singleton
     abstract fun bindRootFsInstaller(impl: StagedRootFsInstaller): RootFsInstaller
 
-    // RFS-01/RFS-08: the Android uid/gid/supplementary-group seam. The primary
+    // the Android uid/gid/supplementary-group seam. The primary
     // gid must come from Android, never from host /etc/passwd; JVM tests use
     // this interface to exercise the production fixup path without syscalls.
     @Binds
@@ -232,14 +351,14 @@ abstract class AppModule {
         impl: AndroidProcessIdentityProvider
     ): ProcessIdentityProvider
 
-    // § export: the RootFS backup writer, behind the same interface/impl seam
+    // the RootFS backup writer, behind the same interface/impl seam
     // the installer uses — JVM tests construct [TarRootFsExporter] directly
     // against a fake validator, production binds it once here.
     @Binds
     @Singleton
     abstract fun bindRootFsExporter(impl: TarRootFsExporter): RootFsExporter
 
-    // §1.146: the built-in distribution profiles, read from `assets/rootfs/profiles/`.
+    // the built-in distribution profiles, read from `assets/rootfs/profiles/`.
     // Behind an interface so the installer can be constructed in a JVM test with a
     // catalog backed by those same YAML files on disk — a shipped profile that stops
     // parsing then fails a unit test rather than silently degrading a real import to
@@ -281,7 +400,7 @@ abstract class AppModule {
     @IntoSet
     abstract fun bindLinuxContainersResolver(impl: LinuxContainersResolver): DistroSourceResolver
 
-    // §1.72 (Roadmap Item 6): the LinexaManager facade — one injectable seam
+    //  (Roadmap Item 6): the LinexaManager facade — one injectable seam
     // grouping BootstrapManager / InstallRecoveryManager / the distro-catalog
     // resolvers for future Manager-UI code. Purely organizational; the grouped
     // classes keep their own bindings, so existing injection sites are unchanged.
@@ -289,7 +408,7 @@ abstract class AppModule {
     @Singleton
     abstract fun bindLinexaManager(impl: DefaultLinexaManager): LinexaManager
 
-    // §1.110: the feature layer's guest seam is now a process-wide singleton
+    // the feature layer's guest seam is now a process-wide singleton
     // rather than a capability of RuntimeBinder — the workspace launch path
     // reconciles feature toggles too, and it has no binder (an android.os.Binder
     // is also not injectable). RuntimeBinder delegates to this same instance, so
@@ -298,21 +417,49 @@ abstract class AppModule {
     @Singleton
     abstract fun bindGuestFeatureHost(impl: RuntimeGuestFeatureHost): GuestFeatureHost
 
-    // §1.111: the Notifications feature's Android half. Behind an interface so
+    // the Notifications feature's Android half. Behind an interface so
     // the spool → parse → post chain is JVM-testable against a fake bridge.
     @Binds
     @Singleton
     abstract fun bindGuestNotificationBridge(impl: AndroidGuestNotificationBridge): GuestNotificationBridge
 
-    // §1.113: the Audio feature's Android half (AudioTrack). Behind an interface
+    // the Audio feature's Android half (AudioTrack). Behind an interface
     // so the FIFO → stream → playback chain is JVM-testable against a fake sink.
     @Binds
     @Singleton
     abstract fun bindAudioSink(impl: AndroidAudioSink): AudioSink
 
+    // the Open URL feature's Android half. Behind an interface so the
+    // spool → validate → open chain is JVM-testable against a fake opener.
+    @Binds
+    @Singleton
+    abstract fun bindUrlOpener(impl: AndroidUrlOpener): UrlOpener
+
     @Module
     @InstallIn(SingletonComponent::class)
     object Providers {
+
+        /**
+         * the recovery adapter needs the same read-only lock probe the
+         * installer already uses. [DpkgLockSafety] is a pure-JDK class with
+         * default collaborators (real `/proc` inventory, current uid), so it is
+         * provided here rather than made `@Inject`-annotated — the installer
+         * constructs it directly and that path must stay untouched.
+         */
+        @Provides
+        @Singleton
+        fun provideDpkgLockSafety(): com.fem.linexa.service.installer.DpkgLockSafety =
+            com.fem.linexa.service.installer.DpkgLockSafety()
+
+        /**
+         * the one shared process runner. Its default collaborators are
+         * the production ones (IO dispatcher + `ProcessTreeContainment`), so
+         * call sites inject this interface instead of hand-rolling
+         * `ProcessBuilder` + drain + waitFor.
+         */
+        @Provides
+        @Singleton
+        fun provideProcessRunner(): ProcessRunner = DefaultProcessRunner()
 
         @Provides
         @Singleton
@@ -344,16 +491,54 @@ abstract class AppModule {
             return Logger
         }
 
+        /**
+         * /ADR-43: the custom-bind allowlist is rooted at the SAME
+         * `{externalFilesDir}/shared` directory the Shared Storage feature
+         * exposes. The app-private and workspaces roots are denied explicitly
+         * so a `config.yaml` bind can never expose another workspace's rootfs
+         * or the app's databases. Canonicalization happens per validation, so
+         * a shared folder created after startup is picked up on the next
+         * launch.
+         */
+        @Provides
+        @Singleton
+        fun provideBindPathPolicy(application: Application): BindPathPolicy = BindPathPolicy(
+            allowedBindRoot = application.getExternalFilesDir(null)?.let { java.io.File(it, "shared") },
+            appPrivateRoots = listOfNotNull(
+                application.filesDir,
+                application.cacheDir,
+                application.noBackupFilesDir
+            ),
+            workspacesRoot = application.filesDir?.let { java.io.File(it, "workspaces") }
+        )
+
         // ── In-app update checker (2026-11-16) ─────────────────────────────
 
         /**
          * The update coordinator's long-lived scope: a download started in
          * Settings must survive screen recreation and navigation, so it can
          * NOT live on a ViewModel scope. Same convention as the workspace
-         * supervisors above (§1.111–§1.113): dedicated
+         * supervisors above: dedicated
          * `SupervisorJob() + Dispatchers.IO`, injected rather than built
          * inside the coordinator so tests substitute a controllable scope.
          */
+        /**
+         * one shared `/proc` poll stream per root set for every screen
+         * that observes workspace resource samples. The sampler owns a
+         * process-lifetime scope because its `WhileSubscribed` sharing must
+         * outlive an individual ViewModel; it holds no readings itself while
+         * nobody is subscribed.
+         */
+        @Provides
+        @Singleton
+        fun provideWorkspaceProcessSampler(
+            resourceMonitor: ResourceMonitor
+        ): WorkspaceProcessSampler = WorkspaceProcessSampler(
+            resourceMonitor = resourceMonitor,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            intervalMs = com.fem.linexa.ui.misc.ProcessPolling.INTERVAL_MS
+        )
+
         @Provides
         @UpdateScope
         @Singleton
@@ -408,7 +593,7 @@ abstract class AppModule {
         )
 
         /**
-         * UI/UX Phase 4: the read/clear half of the app log.
+         * UI/UX: the read/clear half of the app log.
          *
          * A provider rather than constructor injection because [AppLogStore] takes a
          * plain [java.io.File] on purpose — that is what makes it JVM-testable
@@ -431,7 +616,7 @@ abstract class AppModule {
         }
 
         /**
-         * §1.130: reads the bundled license documents for the About screen.
+         * reads the bundled license documents for the About screen.
          *
          * A provider because [LicenseTextLoader] deliberately takes a
          * [LicenseTextSource] lambda rather than an `AssetManager`: reading is the
@@ -465,7 +650,28 @@ abstract class AppModule {
         }
 
         /**
-         * §1.111: the Notifications feature's supervisor.
+         * the one spool poll loop shared by the Notification and
+         * Clipboard supervisors.
+         *
+         * Process-wide because the cadence policy is: one tick per workspace
+         * spool is enough, and the foreground backoff is an app-level fact, not
+         * a feature-level one. Keys are namespaced by each supervisor, so one
+         * instance cannot make the two features mistake each other's watchers.
+         *
+         * `Dispatchers.IO` belongs to the scope, not to `RuntimeService`, for the
+         * same reason as the supervisors themselves: a tick is file I/O, and the
+         * service scope is Main.
+         */
+        @Provides
+        @Singleton
+        fun provideSpoolWatcher(hostForegroundState: HostForegroundState): SpoolWatcher =
+            SpoolWatcher(
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+                foreground = hostForegroundState.isForeground
+            )
+
+        /**
+         * the Notifications feature's supervisor.
          *
          * Two things it cannot get by constructor injection, hence a provider:
          *
@@ -486,7 +692,8 @@ abstract class AppModule {
         fun provideWorkspaceNotificationSupervisor(
             guestFeatureHost: GuestFeatureHost,
             notificationBridge: GuestNotificationBridge,
-            fileManager: WorkspaceFileManager
+            fileManager: WorkspaceFileManager,
+            spoolWatcher: SpoolWatcher
         ): WorkspaceNotificationSupervisor = WorkspaceNotificationSupervisor(
             host = guestFeatureHost,
             bridge = notificationBridge,
@@ -496,11 +703,42 @@ abstract class AppModule {
                     fileManager.getRootfsPath(workspaceId),
                     NotifySendProvisioner.SPOOL_RELATIVE_PATH
                 )
-            }
+            },
+            watcher = spoolWatcher
         )
 
         /**
-         * §1.112: the Clipboard feature's Android half.
+         * the Open URL feature's supervisor.
+         *
+         * Provided for the same two reasons as 's notification supervisor:
+         * it needs its own long-lived `SupervisorJob() + Dispatchers.IO` scope
+         * (the poll is tied to a workspace *session*, so a closed Features tab
+         * must not kill it), and it needs the HOST path of the guest spool as a
+         * lambda over [WorkspaceFileManager] so it stays JVM-testable against a
+         * temp folder.
+         */
+        @Provides
+        @Singleton
+        fun provideWorkspaceXdgOpenSupervisor(
+            guestFeatureHost: GuestFeatureHost,
+            urlOpener: UrlOpener,
+            fileManager: WorkspaceFileManager,
+            hostForegroundState: HostForegroundState
+        ): WorkspaceXdgOpenSupervisor = WorkspaceXdgOpenSupervisor(
+            host = guestFeatureHost,
+            opener = urlOpener,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            spoolDirFor = { workspaceId ->
+                java.io.File(
+                    fileManager.getRootfsPath(workspaceId),
+                    XdgOpenProvisioner.SPOOL_RELATIVE_PATH
+                )
+            },
+            foreground = hostForegroundState.isForeground
+        )
+
+        /**
+         * the Clipboard feature's Android half.
          *
          * A provider rather than a `@Binds` because the clip *label* is a
          * constructor parameter: some system UIs surface it ("Copied from …"),
@@ -514,10 +752,10 @@ abstract class AppModule {
             AndroidHostClipboard(application)
 
         /**
-         * §1.112: the Clipboard feature's supervisor.
+         * the Clipboard feature's supervisor.
          *
          * Provided (not constructor-injected) for the same two reasons as
-         * §1.111's notification supervisor: it needs **its own long-lived
+         * 's notification supervisor: it needs **its own long-lived
          * `SupervisorJob() + Dispatchers.IO` scope** (the bridge is tied to a
          * workspace *session*, so a closed Features tab must not kill it, and
          * `RuntimeService.serviceScope` is `Dispatchers.Main` while this is file
@@ -533,7 +771,9 @@ abstract class AppModule {
         fun provideWorkspaceClipboardSupervisor(
             guestFeatureHost: GuestFeatureHost,
             hostClipboard: HostClipboard,
-            fileManager: WorkspaceFileManager
+            fileManager: WorkspaceFileManager,
+            spoolWatcher: SpoolWatcher,
+            hostForegroundState: HostForegroundState
         ): WorkspaceClipboardSupervisor = WorkspaceClipboardSupervisor(
             host = guestFeatureHost,
             clipboard = hostClipboard,
@@ -549,14 +789,16 @@ abstract class AppModule {
                     fileManager.getRootfsPath(workspaceId),
                     ClipboardBridgeProvisioner.IN_FILE_RELATIVE_PATH
                 )
-            }
+            },
+            watcher = spoolWatcher,
+            focus = hostForegroundState.isWindowFocused
         )
 
         /**
-         * §1.113: the Audio feature's supervisor.
+         * the Audio feature's supervisor.
          *
          * Provided (not constructor-injected) for the same two reasons as
-         * §1.111/§1.112: it needs **its own long-lived `SupervisorJob() +
+         * it needs **its own long-lived `SupervisorJob +
          * Dispatchers.IO` scope**, and it needs the HOST path of the guest FIFO
          * as a lambda over [WorkspaceFileManager] so it stays JVM-testable.
          *
@@ -592,9 +834,9 @@ abstract class AppModule {
             }
         )
         /**
-         * §1.142: the Workspace-runtime wake lock (§1.100(5)).
+         * the Workspace-runtime wake lock ((5)).
          *
-         * A provider for the same two reasons as §1.111–§1.113's supervisors: it
+         * A provider for the same two reasons as –'s supervisors: it
          * needs **its own long-lived scope** and it needs an injected clock.
          *
          * The scope must not be `RuntimeService.serviceScope`. That scope is
@@ -604,7 +846,7 @@ abstract class AppModule {
          * then calls `release()`, so it needs no blocking-friendly pool.
          *
          * Singleton because the lock is process-wide by construction
-         * ([WakeLockPolicy] rule 1 — at most one holder, since §3.2 runs exactly
+         * ([WakeLockPolicy] rule 1 — at most one holder, since runs exactly
          * one workspace at a time). Two instances would each track their own
          * holder against one platform lock, so a release by either would drop the
          * other's hold while its bookkeeping still claimed it.
@@ -627,7 +869,7 @@ abstract class AppModule {
          * per-workspace owner of the host `virgl_test_server_android` process.
          *
          * Provided (not constructor-injected) for the same reasons as the
-         * §1.111–§1.113 supervisors: it needs **its own long-lived
+         * supervisors: it needs **its own long-lived
          * `SupervisorJob() + Dispatchers.IO` scope** (the exit watcher is a
          * process-lifetime poll that must survive any screen, and a
          * `RuntimeService.serviceScope` cancel on service destroy must not
@@ -672,14 +914,14 @@ abstract class AppModule {
         ): HostSystemInfoProvider {
             return AndroidHostSystemInfoProvider(
                 // Share the process-wide monitor: Device Info then shows the
-                // same device CPU sample as Activity/Sessions/Task Manager,
-                // instead of advancing a private baseline of its own.
+                // same device CPU sample as Activity/Sessions, instead of
+                // advancing a private baseline of its own.
                 sources = AndroidHostInfoSources(application, deviceCpuMonitor)
             )
         }
 
         /**
-         * Transformation spec §19/§20: the host's live DNS resolver topology,
+         * Transformation spec: the host's live DNS resolver topology,
          * backing `DnsMode.SYSTEM` provisioning. Bound as an interface so the
          * network provisioner stays JVM-testable against a fake.
          */

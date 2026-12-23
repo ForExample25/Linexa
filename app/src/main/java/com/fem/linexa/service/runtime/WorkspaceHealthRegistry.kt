@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Workspace-scoped component-health registry (§6/§29 of the transformation
+ * Workspace-scoped component-health registry (of the transformation
  * spec): the single place where the runtime answers, per workspace, "is every
  * owned component actually ready?" — the observable difference between
  * "running" and "running but degraded".
@@ -39,10 +39,15 @@ import kotlinx.coroutines.flow.asStateFlow
  * [WorkspaceSessionSupervisor] aggregates the snapshot into the workspace's
  * `RuntimeState.Running.health` right after the feature reconcile, and
  * `RuntimeBinder` exposes [observeWorkspace] for the diagnostics surface
- * (§29: the user must not need logcat to learn that ssh failed).
+ * (the user must not need logcat to learn that ssh failed).
  */
 @Singleton
 class WorkspaceHealthRegistry @Inject constructor() {
+
+    companion object {
+        /**  launch-policy diagnostics are published under this component. */
+        const val COMPONENT_LAUNCH_POLICY = "launch-policy"
+    }
 
     /** component → degradation, per workspace. Insertion order preserved. */
     private val _health = MutableStateFlow<Map<String, Map<String, RuntimeDegradation>>>(emptyMap())

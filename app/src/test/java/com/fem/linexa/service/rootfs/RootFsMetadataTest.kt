@@ -10,12 +10,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.118 — the RootFS metadata schema, end to end through the real
+ * the RootFS metadata schema, end to end through the real
  * [RootFsInspector] (snakeyaml → [RootFsMetadataParser] →
  * [RootFsMetadataValidator] → [RootFsDescriptor]).
  *
  * Driving the real inspector rather than the parser in isolation is
- * deliberate: the §1.19/§1.115 failure mode this project keeps hitting is a
+ * deliberate: the failure mode this project keeps hitting is a
  * correct unit that nothing calls correctly, and the two things most likely to
  * break here are the *seam* between the two schemas that share one `linexa:`
  * mapping and the precedence of a declaration over the probe. Both only exist
@@ -165,7 +165,7 @@ class RootFsMetadataTest {
 
     @Test
     fun theConfigParserAloneAcceptsMetadataKeys() {
-        // The regression this guards: before §1.118 the config parser rejected
+        // The regression this guards: before the config parser rejected
         // every unknown key under `linexa:`, so an archive carrying metadata
         // would have failed the import outright at the scan pass.
         val result = WorkspaceConfigParser().parse(
@@ -464,7 +464,7 @@ class RootFsMetadataTest {
 
     @Test
     fun packageManagerCommandsBlockIsRejectedWithAnExplanation() {
-        // §1.118 explicitly refuses per-operation command strings; the error
+        //  explicitly refuses per-operation command strings; the error
         // has to teach, because a tiny_container-style file will carry them.
         val reason = invalidReason(
             """
@@ -587,13 +587,13 @@ class RootFsMetadataTest {
 
     @Test
     fun emptyFileIsRejectedByTheConfigSchemaAsBefore() {
-        // Unchanged §1.26 behaviour — the metadata schema must not have
+        // Unchanged behaviour — the metadata schema must not have
         // loosened it.
         val result = inspector.inspect(ByteArray(0))
         assertTrue(result is RootFsInspector.Result.Invalid)
     }
 
-    // ── §1.120: declared shortcuts ──────────────────────────────────────
+    // declared shortcuts ──────────────────────────────────────
 
     /**
      * A minimal valid declaration plus a `shortcuts:` list built from
@@ -675,7 +675,7 @@ class RootFsMetadataTest {
     @Test
     fun aCommandWithShellOperatorsIsAcceptedBecauseTheUserMustTapItFirst() {
         // The contrast with environment.shell / desktop.session is the whole
-        // §1.120 argument: those become argv tokens in commands the app builds,
+        //  argument: those become argv tokens in commands the app builds,
         // so they are locked down. A shortcut IS a guest shell command the user
         // explicitly taps, exactly like the built-in catalog's
         // `apt update && apt upgrade -y`. Rejecting `&&` here would make the

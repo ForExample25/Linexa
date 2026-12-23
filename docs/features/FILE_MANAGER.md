@@ -25,7 +25,8 @@ In scope:
 - File manager screen, selection, copy/cut/paste, rename, delete, search, sort
 - File creation from templates and folder creation
 - Text editor with syntax highlighting and dirty-state tracking
-- Text import/export and read-only file viewer
+- Binary-safe streaming import/export (multiple files and whole folders)
+- Collision policy, transfer progress/cancellation, read-only viewer
 - SAF document provider (`LinexaDocumentsProvider`)
 - Guest-side file operations (`FileManager`, `WorkspaceFileManagerImpl`)
 
@@ -42,6 +43,9 @@ Out of scope:
 |---|---|
 | `FileManagerScreen` | Compose UI: breadcrumbs, list, create/rename/delete actions, editor and viewer overlays |
 | `FileManagerViewModel` | Navigation state, selection, search/sort, transfer clipboard, import/export, editor state |
+| `FileTransferEngine` | Application-scoped streaming import/export: one transfer at a time, progress, collision policy, cancellation |
+| `WorkspaceBinaryIo` / `WorkspaceBinaryIoImpl` | Byte-oriented rootfs I/O, `/mnt/shared` mapping, free-space and staging sweeps |
+| `AtomicTreeWriter` | Confined staging file, fsync, atomic rename, stale-temp sweep |
 | `FileManager` / `WorkspaceFileManagerImpl` | One-shot guest commands for list/read/write/create/delete/rename/copy/stat |
 | `WorkspaceFileManager` | RootFS path resolution, storage measurement, and guest filesystem helpers |
 | `LinexaDocumentsProvider` | SAF `DocumentsProvider` for installed workspace rootfs trees and the shared mount |
@@ -57,7 +61,7 @@ and installer; it is exposed to the domain through narrow interfaces such as
 When the workspace rootfs is known and the path is not under a PRoot bind
 mount, `listFiles` reads the directory directly from the host rootfs through
 `HostFileAccess` and returns sorted entries with metadata. This avoids a PRoot
-launch per navigation (F-003 / ADR-19).
+launch per navigation (ADR-19).
 
 Otherwise it runs `LC_ALL=C ls -lA -- '<path>'` in the guest and parses the
 result with `LsLongFormatParser`. Paths are single-quoted and passed after
@@ -65,13 +69,16 @@ result with `LsLongFormatParser`. Paths are single-quoted and passed after
 returns `FileOpResult.Failure` with the guest's own error text rather than an
 empty list.
 
-The host fast path covers `list`, `read`, `stat`, `exists` and regular-file
-`size` only. It resolves guest paths component-by-component with `NOFOLLOW`:
+The `FileManager` host fast path covers `list`, `read`, `stat`, `exists` and
+regular-file `size` only; binary transfer and SAF writes use
+`WorkspaceBinaryIo`/`AtomicTreeWriter` under the same containment rules. The
+fast path resolves guest paths component-by-component with `NOFOLLOW`:
 an absolute symlink target is re-anchored at the rootfs, a relative target is
 resolved in the same stack, `..` never climbs above `/`, and expansion is
 bounded at 40 hops. A cycle, a relative input path, an unknown rootfs, or any
-path under a bind mount falls back to the guest. Mutations never use the host
-path.
+path under a bind mount falls back to the guest. `FileManager` mutation
+methods never use the host path; the separate binary/SAF write paths apply the
+same containment and symlink rules.
 
 Bind-mounted guest prefixes are excluded because their host directory is not
 what PRoot shows the guest: `/dev`, `/proc`, `/sys`, `/run`, `/mnt/shared`,
@@ -118,10 +125,34 @@ file's editor or reopen a closed one.
 
 ### 3.4 Import, export, viewing
 
-Text import is capped at `MAX_IMPORT_BYTES` (512 KiB), rejects NUL-containing
-content, and writes through the same heredoc path. Export uses the SAF create
-flow. The read-only viewer is used for content that is too large to edit or is
-detected as binary; editing eligibility is otherwise based on the file type.
+Import and export run through the application-scoped `FileTransferEngine`
+(`service/transfer/`), not the ViewModel. The engine accepts any `content://`
+URI from `OpenMultipleDocuments`, or a tree walked from `OpenDocumentTree`,
+and copies with a fixed 64 KiB buffer. Unknown provider sizes, zero-byte
+files, NUL-containing payloads and arbitrary binary data are supported; no
+payload byte is ever decoded as text or placed in a shell argument.
+
+Writes are staged in the destination directory by `AtomicTreeWriter`
+(`core/filesystem/`): the stream is flushed and `fsync`ed, the destination is
+re-resolved through `RootfsPathGuard`, and the staging file is atomically
+renamed over the target. Failure or cancellation deletes the staging file, so
+the destination is either untouched or complete. Stale
+`.linexa-import-<uuid>.tmp` files are swept from the destination and from each
+imported folder; SAF listings hide them.
+
+Collisions are explicit (`REPLACE`, `KEEP_BOTH`, `SKIP`) and apply to the
+whole batch. A same-name race fails that item instead of overwriting it; a
+`KEEP_BOTH` result is reported, and skipped files are counted separately from
+imported and failed ones. The transfer card shows the current file, bytes,
+speed, completed/failed/skipped counts, and a cancel action. A failed or
+cancelled SAF export deletes the destination document (or truncates it when
+the provider refuses deletion) so an incomplete export never appears as an
+empty success.
+
+The viewer classifies by extension before reading. Text is size-capped,
+images are downsampled from a stream, and audio, video, PDF, archives,
+executables and unknown binaries get an information screen rather than a
+decoded-text view.
 
 ### 3.5 SAF document provider
 
@@ -137,11 +168,23 @@ paths, and no empty segments. Every resolved `File` is checked canonically
 against its root before use, and create/rename names are validated before any
 filesystem call.
 
-Mutations are refused while the workspace runtime is `Starting`, `Running`, or
-`Stopping` (`WorkspaceMutationPolicy`). This prevents writes racing a live
-guest that may have the same files open or cached. The rootfs root itself is
-never mutable through SAF, and the `Public` root stays writable because it is
-the shared mount rather than workspace state.
+Every mutation goes through `WorkspaceMutationPolicy`. While a workspace is
+`Starting`, `Running` or `Stopping`, user data (`/home`, `/root`, `/tmp`,
+`/var/tmp`, `/mnt/shared`) remains writable, because the rootfs integrity
+classifier does not verify those subtrees live and PRoot maps app-owned files
+to the guest identity. `SYSTEM` paths and every PRoot bind-mount prefix are
+refused while running. The rootfs root itself is never deletable or renameable
+through SAF; creating directly in it is allowed only while stopped. The
+`Public` root stays writable because it is the shared mount rather than
+workspace state. Liveness and bind-mount lookup failures fail closed.
+
+Writable documents are staged by `AtomicDocumentWriteSession`. The final name
+is installed only on a clean release with no callback I/O error; a failed
+write discards the staging file. Staging names are hidden from listings,
+refused as create/rename names, and stale ones are swept while listing.
+Document flags (`DIR_SUPPORTS_CREATE`, `SUPPORTS_WRITE/DELETE/RENAME`) are
+computed from the same policy, so a destination the provider would refuse is
+not advertised as writable.
 
 ### 3.6 Create menu
 
@@ -155,16 +198,20 @@ the menu is open.
 
 ## 4. Limitations
 
-- **Guest-write size ceiling.** A write travels through `sh -c` as one argv
-  element, heredoc included. The kernel limits a single argument to roughly
-  128 KiB (`MAX_ARG_STRLEN`), so larger editor buffers fail at exec with
-  `E2BIG`. The UI reports the failure; it never truncates silently. The editor
-  and import caps (512 KiB) are above this kernel limit, so very large text
-  files can still hit it.
-- **Text-only writes.** The guest write path is a shell heredoc. Binary
-  content is not editable or importable; import rejects NUL bytes.
-- **UTF-8 decoding.** Reads are decoded as UTF-8 host-side. Files in other
-  encodings may not round-trip.
+- **Editor write size ceiling.** A text-editor save still travels through
+  `sh -c` as one argv element, heredoc included. The kernel limits a single
+  argument to roughly 128 KiB (`MAX_ARG_STRLEN`), so very large editor buffers
+  fail at exec with `E2BIG`. The UI reports the failure; it never truncates
+  silently. This ceiling applies to `FileManager.writeFile` only — binary
+  imports and exports stream through `WorkspaceBinaryIo` and are not capped by
+  it.
+- **Process death during a transfer.** The engine is application-scoped but
+  not a foreground service, so Android may kill a long transfer when the
+  process is backgrounded. The destination is untouched in that case; the
+  staging file is reclaimed by the next import sweep (or a SAF listing).
+- **UTF-8 decoding for text.** Editor and text-viewer reads are decoded as
+  UTF-8 host-side, so files in other encodings may not round-trip. Binary
+  import/export and the image preview path do not decode payload bytes.
 - **Android storage browsing.** Shared-storage access depends on the SAF tree
   grant the user selected; without it only app-private locations are visible.
   The overview's all-files path (`MANAGE_EXTERNAL_STORAGE`) exists only on

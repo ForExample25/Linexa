@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.142 — [WorkspaceWakeLockManager] lifecycle tests.
+ * [WorkspaceWakeLockManager] lifecycle tests.
  *
  * Every case answers one question: **after path X, is the platform lock still
  * held?** That is the only failure mode of a wake lock that matters, and it is
@@ -145,7 +145,7 @@ class WorkspaceWakeLockManagerTest {
         manager.releaseFor("ws-b")
 
         // Scoped on purpose: a teardown reaching past its own workspace is the
-        // cross-talk §1.98/§1.100 spent two records removing.
+        // cross-talk spent two records removing.
         assertTrue("ws-b's teardown must not drop ws-a's hold", lock.isHeld())
         assertTrue(manager.isHeldBy("ws-a"))
     }

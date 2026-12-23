@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * LINEXA-PERF-002: [RootTreePartition] must be a drop-in for the previous
+ * [RootTreePartition] must be a drop-in for the previous
  * `ProcessTree.descendantsOf` + filter pair. These tests pin that equivalence
  * on the cases the process table actually produces (several terminals sharing
  * one workspace root, an orphan reparented to init, a corrupted cycle, a root

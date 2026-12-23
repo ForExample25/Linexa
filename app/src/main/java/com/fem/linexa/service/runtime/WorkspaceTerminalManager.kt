@@ -2,10 +2,16 @@ package com.fem.linexa.service.runtime
 
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID
+import com.fem.linexa.domain.runtime.GlobalTerminalLimitReachedException
 import com.fem.linexa.domain.runtime.TerminalExitDescription
+import com.fem.linexa.domain.runtime.TerminalLimitReachedException
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.runtime.TerminalState
+import com.fem.linexa.domain.runtime.WorkspaceNotRunningException
+import com.fem.linexa.domain.settings.SettingsRepository
 import com.fem.linexa.service.runtime.container.ContainerRuntime
 import com.fem.linexa.service.runtime.container.RecoverySweepReport
+import com.fem.linexa.service.runtime.container.ShutdownIncompleteException
 import com.fem.linexa.service.runtime.pty.PtySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -14,23 +20,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.97/W2 — runtime-owned per-terminal bookkeeping for a Workspace, layered
+ * runtime-owned per-terminal bookkeeping for a Workspace, layered
  * above [ContainerRuntime] (which keeps all proot/pty execution — this class
  * never launches a process itself).
  *
- * Owns `Map<workspaceId, Map<terminalId, TerminalSession>>` (audit §5.2/§5.3):
+ * Owns `Map<workspaceId, Map<terminalId, TerminalSession>>` (audit):
  * one [TerminalSession] per open terminal, a [TerminalState] per terminal
  * (`Starting`/`Running`/`Stopping`/`Stopped`/`Error`) observable through
  * [terminalStates], per-terminal lifecycle isolation ([closeTerminal] tears
@@ -39,12 +49,41 @@ import javax.inject.Singleton
  * delegates the workspace-level teardown (tmux hygiene + guest daemons) to
  * [ContainerRuntime.closeWorkspaceSessions].
  *
- * Terminal ids follow audit §9.1: charset `[A-Za-z0-9_-]`, per-workspace
- * unique, allocated monotonically via [nextTerminalId] (first = [DEFAULT_TERMINAL_ID]),
- * never reused after close within a workspace session (the per-workspace
- * counter is reset only when the workspace closes). W2 keeps the current
- * single-terminal path: [RuntimeService] opens [DEFAULT_TERMINAL_ID] through
- * this manager, so behavior is identical to pre-W2.
+ * Terminal ids follow audit: charset `[A-Za-z0-9_-]`, per-workspace
+ * unique, allocated monotonically (first = [DEFAULT_TERMINAL_ID]), never reused
+ * after close within a workspace session (the per-workspace counter is reset
+ * only when the workspace closes).
+ *
+ * ## Part 15–17 (optional, bounded terminals)
+ *
+ * **A Workspace session and its terminals have independent lifecycles.** The
+ * session is begun explicitly ([beginWorkspaceSession], called by
+ * [RuntimeLifecycleManager.requestStart]) and ended explicitly
+ * ([closeWorkspace]). Starting a Workspace opens **no** terminal; a terminal
+ * exists only because somebody asked for one ([openNewTerminal]) and goes away
+ * only because somebody closed it or its shell exited. Closing or losing the
+ * last terminal leaves zero terminals — the former never-zero-terminals
+ * replacement is gone, and no hidden/dummy shell stands in for it.
+ *
+ * **Per-Workspace limit + global ceiling.** At most
+ * [maxTerminalsPerWorkspace] terminal *slots* exist per Workspace — a
+ * [SettingsRepository]-backed value (default
+ * [TerminalLimits.DEFAULT_PER_WORKSPACE], clamped 3..8) read at check time, so
+ * changing the setting applies to the next open without restarting anything.
+ * Independently, at most [TerminalLimits.GLOBAL_CEILING] slots may be occupied
+ * across **all** workspaces; multiple workspaces must not multiply the
+ * OS-level cost.
+ *
+ * A slot is any id present in [terminalStates] — [TerminalState.Starting] (an
+ * in-flight create *is* its reservation), Running, Stopping (still closing) and
+ * Error (dead but not yet closed). Both checks and the `Starting` registration
+ * happen inside one critical section on [mutex], so N concurrent creates can
+ * never pass either check together. A slot is released only when the
+ * terminal's state entry is removed: after a completed close, after a clean
+ * exit, or after a failed/cancelled create. There is no queue — an over-limit
+ * request is rejected immediately with [TerminalLimitReachedException]
+ * (workspace) or [GlobalTerminalLimitReachedException] (all workspaces) before
+ * any PTY exists.
  *
  * Exit observation: the manager launches one observer per terminal that awaits
  * [PtySession.awaitExit] and transitions the terminal to [TerminalState.Error]
@@ -53,15 +92,19 @@ import javax.inject.Singleton
  * close cancels the observer *before* destroying the pty, so a requested close
  * can never be misread as an unexpected death. Observers only ever update
  * terminal state — the workspace-level [com.fem.linexa.domain.runtime.RuntimeState]
- * stays with [SessionManager] (§1.16 / audit §9.2).
+ * stays with [SessionManager] (/ audit).
  */
 @Singleton
 class WorkspaceTerminalManager @Inject constructor(
     private val containerRuntime: ContainerRuntime,
-    private val runtimeTrace: RuntimeTrace
+    private val runtimeTrace: RuntimeTrace,
+    private val settingsRepository: SettingsRepository
 ) {
 
     private val mutex = Mutex()
+
+    /** Clock for exit classification; replaceable in tests (not injected: Hilt cannot provide it). */
+    internal var nowProvider: () -> Instant = { Instant.now() }
 
     /** workspaceId → terminalId → live session record. Only mutated under [mutex]. */
     private val _terminalSessions = MutableStateFlow<Map<String, Map<String, TerminalSession>>>(emptyMap())
@@ -70,7 +113,7 @@ class WorkspaceTerminalManager @Inject constructor(
     private val _terminalStates = MutableStateFlow<Map<String, Map<String, TerminalState>>>(emptyMap())
 
     /**
-     * §1.103 — workspaceId → terminalId of the most recently *viewed*
+     * workspaceId → terminalId of the most recently *viewed*
      * terminal, kept so the runtime notification's Open action can restore
      * the last-active session. Set by [openTerminal] (a freshly opened
      * terminal is the active one) and [markTerminalActive] (the Terminal
@@ -84,35 +127,33 @@ class WorkspaceTerminalManager @Inject constructor(
     /** Per-terminal exit observers, cancelled on intentional close. Under [mutex]. */
     private val observers = mutableMapOf<String, MutableMap<String, Job>>()
 
-    /** Per-workspace monotonic id counter (§9.1). Under [mutex]. Reset on workspace close. */
+    /** Per-workspace monotonic id counter. Under [mutex]. Reset on workspace close. */
     private val nextTerminalCounters = mutableMapOf<String, Int>()
 
     /**
-     * §9.1 — every terminal id that has been opened during the workspace's
+     * every terminal id that has been opened during the workspace's
      * current session, including already-closed ones. [nextTerminalId] skips
      * these, which is what makes "never reused after close" hold even for
      * terminals opened with an explicit id (which leave the counter untouched —
      * the launch path and every test that opens a specific id). Without it,
-     * closing a workspace's only terminal freed its id again and the §1.106
-     * replacement was handed back the id it had just closed. Cleared with the
+     * closing a workspace's only terminal freed its id again and the next
+     * allocation was handed back the id it had just closed. Cleared with the
      * rest of the session state on [closeWorkspace]. Under [mutex].
      */
     private val usedTerminalIds = mutableMapOf<String, MutableSet<String>>()
 
     /**
-     * §1.106 — the rootfs path each workspace's terminals were opened with,
-     * remembered so [ensureTerminalPresence] can open a replacement terminal
-     * without the caller having to supply it again (the "a Running Workspace
-     * never has zero terminal sessions" invariant is enforced here, where
-     * every close funnels through, not at a UI call site). Recorded when a
-     * terminal is registered, dropped on [closeWorkspace]. Under [mutex].
+     * The rootfs path each workspace's terminals were opened with, remembered
+     * so [restartTerminal] can re-open an errored terminal under the same id
+     * without the caller supplying it again. Recorded when a terminal is
+     * registered, dropped on [closeWorkspace]. Under [mutex].
+     *
+     * (Until Part 15 this also fed the never-zero-terminals replacement
+     * open; that rule no longer exists.)
      *
      * The shell is not remembered because it is not this layer's to know:
      * [ContainerRuntime.openTerminal] resolves the launch shell itself from the
-     * rootfs + `config.yaml` (`PRootContainerRuntime.resolveLaunchShell`), so
-     * the replacement resolves exactly like the terminal it replaces. §17.1
-     * removed the vestigial `shellPath` parameter that made this read as a
-     * deliberate omission rather than the only possibility.
+     * rootfs + `config.yaml` (`PRootContainerRuntime.resolveLaunchShell`).
      */
     private val rootfsPaths = mutableMapOf<String, String>()
 
@@ -130,39 +171,70 @@ class WorkspaceTerminalManager @Inject constructor(
     private val rootTerminals = mutableMapOf<String, MutableSet<String>>()
 
     /**
-     * §1.106 — workspaces whose session is currently live (at least one
-     * terminal was successfully opened and no [closeWorkspace] has run since).
-     * This is NOT a third state machine: it is the "is this workspace session
-     * still ours to keep terminals in" predicate that gates the
-     * never-zero-terminals replacement, so a close that races a teardown can
-     * never resurrect a terminal in a workspace that is going away. Under
-     * [mutex].
+     * Workspaces whose *runtime session* is live: [beginWorkspaceSession] (or a
+     * trusted direct [openTerminal]) ran and no [closeWorkspace] has run since.
+     *
+     * This is the runtime-level "this Workspace is running" identity that
+     * replaced "the last-active terminal's PTY is alive" (Part 16.1): it does
+     * not depend on any terminal existing. It is NOT a third state machine —
+     * the workspace [com.fem.linexa.domain.runtime.RuntimeState] stays in
+     * [SessionManager] — it is the predicate that decides whether a terminal
+     * may still be created in a workspace, so a create racing a teardown can
+     * never resurrect a terminal in a workspace that is going away.
+     *
+     * Mutated only under [mutex]; a concurrent set because
+     * [isWorkspaceSessionLive] is read without the lock by the (non-suspending)
+     * re-entrancy predicate of [RuntimeLifecycleManager].
      */
-    private val liveWorkspaces = mutableSetOf<String>()
+    private val liveWorkspaces: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * workspaces whose teardown has been requested and not yet
+     * confirmed. Live terminals/session bookkeeping stays in place until
+     * [ContainerRuntime.closeWorkspaceSessions] confirms the whole tree is
+     * gone; while this gate is set, new/refresh opens are refused so a create
+     * cannot resurrect a terminal in a workspace that is going away. Retained
+     * on failed/unconfirmed teardown so the close can be retried, and cleared
+     * only in the confirmed-success bookkeeping block.
+     */
+    private val stoppingWorkspaces: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
+     * Monotonic per-workspace session epoch, bumped by every [beginWorkspaceSession].
+     * A create request captures it ([sessionEpoch]) before it suspends and
+     * passes it back to [openNewTerminal]; if the workspace was stopped and
+     * restarted in between, the epochs differ and the stale request is refused
+     * instead of silently creating a terminal in the replacement session.
+     * Never reset (survives [closeWorkspace]) so a stale value can never match
+     * a later session. Written only under [mutex].
+     */
+    private val sessionEpochs = ConcurrentHashMap<String, Long>()
 
     /**
      * Terminals closed while their open was still in flight (record-less, still
      * [TerminalState.Starting]). A late-arriving open consults this and destroys
      * the pty it just created instead of registering it in a closed workspace
-     * (close-race hygiene — audit §11 matrix). Persists until that id is next
+     * (close-race hygiene — audit matrix). Persists until that id is next
      * opened, so an in-flight open can never leak a terminal into a closed
      * workspace.
      */
     private val closedDuringStart = mutableSetOf<Pair<String, String>>()
 
     /**
-     * §1.97/PT0 — the workspace-level "session over" signal, decoupled from any
+     * the workspace-level "session over" signal, decoupled from any
      * one terminal's pty. Completes with `null` when the workspace is closed
      * intentionally ([closeWorkspace] / teardown — stop/close/leave/restart/
      * gate eviction) — that is its ONLY completion. NO terminal exit completes
-     * it — not the anchor terminal (T0) exiting on its own, not a sibling
-     * exiting, not [closeTerminal] — so the workspace runtime and every sibling
-     * terminal outlive any individual terminal (terminal lifecycle ≠ workspace
-     * lifecycle). Under [mutex]; ONE deferred per session. It is never removed
-     * on completion — a completed signal is kept so any (even late)
-     * [awaitSessionEnd] waiter observes the ended session instead of minting a
-     * fresh never-completing one — and it is replaced with a fresh uncompleted
-     * deferred when the NEXT session's T0 opens ([openTerminal]).
+     * it — not any terminal exiting on its own, not [closeTerminal] — so the
+     * workspace runtime and every sibling terminal outlive any individual
+     * terminal (terminal lifecycle ≠ workspace lifecycle). Under [mutex]; ONE
+     * deferred per session. It is never removed on completion — a completed
+     * signal is kept so any (even late) [awaitSessionEnd] waiter observes the
+     * ended session instead of minting a fresh never-completing one — and it is
+     * replaced with a fresh uncompleted deferred when the NEXT session begins
+     * ([beginWorkspaceSession]). Opening a terminal no longer creates or
+     * replaces it: with optional terminals, "the first terminal opened" is not
+     * a session boundary.
      */
     private val workspaceEnd = mutableMapOf<String, CompletableDeferred<Int?>>()
 
@@ -197,7 +269,7 @@ class WorkspaceTerminalManager @Inject constructor(
     val lastActiveTerminals: StateFlow<Map<String, String>> = _lastActiveTerminals.asStateFlow()
 
     /**
-     * §1.97/W5 — the startup recovery sweep entry (audit §13): called once per
+     * the startup recovery sweep entry (audit): called once per
      * fresh process, on first bind, BEFORE any workspace opens. Scans for
      * stale per-workspace runtime scratch (PROOT_TMP_DIR scopes, tmux sockets)
      * left by a process that died abnormally and releases it — the runtime
@@ -218,24 +290,115 @@ class WorkspaceTerminalManager @Inject constructor(
     }
 
     /**
-     * §9.1: next terminal id for [workspaceId], allocated monotonically within
+     * Begin [workspaceId]'s runtime session — the explicit, terminal-independent
+     * "this Workspace is now running" marker (Part 16.1). Called by
+     * [RuntimeLifecycleManager.requestStart] under its transition mutex after
+     * the gate is taken and **instead of** the old unconditional "open T0".
+     *
+     * Idempotent for an already-live session (no epoch bump, no new end
+     * signal). For a new session it (a) installs a fresh, uncompleted
+     * [workspaceEnd] signal so [awaitSessionEnd] blocks until the *next*
+     * explicit teardown rather than returning the previous session's completed
+     * signal, (b) bumps the session epoch so create requests issued against an
+     * earlier session are refused, and (c) marks the session live so terminals
+     * may be created.
+     *
+     * Opens no PTY, spawns no process and allocates no terminal id.
+     */
+    suspend fun beginWorkspaceSession(workspaceId: String): Long = mutex.withLock {
+        beginSessionLocked(workspaceId)
+    }
+
+    private fun beginSessionLocked(workspaceId: String): Long {
+        val existing = workspaceEnd[workspaceId]
+        if (workspaceId in liveWorkspaces && existing != null && !existing.isCompleted) {
+            return sessionEpochs[workspaceId] ?: 0L
+        }
+        if (existing == null || existing.isCompleted) {
+            workspaceEnd[workspaceId] = CompletableDeferred()
+        }
+        liveWorkspaces += workspaceId
+        val epoch = (sessionEpochs[workspaceId] ?: 0L) + 1L
+        sessionEpochs[workspaceId] = epoch
+        Logger.i(TAG, "beginWorkspaceSession $workspaceId epoch=$epoch (no terminal opened)")
+        runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.beginWorkspaceSession epoch=$epoch")
+        return epoch
+    }
+
+    /**
+     * Whether [workspaceId] has a live runtime session in this manager — the
+     * terminal-independent re-entrancy evidence for
+     * [RuntimeLifecycleManager.requestStart]. True from [beginWorkspaceSession]
+     * until [closeWorkspace], with or without any terminal. Lock-free read.
+     */
+    fun isWorkspaceSessionLive(workspaceId: String): Boolean = workspaceId in liveWorkspaces
+
+    /**
+     * The workspace's current session epoch (0 when it never had a session).
+     * Capture this *before* suspending and hand it to [openNewTerminal] so a
+     * create that outlives a stop/start cycle is rejected as stale.
+     */
+    fun sessionEpoch(workspaceId: String): Long = sessionEpochs[workspaceId] ?: 0L
+
+    /**
+     * How many terminal slots [workspaceId] currently occupies — every id in
+     * [terminalStates] (starting, running, stopping, errored). This is exactly
+     * the quantity the limit is enforced against; the UI mirrors it.
+     */
+    fun terminalCount(workspaceId: String): Int =
+        (_terminalStates.value[workspaceId].orEmpty().keys + _terminalSessions.value[workspaceId].orEmpty().keys).size
+
+    /**
+     * The per-workspace terminal cap **right now**. Reads the settings-backed
+     * value synchronously (in-memory, no disk I/O) and clamps defensively, so a
+     * setting changed while terminals are open applies to the next create.
+     */
+    val maxTerminalsPerWorkspace: Int
+        get() = TerminalLimits.clampPerWorkspace(settingsRepository.currentTerminalLimit())
+
+    /** The setting as a flow, so UI mirrors update without recreating anything. */
+    val terminalLimit: Flow<Int> =
+        settingsRepository.observeTerminalLimit().map { TerminalLimits.clampPerWorkspace(it) }
+
+    /** The fixed all-workspace ceiling the runtime enforces alongside the setting. */
+    val globalTerminalLimit: Int get() = TerminalLimits.GLOBAL_CEILING
+
+    /**
+     * Terminal slots occupied across every workspace — the quantity the global
+     * ceiling is enforced against. Reads immutable StateFlow snapshots; called
+     * under [mutex] by the capacity check and lock-free by diagnostics/tests.
+     */
+    fun globalTerminalCount(): Int = totalOccupiedLocked()
+
+    private fun totalOccupiedLocked(): Int {
+        val workspaceIds = _terminalStates.value.keys + _terminalSessions.value.keys
+        return workspaceIds.sumOf { workspaceId ->
+            (_terminalStates.value[workspaceId].orEmpty().keys +
+                _terminalSessions.value[workspaceId].orEmpty().keys).size
+        }
+    }
+
+    /**
+     * next terminal id for [workspaceId], allocated monotonically within
      * the workspace session (first = `"T0"`), never reused after close. Resets
      * when the workspace closes, so a fresh workspace session starts at `"T0"`.
      *
-     * The launch path ([RuntimeLifecycleManager.requestStart])
-     * allocates the workspace's first terminal ("T0") through this counter, so
-     * "T0" is a real allocator allocation. As defense-in-depth, ids already in
-     * use for the workspace are skipped and the counter advanced past them:
-     * a terminal opened out-of-band (an explicit id, not via this allocator —
-     * the W6 device bug opened the live launch "T0" again and the
-     * replace-on-open path destroyed it, SIGKILL -9 → Error → whole workspace
-     * torn down) can never be handed out again. A used id stays out of the
-     * allocator for the rest of the workspace session (§9.1
-     * never-reuse-after-close) — [usedTerminalIds] remembers already-closed
-     * ids too, so a close (including the §1.106 replacement path) can never
-     * hand back the id it just closed.
+     * Part 15: nothing allocates "T0" at launch any more — the first id is
+     * handed to whichever terminal the user opens first. Ids already in use
+     * for the workspace are skipped and the counter advanced past them, and a
+     * used id stays out of the allocator for the rest of the workspace session
+     * ([usedTerminalIds] remembers already-closed ids too).
+     *
+     * Production create paths use [openNewTerminal], which allocates *inside*
+     * the same critical section as the limit check so a rejected request does
+     * not burn an id; this standalone allocator remains for trusted callers
+     * and tests that open a specific id through [openTerminal].
      */
     suspend fun nextTerminalId(workspaceId: String): String = mutex.withLock {
+        allocateTerminalIdLocked(workspaceId)
+    }
+
+    private fun allocateTerminalIdLocked(workspaceId: String): String {
         val inUse = _terminalSessions.value[workspaceId].orEmpty().keys +
             _terminalStates.value[workspaceId].orEmpty().keys +
             usedTerminalIds[workspaceId].orEmpty()
@@ -244,72 +407,252 @@ class WorkspaceTerminalManager @Inject constructor(
             n++
         }
         nextTerminalCounters[workspaceId] = n + 1
-        "T$n"
+        return "T$n"
     }
 
     /**
-     * Open a terminal inside [rootfsPath]. Delegates the actual proot/pty
-     * launch to [ContainerRuntime.openTerminal]; returns the live [PtySession]
-     * so the caller (RuntimeService's existing single-terminal path) keeps
-     * working unchanged. State sequence: [TerminalState.Starting] (before
-     * launch) → [TerminalState.Running] (pty alive). Reopening the same
-     * (workspaceId, terminalId) replaces the previous session (W1
-     * replace-on-open semantics).
+     * Create a brand-new terminal for the user — the one production create
+     * path (Terminal screen, App launcher, shortcut cards, Root Shell).
      *
-     * §17.1: there is no `shellPath` parameter. This function used to declare
-     * one, defaulting to `/bin/bash`, and forward it to a runtime that ignored
-     * it — see [ContainerRuntime.openTerminal] for why resolution belongs
-     * there and why the parameter was removed rather than honoured. Every
-     * caller already relied on that resolution, including
-     * [ensureTerminalPresence]'s replacement open (see [rootfsPaths]).
+     * Everything that must be atomic is done in ONE critical section on
+     * [mutex] before any PTY exists, in this order: the session is live → the
+     * request is not from an earlier session ([expectedEpoch]) → a slot is
+     * free → an id is allocated → the slot is claimed by registering
+     * [TerminalState.Starting]. Only then is the (slow, unlocked) container
+     * launch run. Consequently:
+     *
+     * - N concurrent calls can never exceed the limit — each sees the others'
+     *   `Starting` entries (no queue; the over-limit call fails at once);
+     * - a rejected call allocates no id and starts no process;
+     * - a failed or cancelled launch removes its `Starting` entry in a
+     *   `finally`-equivalent, so the slot is released exactly when the attempt
+     *   is truly over. Unlike a restart, a failed *create* leaves no Error
+     *   terminal behind: the user asked for a new terminal, did not get one, and
+     *   is told why by the exception, while the previous sessions are untouched;
+     * - a [closeWorkspace] that lands mid-launch tombstones the id, so the late
+     *   PTY is destroyed instead of registered in a closed workspace.
+     *
+     * @return the new terminal's id.
+     * @throws WorkspaceNotRunningException the workspace has no live session, or
+     *   [expectedEpoch] is from an earlier session.
+     * @throws TerminalLimitReachedException the workspace already holds its
+     *   configured maximum number of terminal slots.
+     * @throws GlobalTerminalLimitReachedException all workspaces together hold
+     *   [TerminalLimits.GLOBAL_CEILING] slots (this workspace may still have
+     *   room under its own setting).
+     */
+    suspend fun openNewTerminal(
+        workspaceId: String,
+        rootfsPath: String,
+        asRoot: Boolean = false,
+        expectedEpoch: Long? = null,
+        persistenceRequest: Boolean = false
+    ): String {
+        val terminalId = mutex.withLock {
+            if (workspaceId in stoppingWorkspaces) {
+                runtimeTrace.record(workspaceId, "openNewTerminal REJECTED: workspace teardown is stopping")
+                throw WorkspaceNotRunningException(workspaceId, "The workspace is stopping.")
+            }
+            if (workspaceId !in liveWorkspaces) {
+                runtimeTrace.record(workspaceId, "openNewTerminal REJECTED: workspace session is not live")
+                throw WorkspaceNotRunningException(workspaceId)
+            }
+            if (expectedEpoch != null && expectedEpoch != (sessionEpochs[workspaceId] ?: 0L)) {
+                runtimeTrace.record(workspaceId, "openNewTerminal REJECTED: stale request (epoch $expectedEpoch)")
+                throw WorkspaceNotRunningException(
+                    workspaceId,
+                    "This request belongs to an earlier session of the workspace."
+                )
+            }
+            checkCapacityLocked(workspaceId, terminalId = null)
+            val id = allocateTerminalIdLocked(workspaceId)
+            claimSlotLocked(workspaceId, id, asRoot)
+            id
+        }
+        launchClaimedTerminal(
+            workspaceId,
+            rootfsPath,
+            terminalId,
+            asRoot,
+            removeFailedSlot = true,
+            persistenceRequest = persistenceRequest
+        )
+        return terminalId
+    }
+
+    /**
+     * Open a terminal under an explicit [terminalId] — the **trusted primitive**
+     * (restart of an errored terminal, tests, direct runtime callers). User-facing
+     * creation must use [openNewTerminal]; this one deliberately keeps the
+     * historical semantics so [restartTerminal] still preserves window identity:
+     *
+     * - reopening an id that already holds a slot replaces its session in place
+     *   (W1 replace-on-open) and does not count as an additional terminal;
+     * - a launch failure leaves the terminal in [TerminalState.Error] (a
+     *   restartable card), not removed;
+     * - if the workspace has no session yet it is begun implicitly. It never
+     *   revives a session that [closeWorkspace] ended *unless* nothing begins
+     *   one explicitly — which is why production never calls it for creation.
+     *
+     * The per-workspace setting and the global ceiling apply here too (a *new*
+     * id beyond either is rejected before launch).
+     *
+     * State sequence: [TerminalState.Starting] → [TerminalState.Running].
      */
     suspend fun openTerminal(
         workspaceId: String,
         rootfsPath: String,
         terminalId: String = DEFAULT_TERMINAL_ID,
-        asRoot: Boolean = false
+        asRoot: Boolean = false,
+        persistenceRequest: Boolean = false
     ): PtySession {
         require(isValidTerminalId(terminalId)) {
             "invalid terminal id '$terminalId' (§9.1: [A-Za-z0-9_-])"
         }
         mutex.withLock {
-            // A fresh open supersedes a prior close of this id.
-            closedDuringStart.remove(workspaceId to terminalId)
-            // Finding 011: remember elevation from the attempt itself, so a
-            // root shell that fails before registration can be restarted as
-            // root. A later non-root open of the same id clears it.
-            if (asRoot) {
-                rootTerminals.getOrPut(workspaceId) { mutableSetOf() } += terminalId
-            } else {
-                rootTerminals[workspaceId]?.remove(terminalId)
+            if (workspaceId in stoppingWorkspaces) {
+                runtimeTrace.record(workspaceId, "openTerminal REJECTED: workspace teardown is stopping")
+                throw WorkspaceNotRunningException(workspaceId, "The workspace is stopping.")
             }
-            // Replacing an existing terminal: drop its record + cancel its
-            // observer so the old pty's exit can't transition state after the
-            // replacement. ContainerRuntime.openTerminal destroys the old pty.
-            cancelObserverLocked(workspaceId, terminalId)
-            removeSessionLocked(workspaceId, terminalId)
-            setStateLocked(workspaceId, terminalId, TerminalState.Starting)
-            Logger.i(TAG, "openTerminal $workspaceId/$terminalId → Starting")
-            runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.openTerminal ENTER terminalId=$terminalId")
+            if (workspaceId !in liveWorkspaces) beginSessionLocked(workspaceId)
+            checkCapacityLocked(workspaceId, terminalId)
+            // A fresh open supersedes a prior close of this id.
+            claimSlotLocked(workspaceId, terminalId, asRoot)
         }
+        return launchClaimedTerminal(
+            workspaceId,
+            rootfsPath,
+            terminalId,
+            asRoot,
+            removeFailedSlot = false,
+            persistenceRequest = persistenceRequest
+        )
+    }
 
+    /**
+     * Enforces both budgets under [mutex], in order:
+     *
+     *  1. a replace-on-open ([terminalId] already holds a slot) is always
+     *     allowed and consumes no new slot — restart must not need a spare;
+     *  2. the workspace's settings-backed cap;
+     *  3. [TerminalLimits.GLOBAL_CEILING] across every workspace.
+     *
+     * The workspace check comes first because it is the more specific advice
+     * ("close a terminal here"); the global error is only surfaced when this
+     * workspace still has room. Caller must hold [mutex].
+     */
+    private fun checkCapacityLocked(workspaceId: String, terminalId: String?) {
+        val occupied = _terminalStates.value[workspaceId].orEmpty().keys +
+            _terminalSessions.value[workspaceId].orEmpty().keys
+        if (terminalId != null && terminalId in occupied) return
+        val limit = maxTerminalsPerWorkspace
+        if (occupied.size >= limit) {
+            Logger.w(TAG, "terminal limit reached for $workspaceId (${occupied.size}/$limit): $occupied")
+            runtimeTrace.record(workspaceId, "terminal open REJECTED: limit $limit reached (${occupied.size} slots)")
+            throw TerminalLimitReachedException(workspaceId, limit)
+        }
+        val globalLimit = TerminalLimits.GLOBAL_CEILING
+        val globalOccupied = totalOccupiedLocked()
+        if (globalOccupied >= globalLimit) {
+            Logger.w(TAG, "global terminal limit reached ($globalOccupied/$globalLimit) while opening in $workspaceId")
+            runtimeTrace.record(
+                workspaceId,
+                "terminal open REJECTED: global limit $globalLimit reached ($globalOccupied slots across workspaces)"
+            )
+            throw GlobalTerminalLimitReachedException(globalLimit)
+        }
+    }
+
+    /**
+     * Claim the slot for [terminalId]: remember elevation, drop any previous
+     * record/observer of the id and publish [TerminalState.Starting]. This is
+     * the reservation — it is what [checkCapacityLocked] counts. Caller must
+     * hold [mutex].
+     */
+    private fun claimSlotLocked(workspaceId: String, terminalId: String, asRoot: Boolean) {
+        closedDuringStart.remove(workspaceId to terminalId)
+        // Finding 011: remember elevation from the attempt itself, so a
+        // root shell that fails before registration can be restarted as
+        // root. A later non-root open of the same id clears it.
+        if (asRoot) {
+            rootTerminals.getOrPut(workspaceId) { mutableSetOf() } += terminalId
+        } else {
+            rootTerminals[workspaceId]?.remove(terminalId)
+        }
+        // Replacing an existing terminal: drop its record + cancel its
+        // observer so the old pty's exit can't transition state after the
+        // replacement. ContainerRuntime.openTerminal destroys the old pty.
+        cancelObserverLocked(workspaceId, terminalId)
+        removeSessionLocked(workspaceId, terminalId)
+        setStateLocked(workspaceId, terminalId, TerminalState.Starting)
+        Logger.i(TAG, "openTerminal $workspaceId/$terminalId → Starting")
+        runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.openTerminal ENTER terminalId=$terminalId")
+    }
+
+    /**
+     * The unlocked half of every open: launch through [ContainerRuntime], then
+     * register (ownership handoff) or release the claimed slot.
+     *
+     * [removeFailedSlot] — true for brand-new creates: a failed launch removes
+     * the `Starting` entry (and the elevation record) so the slot is free and
+     * no phantom terminal remains; false for restarts, which keep the Error
+     * card.
+     */
+    private suspend fun launchClaimedTerminal(
+        workspaceId: String,
+        rootfsPath: String,
+        terminalId: String,
+        asRoot: Boolean,
+        removeFailedSlot: Boolean,
+        persistenceRequest: Boolean = false
+    ): PtySession {
         val pty = try {
-            containerRuntime.openTerminal(workspaceId, rootfsPath, terminalId, asRoot = asRoot)
+            containerRuntime.openTerminal(
+                workspaceId,
+                rootfsPath,
+                terminalId,
+                asRoot = asRoot,
+                persistenceRequest = persistenceRequest
+            )
+        } catch (e: ShutdownIncompleteException) {
+            // an unconfirmed open rollback leaves a live/unresolved
+            // process tree (and possibly its PTY slot) behind. Keep the
+            // Starting reservation and elevation record so a retry / workspace
+            // stop still accounts for it; never mark the slot free.
+            Logger.w(
+                TAG,
+                "openTerminal $workspaceId/$terminalId rollback unconfirmed — retaining slot: ${e.message}"
+            )
+            throw e
         } catch (e: CancellationException) {
             // CC-001: the opener was cancelled before the runtime handed back a
             // pty (the runtime destroys anything it created on that path). This
             // is not an error the user should see: drop the transient Starting
             // record instead of leaving a phantom terminal behind.
-            mutex.withLock {
-                if (!closedDuringStart.contains(workspaceId to terminalId)) {
-                    removeStateLocked(workspaceId, terminalId)
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (!closedDuringStart.contains(workspaceId to terminalId)) {
+                        removeStateLocked(workspaceId, terminalId)
+                        if (removeFailedSlot) rootTerminals[workspaceId]?.remove(terminalId)
+                    }
                 }
             }
             throw e
         } catch (e: Exception) {
             mutex.withLock {
                 if (!closedDuringStart.contains(workspaceId to terminalId)) {
-                    setStateLocked(workspaceId, terminalId, TerminalState.Error(e.message ?: "Failed to open terminal"))
+                    if (removeFailedSlot) {
+                        // A failed create releases its reservation: no Error
+                        // terminal is left behind to hold a slot.
+                        removeStateLocked(workspaceId, terminalId)
+                        rootTerminals[workspaceId]?.remove(terminalId)
+                        runtimeTrace.record(
+                            workspaceId,
+                            "terminal create FAILED terminalId=$terminalId (slot released): ${e.message}"
+                        )
+                    } else {
+                        setStateLocked(workspaceId, terminalId, TerminalState.Error(e.message ?: "Failed to open terminal"))
+                    }
                 }
             }
             throw e
@@ -324,11 +667,16 @@ class WorkspaceTerminalManager @Inject constructor(
         // NonCancellable preserves cancellation semantics everywhere else.
         withContext(NonCancellable) {
             mutex.withLock {
-            if (closedDuringStart.contains(workspaceId to terminalId)) {
-                // The terminal was closed while this open was in flight: destroy
-                // the pty we just created and leave the terminal closed rather
-                // than registering it in a closed workspace.
-                closedDuringStart.remove(workspaceId to terminalId)
+            if (closedDuringStart.contains(workspaceId to terminalId) ||
+                workspaceId in stoppingWorkspaces ||
+                workspaceId !in liveWorkspaces
+            ) {
+                // The terminal was closed while this open was in flight (or the
+                // workspace session ended): destroy the pty we just created and
+                // leave the terminal closed rather than registering it in a
+                // closed workspace. Do not drop the Stopping reservation until
+                // the confirmed-only close below succeeds.
+                setStateLocked(workspaceId, terminalId, TerminalState.Stopping)
                 abort = true
             } else {
                 val session = TerminalSession(
@@ -342,32 +690,15 @@ class WorkspaceTerminalManager @Inject constructor(
                     workspaceId to (_terminalSessions.value[workspaceId].orEmpty() + (terminalId to session))
                 )
                 setStateLocked(workspaceId, terminalId, TerminalState.Running)
-                // §1.106: remember what a replacement terminal for this
-                // workspace must be opened with, and mark the workspace session
-                // live so the never-zero-terminals rule applies to it.
+                // Remember the launch rootfs for restartTerminal.
                 rootfsPaths[workspaceId] = rootfsPath
-                liveWorkspaces += workspaceId
-                // §9.1: this id is spent for the rest of the session, even
+                // this id is spent for the rest of the session, even
                 // after it closes.
                 usedTerminalIds.getOrPut(workspaceId) { mutableSetOf() } += terminalId
-                // §1.103: a freshly opened terminal is the one the user is
+                // a freshly opened terminal is the one the user is
                 // looking at — it becomes the workspace's last-active terminal
                 // (the notification Open action restores it).
                 _lastActiveTerminals.value = _lastActiveTerminals.value + (workspaceId to terminalId)
-                if (terminalId == DEFAULT_TERMINAL_ID) {
-                    // §1.97/PT0: the workspace-end signal for THIS session. Make it
-                    // exist BEFORE the exit observer can complete it (a very fast T0
-                    // exit must never race a later awaitSessionEnd into a
-                    // never-completing deferred), and never re-create it while a
-                    // session is live: a waiter that subscribed before T0 exited
-                    // holds the same deferred, so its completion must reach it. Only
-                    // a completed signal (a previous session ended — teardown) or no
-                    // signal yet is replaced with a fresh one.
-                    val existing = workspaceEnd[workspaceId]
-                    if (existing == null || existing.isCompleted) {
-                        workspaceEnd[workspaceId] = CompletableDeferred()
-                    }
-                }
                 observers.getOrPut(workspaceId) { mutableMapOf() }[terminalId] = scope.launch {
                     observeExit(workspaceId, terminalId, pty)
                 }
@@ -381,8 +712,25 @@ class WorkspaceTerminalManager @Inject constructor(
             // Destroy only the pty THIS open created; a concurrent reopen may
             // already have replaced it in the container (W1 replace-on-open).
             val current = containerRuntime.getTerminal(workspaceId, terminalId)
-            if (current?.id == pty.id) {
-                containerRuntime.closeTerminal(workspaceId, terminalId)
+            if (current == null || current.id == pty.id) {
+                try {
+                    containerRuntime.closeTerminal(workspaceId, terminalId)
+                } catch (e: ShutdownIncompleteException) {
+                    // Keep the Stopping state/reservation so the unresolved
+                    // pty slot can still be retried/stopped; never report the
+                    // closed-while-starting terminal as freed.
+                    Logger.w(
+                        TAG,
+                        "abort close for $workspaceId/$terminalId unconfirmed — retaining slot: ${e.message}"
+                    )
+                    throw e
+                }
+            }
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    closedDuringStart.remove(workspaceId to terminalId)
+                    removeStateLocked(workspaceId, terminalId)
+                }
             }
             throw IllegalStateException("Terminal $workspaceId/$terminalId was closed while starting")
         }
@@ -390,7 +738,42 @@ class WorkspaceTerminalManager @Inject constructor(
     }
 
     /**
-     * §1.97/PT0: suspend until the workspace session is over, then return how
+     * Part 16.2 — a **PTY-less** runtime health probe: one bounded, non-interactive
+     * `true` through [ContainerRuntime.exec]. It proves what "the Workspace
+     * runtime is usable" actually means in the PRoot architecture — the bootstrap
+     * binaries are in place, PRoot can launch against this rootfs, the guest's
+     * loader/shell resolve, and the host-side guest repair pipeline (`/tmp`,
+     * `/run`, user account, dpkg state) converged — without creating a
+     * terminal, a hidden shell or any process that outlives the call.
+     *
+     * Returns a failure (never throws, except for cancellation) when the exec
+     * fails, exits non-zero, or exceeds [RUNTIME_PROBE_TIMEOUT_MS].
+     */
+    suspend fun probeRuntime(workspaceId: String, rootfsPath: String): RuntimeProbeResult {
+        val result = try {
+            withTimeoutOrNull(RUNTIME_PROBE_TIMEOUT_MS) {
+                containerRuntime.exec(workspaceId, rootfsPath, "true")
+            }
+        } catch (e: ShutdownIncompleteException) {
+            // an unconfirmed probe must propagate rather than being
+            // converted into a generic "probe failed" result that would hide
+            // a retained/unresolved process tree or scratch resource.
+            throw e
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return RuntimeProbeResult(false, "probe threw ${e.javaClass.simpleName}: ${e.message}")
+        } ?: return RuntimeProbeResult(false, "probe timed out after ${RUNTIME_PROBE_TIMEOUT_MS / 1000}s")
+        return if (result.exitCode == 0) {
+            RuntimeProbeResult(true, "ok")
+        } else {
+            val detail = (result.error.ifBlank { result.output }).trim().takeLast(600)
+            RuntimeProbeResult(false, "probe exited ${result.exitCode}" + if (detail.isNotEmpty()) ": $detail" else "")
+        }
+    }
+
+    /**
+     * suspend until the workspace session is over, then return how
      * it ended — always `null`, because the signal completes ONLY on an
      * explicit [closeWorkspace] / teardown. NO terminal exit completes it —
      * not [closeTerminal], not T0 (or any terminal) exiting on its own — so
@@ -411,34 +794,27 @@ class WorkspaceTerminalManager @Inject constructor(
      * first (so the intentional close can't be misread as an unexpected death),
      * marks [TerminalState.Stopping], destroys the pty via
      * [ContainerRuntime.closeTerminal], then forgets the terminal (its id is
-     * not reused within the workspace session — §9.1). Leaves sibling terminals
+     * not reused within the workspace session —). Leaves sibling terminals
      * and the workspace runtime untouched. Idempotent.
      *
-     * §1.106 — **never-zero-terminals (Termux-like semantics):** closing the
-     * LAST remaining terminal of a live workspace session immediately opens a
-     * replacement, and its id is returned so the caller (the Terminal screen,
-     * through [RuntimeBinder.closeTerminal]) can switch to it instead of
-     * stranding on the closed id's "unavailable" placeholder. Returns null when
-     * no replacement was needed (siblings remain) or when the workspace session
-     * is not live (it was never opened, or a [closeWorkspace] teardown is
-     * already under way — a close must never resurrect a terminal in a
-     * workspace that is going away). Enforced here rather than at a UI call
-     * site because every terminal close funnels through this method.
+     * **Part 15 — closing never replaces.** Closing the LAST terminal leaves the
+     * workspace with zero terminals: the workspace session stays live, runtime
+     * state, services and ownership are untouched, and no replacement terminal
+     * is opened (the old never-zero-terminals rule,, was removed). Only
+     * this terminal's pty/tmux/observer/state are released, which frees its
+     * slot under the per-workspace limit.
      */
-    suspend fun closeTerminal(workspaceId: String, terminalId: String): String? {
-        val ptyToDestroy: PtySession?
+    suspend fun closeTerminal(workspaceId: String, terminalId: String) {
+        var ptyToDestroy: PtySession? = null
         mutex.withLock {
             cancelObserverLocked(workspaceId, terminalId)
-            val hadRecord = _terminalSessions.value[workspaceId]?.containsKey(terminalId) == true
-            ptyToDestroy = _terminalSessions.value[workspaceId]?.get(terminalId)?.ptySession
-            removeSessionLocked(workspaceId, terminalId)
-            // Finding 011: the id is spent; its elevation record goes with it.
-            rootTerminals[workspaceId]?.remove(terminalId)
-            // §1.103: if the closed terminal was the last-active one, the
-            // notification target falls back to the most recently opened
-            // remaining terminal (or is dropped when none remain).
-            recomputeLastActiveLocked(workspaceId)
-            if (!hadRecord) {
+            val existing = _terminalSessions.value[workspaceId]?.get(terminalId)
+            ptyToDestroy = existing?.ptySession
+            if (existing != null) {
+                // Keep the record in place until the container confirms the
+                // component tree is gone; only the state advances to Stopping.
+                setSessionStateLocked(workspaceId, terminalId, TerminalState.Stopping)
+            } else {
                 // Still Starting (open in flight): tombstone it so the late
                 // open destroys its pty instead of registering.
                 closedDuringStart += (workspaceId to terminalId)
@@ -447,50 +823,45 @@ class WorkspaceTerminalManager @Inject constructor(
             Logger.i(TAG, "closeTerminal $workspaceId/$terminalId → Stopping")
             runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.closeTerminal terminalId=$terminalId → Stopping")
         }
-        if (ptyToDestroy != null) {
-            containerRuntime.closeTerminal(workspaceId, terminalId)
-        }
-        mutex.withLock {
-            removeStateLocked(workspaceId, terminalId)
-            Logger.i(TAG, "closeTerminal $workspaceId/$terminalId closed")
-            runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.closeTerminal terminalId=$terminalId closed")
-        }
-        return ensureTerminalPresence(workspaceId)
-    }
-
-    /**
-     * §1.106 — the never-zero-terminals rule: if [workspaceId]'s session is
-     * live but has no terminal left, open a replacement and return its id;
-     * otherwise return null. Called after every [closeTerminal].
-     *
-     * The replacement is opened through the normal [openTerminal] path (same
-     * allocator, same [ContainerRuntime] launch, same shell resolution), so it
-     * is indistinguishable from a user-created terminal. A failure to open the
-     * replacement is logged and swallowed: a close must always complete, and a
-     * workspace that momentarily has zero terminals is recoverable from the UI
-     * ("new session"), whereas a throwing close would leave the closed terminal
-     * half-destroyed from the caller's point of view.
-     */
-    private suspend fun ensureTerminalPresence(workspaceId: String): String? {
-        val rootfsPath = mutex.withLock {
-            val live = workspaceId in liveWorkspaces
-            val remaining = _terminalSessions.value[workspaceId].orEmpty()
-            if (!live || remaining.isNotEmpty()) return@withLock null
-            rootfsPaths[workspaceId]
-        } ?: return null
-
-        val replacementId = nextTerminalId(workspaceId)
-        Logger.i(TAG, "closeTerminal left $workspaceId with zero terminals → opening replacement $replacementId")
-        runtimeTrace.record(workspaceId, "never-zero-terminals: opening replacement terminal $replacementId")
-        return try {
-            openTerminal(workspaceId, rootfsPath, replacementId)
-            replacementId
-        } catch (e: CancellationException) {
+        try {
+            if (ptyToDestroy != null) {
+                containerRuntime.closeTerminal(workspaceId, terminalId)
+            }
+        } catch (e: ShutdownIncompleteException) {
+            // Unconfirmed teardown: retain the session record, Stopping state,
+            // elevation and last-active bookkeeping so a retry can re-address
+            // the same PTY/slot/scratch.
+            Logger.w(
+                TAG,
+                "closeTerminal $workspaceId/$terminalId unconfirmed — retaining record/state: ${e.message}"
+            )
             throw e
-        } catch (e: Exception) {
-            Logger.w(TAG, "Replacement terminal $workspaceId/$replacementId failed to open: ${e.message}")
-            runtimeTrace.record(workspaceId, "never-zero-terminals: replacement $replacementId FAILED: ${e.message}")
-            null
+        } catch (t: Throwable) {
+            // A cancellation or backend failure is not a confirmed close either:
+            // retain the bookkeeping rather than freeing a slot whose process
+            // tree may still be alive.
+            Logger.w(
+                TAG,
+                "closeTerminal $workspaceId/$terminalId failed — retaining record/state: ${t.message}"
+            )
+            throw t
+        }
+        withContext(NonCancellable) {
+            mutex.withLock {
+                removeSessionLocked(workspaceId, terminalId)
+                // Finding 011: the id is spent; its elevation record goes with it.
+                rootTerminals[workspaceId]?.remove(terminalId)
+                // if the closed terminal was the last-active one, the
+                // notification target falls back to the most recently opened
+                // remaining terminal (or is dropped when none remain).
+                recomputeLastActiveLocked(workspaceId)
+                removeStateLocked(workspaceId, terminalId)
+                Logger.i(TAG, "closeTerminal $workspaceId/$terminalId closed")
+                runtimeTrace.record(
+                    workspaceId,
+                    "WorkspaceTerminalManager.closeTerminal terminalId=$terminalId closed"
+                )
+            }
         }
     }
 
@@ -506,9 +877,11 @@ class WorkspaceTerminalManager @Inject constructor(
      */
     suspend fun closeWorkspace(workspaceId: String) {
         mutex.withLock {
+            stoppingWorkspaces += workspaceId
             val sessions = _terminalSessions.value[workspaceId].orEmpty()
             sessions.keys.forEach { terminalId ->
                 cancelObserverLocked(workspaceId, terminalId)
+                setSessionStateLocked(workspaceId, terminalId, TerminalState.Stopping)
                 setStateLocked(workspaceId, terminalId, TerminalState.Stopping)
             }
             // Terminals still Starting (record-less) must not let a late-arriving
@@ -516,43 +889,61 @@ class WorkspaceTerminalManager @Inject constructor(
             (_terminalStates.value[workspaceId].orEmpty().keys - sessions.keys).forEach { terminalId ->
                 closedDuringStart += (workspaceId to terminalId)
             }
-            // §P0: an explicit teardown ends the workspace session — the ONLY
+            // an explicit teardown ends the workspace session — the ONLY
             // completion of the end signal (always null; a terminal exit never
             // completes it), so any awaitSessionEnd waiter unblocks as
-            // "Stopped", never as a crash. The signal is created on demand so
-            // a close is observable even when nothing was ever opened (or the
-            // waiter subscribes after the close); the completed signal stays
-            // in the map — a late awaitSessionEnd must observe the ended
-            // session, not mint a fresh never-completing one; the next
-            // session's openTerminal replaces it.
-            workspaceEnd.getOrPut(workspaceId) { CompletableDeferred() }.complete(null)
-            // §1.106: the session is over — drop it from the live set BEFORE
-            // the suspending container teardown below, so a closeTerminal that
-            // races this teardown sees a non-live workspace and does NOT open a
-            // replacement terminal into a workspace that is going away.
-            liveWorkspaces -= workspaceId
+            // "Stopped", never as a crash.: completion is deferred to the
+            // confirmed-success block below; an unconfirmed teardown must not
+            // wake the session watcher as if the workspace had actually ended.
             Logger.i(TAG, "closeWorkspace $workspaceId ENTER terminals=${sessions.keys.sorted()}")
             runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.closeWorkspace ENTER terminals=${sessions.keys.sorted()}")
         }
         // Destroy every pty through the container, then the workspace-wide
         // teardown (tmux + daemons). Outside the manager mutex: this suspends
         // into ContainerRuntime and must not hold the manager lock across it.
-        containerRuntime.closeWorkspaceSessions(workspaceId)
-        mutex.withLock {
-            _terminalSessions.value = _terminalSessions.value - workspaceId
-            _terminalStates.value = _terminalStates.value - workspaceId
-            _lastActiveTerminals.value = _lastActiveTerminals.value - workspaceId
-            observers.remove(workspaceId)
-            nextTerminalCounters.remove(workspaceId)
-            usedTerminalIds.remove(workspaceId)
-            // §1.106: forget the workspace's launch rootfs with the rest of its
-            // session state — a fresh session records its own on open.
-            rootfsPaths.remove(workspaceId)
-            // Finding 011: elevation is session state too.
-            rootTerminals.remove(workspaceId)
-            liveWorkspaces -= workspaceId
-            Logger.i(TAG, "closeWorkspace $workspaceId complete")
-            runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.closeWorkspace complete")
+        try {
+            containerRuntime.closeWorkspaceSessions(workspaceId)
+        } catch (e: ShutdownIncompleteException) {
+            // Unconfirmed workspace teardown: retain terminal records/Stopping
+            // states, counters, rootfs/elevation bookkeeping, stopping gate and
+            // live marker so the stop can be retried against the same slots.
+            Logger.w(
+                TAG,
+                "closeWorkspace $workspaceId unconfirmed — retaining terminal state: ${e.message}"
+            )
+            throw e
+        } catch (t: Throwable) {
+            // Any other failure/cancellation is also not a confirmed shutdown:
+            // retain state rather than freeing slots whose trees may live.
+            Logger.w(
+                TAG,
+                "closeWorkspace $workspaceId failed — retaining terminal state: ${t.message}"
+            )
+            throw t
+        }
+        withContext(NonCancellable) {
+            mutex.withLock {
+                // only confirmed teardown ends the session and releases
+                // the launch/stopping gates. A failed attempt keeps the lived
+                // marker + gate so a retry remains possible.
+                workspaceEnd.getOrPut(workspaceId) { CompletableDeferred() }.complete(null)
+                liveWorkspaces -= workspaceId
+                stoppingWorkspaces -= workspaceId
+                _terminalSessions.value = _terminalSessions.value - workspaceId
+                _terminalStates.value = _terminalStates.value - workspaceId
+                _lastActiveTerminals.value = _lastActiveTerminals.value - workspaceId
+                observers.remove(workspaceId)
+                nextTerminalCounters.remove(workspaceId)
+                usedTerminalIds.remove(workspaceId)
+                // forget the workspace's launch rootfs with the rest
+                // of its session state — a fresh session records its own on
+                // open.
+                rootfsPaths.remove(workspaceId)
+                // Finding 011: elevation is session state too.
+                rootTerminals.remove(workspaceId)
+                Logger.i(TAG, "closeWorkspace $workspaceId complete")
+                runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.closeWorkspace complete")
+            }
         }
     }
 
@@ -586,8 +977,8 @@ class WorkspaceTerminalManager @Inject constructor(
      * Finding 011 — restart a terminal that is in [TerminalState.Error] under
      * the **same id**, preserving its window/tab identity.
      *
-     * The replacement is the normal [openTerminal] path, so it is
-     * indistinguishable from a user-created terminal: the old pty is destroyed
+     * The re-open goes through the trusted [openTerminal] primitive (same id,
+     * replace-on-open, does not consume an extra slot): the old pty is destroyed
      * by the container's replace-on-open, the old exit observer is cancelled,
      * and the terminal transitions Starting → Running. Because the id does not
      * change, the UI's window list keeps its position and title, and no
@@ -624,7 +1015,7 @@ class WorkspaceTerminalManager @Inject constructor(
         mutex.withLock {
             val state = _terminalStates.value[workspaceId]?.get(terminalId)
             check(state is TerminalState.Error || (allowRunning && state is TerminalState.Running)) {
-                // UX-002: this text is shown verbatim in the restart-failure
+                // this text is shown verbatim in the restart-failure
                 // dialog, so it must read as an explanation, not an internal
                 // diagnostic. The state itself is logged by the caller.
                 if (state is TerminalState.Running) {
@@ -649,13 +1040,16 @@ class WorkspaceTerminalManager @Inject constructor(
     }
 
     /**
-     * §1.103 — the terminal the runtime notification's Open action should
+     * the terminal the runtime notification's Open action should
      * restore for [workspaceId]: the most recently *viewed* open terminal
      * (recorded by [openTerminal] / [markTerminalActive]); if that one was
      * closed, the most recently *opened* open terminal ([TerminalSession.createdAt],
      * the W3 activity ordering); if no terminal is open (e.g. the workspace
-     * is still Starting), the workspace default [DEFAULT_TERMINAL_ID]. Never
-     * returns a closed/unknown terminal id. Thread-safe (reads immutable
+     * is still Starting, or — Part 15 — the workspace legitimately has none), the
+     * workspace default [DEFAULT_TERMINAL_ID] as an inert *hint* for the
+     * notification deep link: a link to an id that is not open lands on the
+     * Terminal screen's empty state. When any terminal is open it never returns
+     * a closed/unknown id. Thread-safe (reads immutable
      * StateFlow snapshots).
      */
     fun lastActiveTerminalId(workspaceId: String): String {
@@ -666,7 +1060,7 @@ class WorkspaceTerminalManager @Inject constructor(
     }
 
     /**
-     * §1.103 — record the terminal the user is currently viewing in
+     * record the terminal the user is currently viewing in
      * [workspaceId] (called by the Terminal screen when it attaches/renders a
      * terminal). This is what makes the notification's Open action restore
      * the "last active session" instead of always the default T0. Best-effort
@@ -683,7 +1077,7 @@ class WorkspaceTerminalManager @Inject constructor(
     }
 
     /**
-     * §1.103 — after a terminal was removed from [workspaceId], keep the
+     * after a terminal was removed from [workspaceId], keep the
      * last-active record pointing at a real open terminal: if the recorded
      * last-active was the closed one, fall back to the most recently opened
      * remaining terminal; with nothing left, drop the record. Caller must
@@ -708,7 +1102,7 @@ class WorkspaceTerminalManager @Inject constructor(
      * manager's live session for the id — a reopen/close cancels this observer
      * and must never let a stale pty transition the current session.
      *
-     * Phase 6b bug-fix — **post-exit bookkeeping mirrors [closeTerminal]'s,
+     *  bug-fix — **post-exit bookkeeping mirrors [closeTerminal]'s,
      * but ONLY for a clean exit (`exitCode == 0`):** when the pty exits with
      * status 0 (user typed `exit`), the dead terminal is removed from BOTH
      * [_terminalStates] and [_terminalSessions] (so `TerminalsViewModel.items`
@@ -718,23 +1112,21 @@ class WorkspaceTerminalManager @Inject constructor(
      * recomputed so the next notification-tap restores a *live* terminal
      * rather than the dead one, and — because `_terminalSessions` is now
      * genuinely empty when this was the workspace's last terminal —
-     * [ensureTerminalPresence] correctly opens a replacement (the
-     * never-zero-terminals rule, §1.106). The new id surfaces through
-     * `_terminalStates` → `_items` → the same sibling-fallback effect, so the
-     * user lands on the replacement instead of on a "loading + Stopped"
-     * placeholder for a dead id.
+     * the workspace is left with zero terminals — a valid state (Part 15): no
+     * replacement is opened, the panel shows its empty state with an explicit
+     * "Open terminal" action, and the freed slot can be re-used.
      *
      * **An unexpected exit (`exitCode != 0` — a crash or SIGKILL) does NONE
      * of the above.** It stays in both `_terminalStates` and
      * `_terminalSessions`, exactly like the pre-Phase-6b behavior. This is
-     * deliberate, not an oversight: §1.191 built [TerminalState.Error]'s
+     * deliberate, not an oversight: built [TerminalState.Error]'s
      * `killedBySigkill` flag and the [com.fem.linexa.ui.screens.terminal.TerminalKilledNotice]
      * footer specifically so a SIGKILLed terminal's placeholder is *seen* by
      * the user, with actionable content, rather than silently disappearing.
      * An earlier version of this fix pruned and auto-switched away from
      * *every* exit, including `Error` — which meant a SIGKILLed terminal was
      * replaced by a sibling (or a fresh replacement) before the user ever
-     * saw the §1.191 notice, undoing that entire feature. Auto-fallback is a
+     * saw the notice, undoing that entire feature. Auto-fallback is a
      * correct UX for "nothing to show" (`Stopped`); it is the wrong UX for
      * "something failed and you should know why" (`Error`). A crashed
      * terminal stays visible — in the panel if it was active, and in the
@@ -749,7 +1141,7 @@ class WorkspaceTerminalManager @Inject constructor(
      * `terminalItems` still contained it), the sibling-fallback effect did
      * NOT fire (its predicate `terminalItems.none { it.terminalId ==
      * activeTerminalId }` was false because the dead terminal was still in
-     * the list), the never-zero-terminals replacement did NOT fire (it was
+     * the list), no replacement fired (none exists any more) (it was
      * only wired into [closeTerminal], and even if called here would have
      * seen a non-empty `_terminalSessions` because of the same stale entry),
      * and the panel sat on the dead id painting `LinexaBlobProgress` +
@@ -776,31 +1168,20 @@ class WorkspaceTerminalManager @Inject constructor(
         mutex.withLock {
             val current = _terminalSessions.value[workspaceId]?.get(terminalId)
             if (current?.ptySession !== pty) return@withLock
-            if (exitCode == 0) {
+            // A shell the user left with `exit` returns the status of their LAST
+            // command (e.g. 130 after a Ctrl+C'd `apt list`); that is a deliberate
+            // exit, not a crash. Launch failures (126/127, or anything that dies
+            // within seconds) and signal deaths still land in Error below.
+            val uptimeMillis = java.time.Duration.between(current.createdAt, nowProvider()).toMillis()
+            if (TerminalExitDescription.isDeliberateShellExit(exitCode, uptimeMillis)) {
                 wasCleanExit = true
                 setStateLocked(workspaceId, terminalId, TerminalState.Stopped)
                 setSessionStateLocked(workspaceId, terminalId, TerminalState.Stopped)
-                Logger.i(TAG, "terminal $workspaceId/$terminalId exited cleanly (code 0) → Stopped")
-                runtimeTrace.record(workspaceId, "Terminal $terminalId exited code=0 → Stopped")
-
-                // Phase 6b bug-fix (corrected) — a clean exit is "nothing left
-                // to show", so drop the dead terminal from BOTH the public
-                // state map (_terminalStates, which the UI's sibling-fallback
-                // keys on) AND the dispatch map (_terminalSessions, which
-                // ensureTerminalPresence's emptiness check reads) and
-                // recompute last-active. Mirroring closeTerminal's
-                // removeSessionLocked + removeStateLocked +
-                // recomputeLastActiveLocked exactly — including
-                // removeSessionLocked, which the first version of this fix
-                // omitted — is what makes ensureTerminalPresence below
-                // actually see an empty `_terminalSessions[workspaceId]` and
-                // open a replacement when this was the last terminal, instead
-                // of silently no-op'ing against its own now-stale entry.
-                removeSessionLocked(workspaceId, terminalId)
-                removeStateLocked(workspaceId, terminalId)
-                recomputeLastActiveLocked(workspaceId)
-                Logger.i(TAG, "terminal $workspaceId/$terminalId pruned after clean exit — UI sibling-fallback will take over")
-                runtimeTrace.record(workspaceId, "Terminal $terminalId pruned after clean exit — sibling-fallback takes over")
+                Logger.i(TAG, "terminal $workspaceId/$terminalId exited deliberately (code $exitCode, up ${uptimeMillis}ms) → Stopped")
+                runtimeTrace.record(workspaceId, "Terminal $terminalId exited code=$exitCode (deliberate) → Stopped")
+                // do NOT prune the record/state yet. The clean exit must
+                // still be confirmed by the container (slot/scratch/process
+                // tree gone); pruning waits for that confirmation below.
             } else {
                 // Finding 027: one pure table owns the vocabulary. The raw
                 // status stays on the state and in the reason; the hint adds the
@@ -808,28 +1189,34 @@ class WorkspaceTerminalManager @Inject constructor(
                 val description = exitCode?.let(TerminalExitDescription::of)
                 val reason = description?.reason(terminalId)
                     ?: "Terminal $terminalId exited unexpectedly (exit status unavailable)"
-                // §1.191: carry the raw exit status alongside the reason so the
+                // carry the raw exit status alongside the reason so the
                 // UI can tell a SIGKILL (-9, almost always the OS reclaiming
                 // memory) apart from an ordinary crash. This is additive
                 // *diagnosis* only — the transition itself is unchanged, and
                 // still per-terminal: a killed terminal never drives the
-                // workspace or its siblings anywhere (see the §P0 note below).
+                // workspace or its siblings anywhere (see the note below).
                 //
                 // Deliberately NOT pruned and NOT auto-switched away from —
                 // see this function's doc comment. An Error terminal (crash
                 // or SIGKILL) stays in both _terminalStates and
-                // _terminalSessions exactly as before Phase 6b, so its
-                // message (and, for SIGKILL, the §1.191 TerminalKilledNotice
+                // _terminalSessions exactly as before, so its
+                // message (and, for SIGKILL, the TerminalKilledNotice
                 // footer) stays visible until the user explicitly moves away
                 // from or closes it.
-                val error = TerminalState.Error(reason, exitCode, description?.hint)
+                val error = TerminalState.Error(
+                    reason = reason,
+                    exitCode = exitCode,
+                    hint = description?.hint,
+                    exitKind = description?.kind,
+                    signalNumber = description?.signalNumber
+                )
                 setStateLocked(workspaceId, terminalId, error)
                 setSessionStateLocked(workspaceId, terminalId, error)
                 val status = exitCode?.toString() ?: "unavailable"
                 Logger.w(TAG, "terminal $workspaceId/$terminalId exited code=$status → Error (kept visible, not pruned)")
                 runtimeTrace.record(workspaceId, "Terminal $terminalId exited code=$status → Error (kept visible, not pruned)")
             }
-            // §P0: terminal lifecycle ≠ workspace lifecycle. A terminal's
+            // terminal lifecycle ≠ workspace lifecycle. A terminal's
             // natural exit transitions ONLY that terminal's state — it never
             // completes the workspace session signal, so the workspace and its
             // sibling terminals stay alive. The workspace session ends only on
@@ -846,24 +1233,50 @@ class WorkspaceTerminalManager @Inject constructor(
             // the explicit-X-button path (closeTerminal() above), which
             // means the terminal's PROOT_TMP_DIR scope
             // (bootstrapManager.releaseProotTmpDir, allocated per-terminal —
-            // see PRootContainerRuntime.closeTerminal's own §1.48/§1.97
+            // see PRootContainerRuntime.closeTerminal's own
             // comment) was never released on a natural exit, only on an
-            // explicit close. destroy()-ing an already-exited pty is safe —
-            // TermuxPtySession.destroy() calls finishIfRunning(), which is a
-            // no-op on a session that has already finished — so calling the
-            // same cleanup closeTerminal() uses is safe here too. Outside the
-            // mutex, matching closeTerminal()'s own ordering (containerRuntime
-            // has its own internal lock).
-            containerRuntime.closeTerminal(workspaceId, terminalId)
-            // Phase 6b bug-fix — never-zero-terminals replacement, in case the
-            // exited terminal was the workspace's LAST. Only for a clean exit —
-            // an Error terminal is intentionally left in place (see above), so
-            // there is nothing to replace. The id of any opened replacement is
-            // intentionally discarded here — it surfaces through
-            // _terminalStates → _items → the screen's sibling-fallback effect,
-            // so the panel switches to it without the manager having to know
-            // about UI navigation.
-            ensureTerminalPresence(workspaceId)
+            // explicit close.: prune only after the container confirms
+            // the slot/scratch/process tree is gone; an unconfirmed close
+            // retains the Stopped record/state for a retry.
+            val current = containerRuntime.getTerminal(workspaceId, terminalId)
+            if (current != null && current.id != pty.id) return
+            try {
+                containerRuntime.closeTerminal(workspaceId, terminalId)
+            } catch (e: ShutdownIncompleteException) {
+                Logger.w(
+                    TAG,
+                    "clean exit cleanup for $workspaceId/$terminalId unconfirmed — retaining record/state: ${e.message}"
+                )
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Logger.w(
+                    TAG,
+                    "clean exit cleanup for $workspaceId/$terminalId failed — retaining record/state: ${t.message}"
+                )
+                return
+            }
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    val record = _terminalSessions.value[workspaceId]?.get(terminalId)
+                    if (record?.ptySession !== pty) return@withLock
+                    //  bug-fix (corrected) — a clean exit is "nothing
+                    // left to show", so drop the dead terminal from BOTH the
+                    // public state map (_terminalStates, which the UI's
+                    // sibling-fallback keys on) AND the dispatch map
+                    // (_terminalSessions, which the dispatch lookups read) and
+                    // recompute last-active.
+                    removeSessionLocked(workspaceId, terminalId)
+                    removeStateLocked(workspaceId, terminalId)
+                    recomputeLastActiveLocked(workspaceId)
+                    Logger.i(TAG, "terminal $workspaceId/$terminalId pruned after clean exit — UI sibling-fallback will take over")
+                    runtimeTrace.record(workspaceId, "Terminal $terminalId pruned after clean exit — sibling-fallback takes over")
+                }
+            }
+            // Part 15: NO replacement. If the exited terminal was the
+            // workspace's last, the workspace now has zero terminals — a valid,
+            // stable state. The terminal's slot was freed above.
         }
     }
 
@@ -880,7 +1293,7 @@ class WorkspaceTerminalManager @Inject constructor(
     /**
      * Keeps the [TerminalSession] record's state in sync with [_terminalStates]
      * — without this the record can outlive the pty it references with a stale
-     * `Running` and [getPtySession] would keep resolving a dead pty (§9.2: a
+     * `Running` and [getPtySession] would keep resolving a dead pty (a
      * stopped/errored terminal must not resolve a session).
      */
     private fun setSessionStateLocked(workspaceId: String, terminalId: String, state: TerminalState) {
@@ -914,9 +1327,15 @@ class WorkspaceTerminalManager @Inject constructor(
     private companion object {
         const val TAG = "WorkspaceTerminalManager"
 
-        /** §9.1: terminal ids must stay charset-safe for paths/logs/tmux names. */
+        /** Upper bound for the PTY-less runtime probe; a hung probe must not wedge startup. */
+        const val RUNTIME_PROBE_TIMEOUT_MS = 30_000L
+
+        /** terminal ids must stay charset-safe for paths/logs/tmux names. */
         val VALID_TERMINAL_ID = Regex("^[A-Za-z0-9_-]+$")
 
         fun isValidTerminalId(id: String): Boolean = VALID_TERMINAL_ID.matches(id)
     }
 }
+
+/** Outcome of [WorkspaceTerminalManager.probeRuntime]. [detail] is for logs/diagnostics. */
+data class RuntimeProbeResult(val ok: Boolean, val detail: String)

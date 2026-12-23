@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.130 — the license reader must fail soft and must never show a partial document.
+ * the license reader must fail soft and must never show a partial document.
  *
  * These are the two properties that made [LicenseTextLoader] take a [LicenseTextSource]
  * lambda instead of an `AssetManager`: coupling it to Android would have made the only

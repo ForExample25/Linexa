@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * JVM tests for the pure rootfs distro/architecture detector (§RootFsProbe).
+ * JVM tests for the pure rootfs distro/architecture detector.
  */
 class RootFsProbeTest {
 

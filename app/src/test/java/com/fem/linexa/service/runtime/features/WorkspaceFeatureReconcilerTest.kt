@@ -1,6 +1,8 @@
 package com.fem.linexa.service.runtime.features
 
 import com.fem.linexa.data.WorkspaceContent
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessPolicy
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessProfile
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
 import com.fem.linexa.domain.network.HostDnsProvider
 import com.fem.linexa.domain.packagemanager.PackageManagerDetector
@@ -22,23 +24,23 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.110: [WorkspaceFeatureReconciler] — the launch path's application of a
+ * [WorkspaceFeatureReconciler] — the launch path's application of a
  * workspace's *persisted* feature toggles.
  *
- * The gap this closes is what these tests pin: before §1.110 a daemon-backed
+ * The gap this closes is what these tests pin: before a daemon-backed
  * toggle was only honored while the Features tab was open, so a workspace whose
  * `ssh` toggle was already on (previous run, or an imported archive's
  * `config.yaml linexa.features`) launched with no sshd. The other half is
  * fail-open behavior: nothing here may throw into the launch coroutine, because
  * the session is already Running when it executes.
  *
- * §1.111: the reconciler now applies `notifications` too, so the independence of
+ * the reconciler now applies `notifications` too, so the independence of
  * the two features is pinned here as well — one feature failing must not skip the
  * other's application.
  *
- * §1.112: and `clipboard`, with the same independence rule.
+ * and `clipboard`, with the same independence rule.
  *
- * §1.113: and `audio`, which completes Phase 5's guest-side consumers.
+ * and `audio`, which completes 's guest-side consumers.
  */
 class WorkspaceFeatureReconcilerTest {
 
@@ -51,6 +53,7 @@ class WorkspaceFeatureReconcilerTest {
     private val hostClipboard = RecordingHostClipboard()
     private val audioSink = RecordingAudioSink()
     private val audioSource = ScriptedAudioSource()
+    private val urlOpener = RecordingUrlOpener()
 
     @After
     fun tearDown() {
@@ -85,6 +88,15 @@ class WorkspaceFeatureReconcilerTest {
             reopenDelayMillis = 10L
         )
 
+    private fun xdgOpenSupervisor(guest: RecordingGuestFeatureHost) =
+        WorkspaceXdgOpenSupervisor(
+            host = guest,
+            opener = urlOpener,
+            scope = scope,
+            spoolDirFor = { File(temp.root, "openurl-$it") },
+            pollIntervalMillis = 10L
+        )
+
     private fun reconciler(
         repository: InMemoryWorkspaceRepository,
         guest: RecordingGuestFeatureHost
@@ -94,6 +106,7 @@ class WorkspaceFeatureReconcilerTest {
         notificationSupervisor(guest),
         clipboardSupervisor(guest),
         audioSupervisor(guest),
+        xdgOpenSupervisor(guest),
         WorkspaceNetworkProvisioner(repository, guest, HostDnsProvider { emptyList() }),
         WorkspaceHealthRegistry()
     )
@@ -103,7 +116,25 @@ class WorkspaceFeatureReconcilerTest {
     }
 
     /**
-     * Phase 2E-1: the launch path is now two phases — [WorkspaceFeatureReconciler.onSessionStarted]
+     * Workspace Permission Profiles,: a profiled workspace stores only
+     * explicit overrides, so [toggles] is normally empty and the profile
+     * defaults are resolved by the launch path.
+     */
+    private fun repositoryWithProfile(
+        profile: WorkspaceAccessProfile,
+        overrides: Map<String, Boolean> = emptyMap()
+    ) = InMemoryWorkspaceRepository().apply {
+        add(
+            buildWorkspaceMetadata(
+                ws,
+                featureToggles = overrides,
+                attributes = WorkspaceAccessPolicy.attributesFor(profile)
+            )
+        )
+    }
+
+    /**
+     * the launch path is now two phases — [WorkspaceFeatureReconciler.onSessionStarted]
      * (network, awaited inline) and [WorkspaceFeatureReconciler.onSessionStartedDeferred]
      * (ssh → notifications → clipboard → audio, run by the supervisor once the
      * desktop start settles). Every pre-split test drove the whole application
@@ -117,7 +148,7 @@ class WorkspaceFeatureReconcilerTest {
     }
 
     /**
-     * UI/UX Phase 6 — a workspace whose persisted `attributes` also carry feature
+     * UI/UX — a workspace whose persisted `attributes` also carry feature
      * *settings*, encoded exactly as the Features tab writes them.
      */
     private fun repositoryWith(
@@ -142,7 +173,8 @@ class WorkspaceFeatureReconcilerTest {
         SshdProvisioner.FEATURE_SSH to sshEnabled,
         NotifySendProvisioner.FEATURE_NOTIFICATIONS to false,
         ClipboardBridgeProvisioner.FEATURE_CLIPBOARD to false,
-        AudioBridgeProvisioner.FEATURE_AUDIO to false
+        AudioBridgeProvisioner.FEATURE_AUDIO to false,
+        XdgOpenProvisioner.FEATURE_OPEN_URL to false
     )
 
     /** Toggles with only `notifications` on, isolating its assertions. */
@@ -150,7 +182,8 @@ class WorkspaceFeatureReconcilerTest {
         SshdProvisioner.FEATURE_SSH to false,
         NotifySendProvisioner.FEATURE_NOTIFICATIONS to enabled,
         ClipboardBridgeProvisioner.FEATURE_CLIPBOARD to false,
-        AudioBridgeProvisioner.FEATURE_AUDIO to false
+        AudioBridgeProvisioner.FEATURE_AUDIO to false,
+        XdgOpenProvisioner.FEATURE_OPEN_URL to false
     )
 
     /** Toggles with only `clipboard` on, isolating its assertions. */
@@ -158,7 +191,8 @@ class WorkspaceFeatureReconcilerTest {
         SshdProvisioner.FEATURE_SSH to false,
         NotifySendProvisioner.FEATURE_NOTIFICATIONS to false,
         ClipboardBridgeProvisioner.FEATURE_CLIPBOARD to enabled,
-        AudioBridgeProvisioner.FEATURE_AUDIO to false
+        AudioBridgeProvisioner.FEATURE_AUDIO to false,
+        XdgOpenProvisioner.FEATURE_OPEN_URL to false
     )
 
     /** Toggles with only `audio` on, isolating its assertions. */
@@ -166,7 +200,17 @@ class WorkspaceFeatureReconcilerTest {
         SshdProvisioner.FEATURE_SSH to false,
         NotifySendProvisioner.FEATURE_NOTIFICATIONS to false,
         ClipboardBridgeProvisioner.FEATURE_CLIPBOARD to false,
-        AudioBridgeProvisioner.FEATURE_AUDIO to enabled
+        AudioBridgeProvisioner.FEATURE_AUDIO to enabled,
+        XdgOpenProvisioner.FEATURE_OPEN_URL to false
+    )
+
+    /** Toggles with only `open-url` on, isolating its assertions. */
+    private fun openUrlOnly(enabled: Boolean) = mapOf(
+        SshdProvisioner.FEATURE_SSH to false,
+        NotifySendProvisioner.FEATURE_NOTIFICATIONS to false,
+        ClipboardBridgeProvisioner.FEATURE_CLIPBOARD to false,
+        AudioBridgeProvisioner.FEATURE_AUDIO to false,
+        XdgOpenProvisioner.FEATURE_OPEN_URL to enabled
     )
 
     // ── launch: the toggle is honored without the Features tab ──
@@ -189,7 +233,7 @@ class WorkspaceFeatureReconcilerTest {
         // Deliberately not even a stop-reconcile: a fresh session has no
         // daemons, so that would be a pointless exec on every launch.
         //
-        // Transformation spec §20/§21: the network provisioning step is
+        // Transformation spec: the network provisioning step is
         // boot-time, not a feature — its resolv.conf/hosts-file execs now run
         // on every launch (DNS is skipped here: default settings + the fake
         // host DNS provider give it nothing to write, and the modeled guest's
@@ -217,6 +261,89 @@ class WorkspaceFeatureReconcilerTest {
         reconciler(repositoryWith(emptyMap()), guest).launchReconcile(ws)
 
         assertTrue(guest.startedDaemons.isEmpty())
+    }
+
+    // ── Workspace Permission Profiles, ───────────────────────────
+
+    @Test
+    fun aRecommendedProfileAppliesTheDefaultOnFeaturesAtLaunch() = runBlocking {
+        val guest = RecordingGuestFeatureHost().withSshdInstalled()
+        reconciler(repositoryWithProfile(WorkspaceAccessProfile.RECOMMENDED), guest).launchReconcile(ws)
+
+        assertTrue(
+            "the profile's notifications default must reach the launch path",
+            guest.execCalls.any { it == NotifySendProvisioner.installCommand() }
+        )
+        assertTrue(
+            "the profile's clipboard default must reach the launch path",
+            guest.execCalls.any { it == ClipboardBridgeProvisioner.installCommand() }
+        )
+        assertTrue(
+            "the profile's audio default must reach the launch path",
+            guest.execCalls.any { it == AudioBridgeProvisioner.prepareCommand() }
+        )
+        assertTrue(
+            "the profile's open-url default must reach the launch path",
+            guest.execCalls.any { it == XdgOpenProvisioner.installCommand() }
+        )
+        assertTrue("Recommended keeps ssh off", guest.startedDaemons.isEmpty())
+    }
+
+    @Test
+    fun aRestrictedProfileTurnsEveryIntegrationOffAtLaunch() = runBlocking {
+        val guest = RecordingGuestFeatureHost().withSshdInstalled()
+        reconciler(repositoryWithProfile(WorkspaceAccessProfile.RESTRICTED), guest).launchReconcile(ws)
+
+        assertFalse(guest.execCalls.any { it == NotifySendProvisioner.installCommand() })
+        assertFalse(guest.execCalls.any { it == ClipboardBridgeProvisioner.installCommand() })
+        assertFalse(guest.execCalls.any { it == AudioBridgeProvisioner.prepareCommand() })
+        assertFalse(guest.execCalls.any { it == XdgOpenProvisioner.installCommand() })
+        assertTrue(guest.startedDaemons.isEmpty())
+    }
+
+    @Test
+    fun anExplicitOverrideBeatsTheProfileDefaultAtLaunch() = runBlocking {
+        val guest = RecordingGuestFeatureHost().withSshdInstalled()
+        reconciler(
+            repositoryWithProfile(
+                WorkspaceAccessProfile.RESTRICTED,
+                overrides = mapOf(
+                    SshdProvisioner.FEATURE_SSH to true,
+                    NotifySendProvisioner.FEATURE_NOTIFICATIONS to true
+                )
+            ),
+            guest
+        ).launchReconcile(ws)
+
+        assertEquals(1, guest.startedDaemons.size)
+        assertEquals(SshdProvisioner.DAEMON_NAME, guest.startedDaemons.single().first)
+        assertTrue(guest.execCalls.any { it == NotifySendProvisioner.installCommand() })
+    }
+
+    @Test
+    fun corruptProfileMetadataFallsBackToLegacyAtLaunch() = runBlocking {
+        // A half-understood access block must behave like a pre-profile
+        // workspace, never like a broader profile.
+        val repository = InMemoryWorkspaceRepository().apply {
+            add(
+                buildWorkspaceMetadata(
+                    ws,
+                    featureToggles = emptyMap(),
+                    attributes = mapOf(
+                        WorkspaceAccessPolicy.KEY_SCHEMA to "1",
+                        WorkspaceAccessPolicy.KEY_PROFILE to "future-profile"
+                    )
+                )
+            )
+        }
+        val guest = RecordingGuestFeatureHost().withSshdInstalled()
+        reconciler(repository, guest).launchReconcile(ws)
+
+        assertTrue(
+            "Legacy keeps the built-in notifications default",
+            guest.execCalls.any { it == NotifySendProvisioner.installCommand() }
+        )
+        assertTrue("Legacy keeps ssh at its built-in off default", guest.startedDaemons.isEmpty())
     }
 
     @Test
@@ -252,6 +379,7 @@ class WorkspaceFeatureReconcilerTest {
             notificationSupervisor(guest),
             clipboardSupervisor(guest),
             audioSupervisor(guest),
+            xdgOpenSupervisor(guest),
             WorkspaceNetworkProvisioner(launchRepository, guest, HostDnsProvider { emptyList() }),
             WorkspaceHealthRegistry()
         ).launchReconcile(ws)
@@ -263,7 +391,7 @@ class WorkspaceFeatureReconcilerTest {
         assertEquals(1, guest.startedDaemons.size)
     }
 
-    // ── UI/UX Phase 6: the launch path applies the persisted settings ──
+    // ── UI/UX: the launch path applies the persisted settings ──
 
     @Test
     fun launchStartsSshdOnThePersistedPort() = runBlocking {
@@ -299,7 +427,7 @@ class WorkspaceFeatureReconcilerTest {
 
     @Test
     fun aPreSettingsWorkspaceLaunchesWithTheOldDefaults() = runBlocking {
-        // Every workspace that existed before Phase 6 has no attributes at all.
+        // Every workspace that existed before has no attributes at all.
         // FeatureSettings.from is total and fail-open, so this must behave exactly
         // as it did before rather than refusing to launch.
         val guest = RecordingGuestFeatureHost().withSshdInstalled()
@@ -370,6 +498,7 @@ class WorkspaceFeatureReconcilerTest {
             notificationSupervisor(guest),
             clipboardSupervisor(guest),
             audioSupervisor(guest),
+            xdgOpenSupervisor(guest),
             WorkspaceNetworkProvisioner(brokenRepository, guest, HostDnsProvider { emptyList() }),
             WorkspaceHealthRegistry()
         ).launchReconcile(ws)
@@ -430,7 +559,7 @@ class WorkspaceFeatureReconcilerTest {
         reconciler(repositoryWith(sshOnly(true)), guest).onSessionStopping(ws)
     }
 
-    // ── §1.111: notifications on the same launch path ──
+    // notifications on the same launch path ──
 
     @Test
     fun theNotificationShimIsInstalledAtLaunchWhenTheToggleIsOn() = runBlocking {
@@ -526,7 +655,7 @@ class WorkspaceFeatureReconcilerTest {
         assertFalse(guest.execCalls.any { it == NotifySendProvisioner.uninstallCommand() })
     }
 
-    // ── §1.112: clipboard on the same launch path ──
+    // clipboard on the same launch path ──
 
     @Test
     fun theClipboardBridgeIsInstalledAtLaunchWhenTheToggleIsOn() = runBlocking {
@@ -586,7 +715,7 @@ class WorkspaceFeatureReconcilerTest {
 
         reconciler.onSessionStopping(ws)
 
-        // Deliberately different from §1.111, which leaves its shim behind: this
+        // Deliberately different from, which leaves its shim behind: this
         // file is a copy of the user's clipboard, and a stopped workspace has no
         // business keeping one in its rootfs.
         assertFalse("the mirror must not survive the session", mirror.exists())
@@ -607,7 +736,8 @@ class WorkspaceFeatureReconcilerTest {
                     SshdProvisioner.FEATURE_SSH to true,
                     NotifySendProvisioner.FEATURE_NOTIFICATIONS to true,
                     ClipboardBridgeProvisioner.FEATURE_CLIPBOARD to true,
-                    AudioBridgeProvisioner.FEATURE_AUDIO to true
+                    AudioBridgeProvisioner.FEATURE_AUDIO to true,
+                    XdgOpenProvisioner.FEATURE_OPEN_URL to true
                 )
             ),
             guest
@@ -617,9 +747,10 @@ class WorkspaceFeatureReconcilerTest {
         assertTrue(guest.execCalls.any { it == NotifySendProvisioner.installCommand() })
         assertTrue(guest.execCalls.any { it == ClipboardBridgeProvisioner.installCommand() })
         assertTrue(guest.execCalls.any { it == AudioBridgeProvisioner.prepareCommand() })
+        assertTrue(guest.execCalls.any { it == XdgOpenProvisioner.installCommand() })
     }
 
-    // ── §1.113: audio on the same launch path ──
+    // audio on the same launch path ──
 
     @Test
     fun theAudioBridgeIsCreatedAtLaunchWhenTheToggleIsOn() = runBlocking {
@@ -682,14 +813,60 @@ class WorkspaceFeatureReconcilerTest {
         reconciler.launchReconcile(ws)
         reconciler.onSessionStopping(ws)
 
-        // Unlike §1.112's mirror there is no file holding data at rest — a FIFO's
+        // Unlike 's mirror there is no file holding data at rest — a FIFO's
         // bytes exist only in the kernel buffer while both ends are open — so the
         // teardown must NOT run the guest uninstall (the toggle is still on and
         // the guest may already be gone), only stop the pump.
         assertFalse(guest.execCalls.any { it == AudioBridgeProvisioner.uninstallCommand() })
     }
 
-    // ── scope guard (§1.109's rule, re-asserted for the launch path) ──
+    // open-url on the same launch path ──
+
+    @Test
+    fun theXdgOpenShimIsInstalledAtLaunchWhenTheToggleIsOn() = runBlocking {
+        val guest = RecordingGuestFeatureHost()
+        reconciler(repositoryWith(openUrlOnly(true)), guest).launchReconcile(ws)
+
+        assertTrue(
+            "the launch path must install the xdg-open shim: ${guest.execCalls}",
+            guest.execCalls.any { it == XdgOpenProvisioner.installCommand() }
+        )
+    }
+
+    @Test
+    fun openUrlAppliesByDefaultBecauseTheBuiltInDefaultIsOn() = runBlocking {
+        // Like notifications/clipboard/audio, and unlike ssh, this feature ships
+        // enabled — a workspace that never opened the Features tab still gets a
+        // working `xdg-open`.
+        assertTrue(
+            "this test assumes open-url defaults to on",
+            WorkspaceContent.builtinFeatureDefaults.getValue(XdgOpenProvisioner.FEATURE_OPEN_URL)
+        )
+        val guest = RecordingGuestFeatureHost()
+        reconciler(repositoryWith(emptyMap()), guest).launchReconcile(ws)
+
+        assertTrue(guest.execCalls.any { it == XdgOpenProvisioner.installCommand() })
+    }
+
+    @Test
+    fun aDisabledOpenUrlToggleInstallsNothing() = runBlocking {
+        val guest = RecordingGuestFeatureHost()
+        reconciler(repositoryWith(openUrlOnly(false)), guest).launchReconcile(ws)
+
+        assertFalse(guest.execCalls.any { it == XdgOpenProvisioner.installCommand() })
+    }
+
+    @Test
+    fun launchingDoesNotOpenAnyUrlOnItsOwn() = runBlocking {
+        val guest = RecordingGuestFeatureHost()
+        reconciler(repositoryWith(openUrlOnly(true)), guest).launchReconcile(ws)
+
+        // Only a guest record can trigger an open; provisioning itself never
+        // produces one.
+        assertTrue(urlOpener.opened.isEmpty())
+    }
+
+    // ── scope guard ('s rule, re-asserted for the launch path) ──
 
     @Test
     fun theLaunchPathTouchesNoOtherDaemonAndNoLifecycleCommand() = runBlocking {

@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.111 — Pure (JVM-testable) logic for the Workspace **Notifications**
+ * Pure (JVM-testable) logic for the Workspace **Notifications**
  * feature: the guest-side consumer of the `notifications` feature toggle
  * ([com.fem.linexa.data.WorkspaceContent] id `"notifications"`).
  *
@@ -12,9 +12,9 @@ package com.fem.linexa.service.runtime.features
  * [WorkspaceNotificationSupervisor]; the Android posting lives in
  * [AndroidGuestNotificationBridge].
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.111):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
- * - **A `notify-send` shim + a spool directory, not a daemon.** §4's plan for
+ * - **A `notify-send` shim + a spool directory, not a daemon.** 's plan for
  *   this feature is "a small `notify-send` → Android `Notification` shim". The
  *   guest half is therefore a *script*, not a long-lived process: there is no
  *   daemon to supervise, nothing to leak if the app dies, and a guest that
@@ -36,7 +36,7 @@ package com.fem.linexa.service.runtime.features
  *   contain NUL), so [decodeRecord] recovers the exact argv the guest passed
  *   and [parseNotifySend] applies the grammar in a pure function.
  *
- * - **Guest content is untrusted input** (§1.14). Summary/body come from
+ * - **Guest content is untrusted input**. Summary/body come from
  *   arbitrary code the user ran inside their workspace, so [sanitizeText]
  *   strips control characters and bounds every field before it can reach a
  *   notification; [decodeRecord] rejects an over-sized record outright. A
@@ -46,7 +46,7 @@ package com.fem.linexa.service.runtime.features
  * - **The shim always exits 0.** A guest script that calls `notify-send` must
  *   not fail because Linexa's spool is missing or unwritable — the whole
  *   feature is an add-on to someone else's script, so every failure path is
- *   swallowed (fail-open, matching §1.27's config-application policy).
+ *  swallowed (fail-open, matching 's config-application policy).
  */
 object NotifySendProvisioner {
 
@@ -91,7 +91,7 @@ object NotifySendProvisioner {
     /**
      * The `notify-send` replacement installed at [SHIM_GUEST_PATH].
      *
-     * POSIX `sh` only (a rootfs may ship nothing but busybox ash — the §0
+     * POSIX `sh` only (a rootfs may ship nothing but busybox ash — the
      * supported set includes Alpine). Notable properties, all deliberate:
      *
      * - **Writes then renames.** The host only reads `*[RECORD_EXTENSION]`, so
@@ -111,7 +111,7 @@ object NotifySendProvisioner {
         tempExtension: String = RECORD_TEMP_EXTENSION
     ): String = """
         #!/bin/sh
-        # Linexa notify-send shim (§1.111) — forwards a guest notification to
+        # Linexa notify-send shim — forwards a guest notification to
         # the Android host by dropping one NUL-separated argv record into the
         # spool directory. Never fails the calling script.
         dir='$spoolDir'
@@ -136,7 +136,7 @@ object NotifySendProvisioner {
      * The script is delivered through a quoted heredoc (`<<'LINEXA_EOF'`) so
      * the guest shell performs **no** expansion on its body — the `$@`/`$$` in
      * [shimScript] must reach the file verbatim. The command is built only from
-     * values this object owns; no user-supplied string is interpolated (§1.14).
+     * values this object owns; no user-supplied string is interpolated.
      */
     fun installCommand(): String = buildString {
         append("mkdir -p ")
@@ -328,7 +328,7 @@ object NotifySendProvisioner {
 }
 
 /**
- * §1.111 — one notification a guest asked for, already parsed, bounded and
+ * one notification a guest asked for, already parsed, bounded and
  * sanitized by [NotifySendProvisioner.parseNotifySend].
  *
  * Deliberately a host-side value type with no Android imports so the parse
@@ -346,7 +346,7 @@ data class GuestNotification(
 )
 
 /**
- * §1.111 — freedesktop urgency levels, mapped to Android priority by the
+ * freedesktop urgency levels, mapped to Android priority by the
  * bridge. Unknown/garbage values resolve to [NORMAL] rather than failing the
  * notification: urgency is a hint, not a gate.
  */

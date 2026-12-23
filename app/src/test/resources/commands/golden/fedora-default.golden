@@ -1,0 +1,82 @@
+# linexa resolved-catalog golden v1
+# distro=fedora version=default
+# generated from app/src/main/assets/commands/quick_commands.yaml
+category	id=system	name=System	description=Package database and system information operations.
+  action	id=update-system	name=Check for updates and upgrade	description=Refreshes metadata and upgrades every package with dnf.	icon=refresh	kind=update	command=dnf upgrade -y --refresh
+  action	id=clean-package-cache	name=Clean package manager cache	description=Removes cached packages and metadata.	icon=delete	command=dnf clean all
+  action	id=autoremove	name=Autoremove unused packages	description=Removes packages that were installed as dependencies and are no longer needed.	icon=delete	command=dnf autoremove -y
+  action	id=system-info	name=View system info	description=CPU and memory overview, plus the Android host feed when available.	icon=info	kind=check	command=echo '--- CPU ---'; lscpu | head -12; echo '--- MEMORY ---'; free -h; echo '--- LINEXA FEED ---'; linexa-hostinfo 2>/dev/null || echo 'linexa-hostinfo feed not available'
+  action	id=disk-usage	name=Disk usage	description=Filesystem usage of the workspace.	icon=storage	kind=check	command=df -h
+  action	id=clear-screen	name=Clear screen	description=Clears the terminal display.	command=clear
+category	id=software-management	name=Software Management	description=Install or remove desktop applications from Fedora's archive.
+  application	id=gimp	name=GIMP	description=GNU Image Manipulation Program.
+    action	id=gimp-install	name=Install	kind=install	command=dnf install -y gimp
+    action	id=gimp-remove	name=Uninstall	kind=remove	command=dnf remove -y gimp
+  application	id=krita	name=Krita	description=Digital painting application.
+    action	id=krita-install	name=Install	kind=install	command=dnf install -y krita
+    action	id=krita-remove	name=Uninstall	kind=remove	command=dnf remove -y krita
+  application	id=octave	name=Octave	description=Scientific computing environment.
+    action	id=octave-install	name=Install	kind=install	command=dnf install -y octave
+    action	id=octave-remove	name=Uninstall	kind=remove	command=dnf remove -y octave
+  application	id=kdenlive	name=Kdenlive	description=KDE's non-linear video editor.
+    action	id=kdenlive-install	name=Install	kind=install	command=dnf install -y kdenlive
+    action	id=kdenlive-remove	name=Uninstall	kind=remove	command=dnf remove -y kdenlive
+  application	id=libreoffice	name=LibreOffice	description=The full LibreOffice suite (large download).
+    action	id=libreoffice-install	name=Install	kind=install	command=dnf install -y libreoffice
+    action	id=libreoffice-remove	name=Uninstall	kind=remove	command=dnf remove -y libreoffice*
+  application	id=vlc	name=VLC media player	description=Multimedia player; enables the RPM Fusion free repository first, because Fedora's own archive does not carry VLC.
+    action	id=vlc-install	name=Install	kind=install	command=dnf install -y https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm && dnf install -y vlc
+    action	id=vlc-remove	name=Uninstall	kind=remove	command=dnf remove -y vlc
+  application	id=thunderbird	name=Thunderbird	description=Mail and calendar client from Fedora's archive.
+    action	id=thunderbird-install	name=Install	kind=install	command=dnf install -y thunderbird
+    action	id=thunderbird-remove	name=Uninstall	kind=remove	command=dnf remove -y thunderbird
+category	id=browsers	name=Browsers	description=Web browsers packaged for Fedora.
+  application	id=chromium-browser	name=Chromium Browser	description=Open-source browser from Fedora's archive.
+    action	id=chromium-install	name=Install	kind=install	command=dnf install -y chromium
+    action	id=chromium-remove	name=Uninstall	kind=remove	command=dnf remove -y chromium
+  application	id=firefox	name=Firefox	description=Firefox from Fedora's archive.
+    action	id=firefox-install	name=Install	kind=install	command=dnf install -y firefox
+    action	id=firefox-remove	name=Uninstall	kind=remove	command=dnf remove -y firefox
+category	id=development	name=Development	description=Compilers, build systems and language toolchains from Fedora's archive.
+  application	id=build-tools	name=GCC & build tools	description=gcc, g++, make and pkg-config.
+    action	id=build-tools-install	name=Install	kind=install	command=dnf install -y gcc gcc-c++ make pkgconf-pkg-config && gcc --version | head -1
+    action	id=build-tools-remove	name=Uninstall	kind=remove	command=dnf remove -y gcc gcc-c++ make pkgconf-pkg-config
+  application	id=cmake	name=CMake
+    action	id=cmake-install	name=Install	kind=install	command=dnf install -y cmake && cmake --version | head -1
+    action	id=cmake-remove	name=Uninstall	kind=remove	command=dnf remove -y cmake
+  application	id=python3	name=Python 3 + venv	description=Fedora enforces PEP 668, so a virtual environment is provisioned for pip installs.
+    action	id=python3-install	name=Install	kind=install	command=dnf install -y python3 python3-pip && mkdir -p ~/venvs && python3 -m venv ~/venvs/default && ~/venvs/default/bin/pip install --upgrade pip && echo "Activate with: source ~/venvs/default/bin/activate"
+    action	id=python3-remove	name=Uninstall	kind=remove	command=dnf remove -y python3-pip
+  application	id=nodejs	name=Node.js & npm
+    action	id=nodejs-install	name=Install	kind=install	command=dnf install -y nodejs npm && node --version
+    action	id=nodejs-remove	name=Uninstall	kind=remove	command=dnf remove -y nodejs npm
+  application	id=golang	name=Go
+    action	id=golang-install	name=Install	kind=install	command=dnf install -y golang && go version
+    action	id=golang-remove	name=Uninstall	kind=remove	command=dnf remove -y golang
+  application	id=rust	name=Rust	description=rustc and cargo from Fedora's archive.
+    action	id=rust-install	name=Install	kind=install	command=dnf install -y rust cargo && rustc --version
+    action	id=rust-remove	name=Uninstall	kind=remove	command=dnf remove -y rust cargo
+  application	id=openjdk	name=Java (OpenJDK 21)
+    action	id=openjdk-install	name=Install	kind=install	command=dnf install -y java-21-openjdk-headless && java --version
+    action	id=openjdk-remove	name=Uninstall	kind=remove	command=dnf remove -y java-21-openjdk-headless
+  application	id=git	name=Git
+    action	id=git-install	name=Install	kind=install	command=dnf install -y git && git --version
+    action	id=git-remove	name=Uninstall	kind=remove	command=dnf remove -y git
+category	id=networking	name=Networking	description=Diagnostics and transfer tools.
+  application	id=net-tools	name=Network diagnostics	description=ping, dig, traceroute and mtr.
+    action	id=net-tools-install	name=Install	kind=install	command=dnf install -y iputils bind-utils traceroute mtr
+    action	id=net-tools-remove	name=Uninstall	kind=remove	command=dnf remove -y bind-utils traceroute mtr
+  application	id=curl-wget	name=curl & wget	description=Command-line HTTP clients.
+    action	id=curl-wget-install	name=Install	kind=install	command=dnf install -y curl wget && curl --version | head -1
+    action	id=curl-wget-remove	name=Uninstall	kind=remove	command=dnf remove -y curl wget
+  application	id=openssh-client	name=SSH client
+    action	id=openssh-client-install	name=Install	kind=install	command=dnf install -y openssh-clients && ssh -V 2>&1
+    action	id=openssh-client-remove	name=Uninstall	kind=remove	command=dnf remove -y openssh-clients
+category	id=general-system	name=System Tools	description=Portable diagnostics that work on every distribution.
+  action	id=update-system	name=Update System	description=Updates packages via whichever package manager the guest actually ships.	icon=refresh	kind=update	command=if command -v apt-get >/dev/null 2>&1; then apt-get update && apt-get upgrade -y; elif command -v apk >/dev/null 2>&1; then apk update && apk upgrade; elif command -v pacman >/dev/null 2>&1; then pacman -Syu --noconfirm; elif command -v dnf >/dev/null 2>&1; then dnf upgrade -y; elif command -v zypper >/dev/null 2>&1; then zypper --non-interactive update -y; else echo 'no supported package manager found'; fi
+  action	id=system-info	name=System Info	description=Hardware and OS overview.	icon=info	kind=check	command=command -v fastfetch >/dev/null 2>&1 && fastfetch || (echo 'fastfetch is not installed — OS release:'; cat /etc/os-release)
+  action	id=hardware-info	name=Hardware Info	description=CPU cores, clocks and memory from the Android host.	icon=cpu	kind=check	command=(lscpu 2>/dev/null || head -25 /proc/cpuinfo); echo '---'; free -h 2>/dev/null || head -12 /proc/meminfo; echo '---'; linexa-hostinfo 2>/dev/null || echo '(host feed unavailable)'
+  action	id=disk-usage	name=Disk Usage	description=Free space per mount.	icon=storage	kind=check	command=df -h --exclude-type=tmpfs --exclude-type=devtmpfs 2>/dev/null || df -h
+  action	id=memory-usage	name=Memory	description=RAM and swap usage.	icon=memory	kind=check	command=free -h 2>/dev/null || head -12 /proc/meminfo
+  action	id=network-info	name=Network Info	description=Interfaces and current IP addresses.	icon=network	kind=check	command=ip -brief address show 2>/dev/null || hostname -I
+  action	id=clear-screen	name=Clear Screen	description=Clears the terminal display.	command=clear

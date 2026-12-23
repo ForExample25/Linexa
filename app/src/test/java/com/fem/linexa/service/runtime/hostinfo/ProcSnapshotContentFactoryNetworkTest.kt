@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The guest-visible network telemetry synthesis (Phase 8): /proc/net/dev
+ * The guest-visible network telemetry synthesis: /proc/net/dev
  * rows with REAL counters, kernel-shaped route lines in hex network order,
  * if_inet6 scope nibbles — plus the "absence is header-only, never fake"
  * guarantees that keep parsers fed without inventing data.

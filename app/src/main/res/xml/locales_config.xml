@@ -9,10 +9,20 @@
   single behavior on every supported version, so the two paths never disagree
   about which languages exist.
 
-  Keep this list in sync with the `values-*` resource folders: `en` is the
-  default (`values/`) and `fa` is `values-fa/`.
+  Keep this list in sync with the `values-*` resource folders and AppLanguage:
+  `en` is the default (`values/`); `fa`, `zh` (Simplified Chinese), `hi`, `ru`,
+  `ar`, `de`, `fr`, `es`, `pt` and `ja` live in `values-<tag>/`.
 -->
 <locale-config xmlns:android="http://schemas.android.com/apk/res/android">
     <locale android:name="en" />
     <locale android:name="fa" />
+    <locale android:name="zh" />
+    <locale android:name="hi" />
+    <locale android:name="ru" />
+    <locale android:name="ar" />
+    <locale android:name="de" />
+    <locale android:name="fr" />
+    <locale android:name="es" />
+    <locale android:name="pt" />
+    <locale android:name="ja" />
 </locale-config>

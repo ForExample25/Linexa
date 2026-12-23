@@ -5,7 +5,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * 2026-09-02 (guided desktop installer, Phase 3) — JVM tests for
+ * 2026-09-02 (guided desktop installer,) — JVM tests for
  * [AptSimulateParser]: the read-only `apt-get -s` quote parser and the
  * streaming install-progress classifier.
  *

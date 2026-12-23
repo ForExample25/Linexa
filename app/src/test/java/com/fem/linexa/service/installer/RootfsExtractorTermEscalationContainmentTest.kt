@@ -20,7 +20,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * 10E (OPT-TEST-005) / RootFS R1: the extraction timeout path against a
+ * 10E / RootFS R1: the extraction timeout path against a
  * PRoot host with a descendant that IGNORES SIGTERM — [FakeProot]'s
  * `IGNORES_TERM` scenario, now with a real `sleep` child.
  *
@@ -39,7 +39,7 @@ import org.junit.rules.TemporaryFolder
  *    host and its TERM-ignoring child, report containment as confirmed, and
  *    leave staging in place for the caller's normal cleanup.
  *
- * The real `Os.kill` variant of test 2 remains the Phase 4 DEVICE row, where
+ * The real `Os.kill` variant of test 2 remains the DEVICE row, where
  * Android's kernel and `/proc` visibility are the system under test.
  */
 class RootfsExtractorTermEscalationContainmentTest {
@@ -79,7 +79,7 @@ class RootfsExtractorTermEscalationContainmentTest {
     @Before
     fun setUp() {
         ProotRuntimeTestHarness.resetSeccompMemo()
-        // RF-013: the §1.46 execve preflights are debug-capture gated now,
+        // the execve preflights are debug-capture gated now,
         // and IGNORES_TERM counts them to make the real attempt invocation
         // #3. Run this test in the configuration that produces preflights.
         DebugCapture.setEnabled(true)

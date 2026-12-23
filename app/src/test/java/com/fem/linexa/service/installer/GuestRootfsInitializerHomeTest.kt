@@ -10,6 +10,7 @@ import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -77,6 +78,23 @@ class GuestRootfsInitializerHomeTest {
             File(rootfs, "etc/skel/.bashrc").writeText("# stock bashrc\n")
         }
         return rootfs
+    }
+
+    /**
+     * The Android shape: the rootfs itself is a real directory, but one of
+     * its ancestors is reachable through a second host path (on device
+     * `/data/user/0/<pkg>` aliases `/data/data/<pkg>`). The rootfs final
+     * component is deliberately not a symlink, matching a real install.
+     */
+    private fun aliasedRootfs(
+        passwd: String = "root:x:0:0:root:/root:/bin/bash\n",
+        group: String = "root:x:0:\nsudo:x:27:\n",
+        shadow: String? = "root:*:19000:0:99999:7:::\n"
+    ): Pair<File, File> {
+        val real = rootfs(passwd = passwd, group = group, shadow = shadow)
+        val aliasParent = File(tmp.newFolder("rootfs-alias"), "parent")
+        Files.createSymbolicLink(aliasParent.toPath(), real.parentFile.toPath())
+        return real to File(aliasParent, real.name)
     }
 
     private fun assertHealthyHome(home: File) {
@@ -362,5 +380,74 @@ class GuestRootfsInitializerHomeTest {
             names
         )
         assertTrue("Pictures must not be replaced by Photos", "Pictures" in names && "Photos" in names)
+    }
+
+    // ── I4-01: both host spellings of the rootfs ──────────────────────────
+
+    @Test
+    fun `an aliased rootfs provisions the account and home through the canonical root`() {
+        val (real, alias) = aliasedRootfs()
+
+        val identity = initializer.ensureGuestUser(alias, "ws-alias", "linexa", "/home/linexa")
+
+        assertEquals("/home/linexa", identity.home)
+        assertFalse(identity.isRoot)
+        assertHealthyHome(File(real, "home/linexa"))
+        assertTrue(
+            File(real, "etc/passwd").readText()
+                .contains("linexa:x:1000:1000:Linexa User:/home/linexa:/bin/bash")
+        )
+        assertTrue(File(real, "etc/group").readText().lines().any { it.startsWith("linexa:") })
+        assertTrue(File(real, "etc/shadow").readText().lines().any { it.startsWith("linexa:") })
+        assertEquals(
+            "the account must be created exactly once",
+            1,
+            File(real, "etc/passwd").readText().lines().count { it.startsWith("linexa:") }
+        )
+
+        // A restart reruns the same path through the other spelling.
+        val again = newInitializer().ensureGuestUser(real, "ws-alias", "linexa", "/home/linexa")
+
+        assertEquals(identity, again)
+        assertHealthyHome(File(real, "home/linexa"))
+        assertEquals(
+            "no duplicate account after a restart",
+            1,
+            File(real, "etc/passwd").readText().lines().count { it.startsWith("linexa:") }
+        )
+    }
+
+    @Test
+    fun `an aliased rootfs installs colors apt lock-wait and the workspace README`() {
+        val (real, alias) = aliasedRootfs()
+        File(real, "etc/apt/apt.conf.d").mkdirs()
+        val workspace = File(real, "home/linexa/workspace").apply { mkdirs() }
+
+        assertNull(initializer.ensureGuestTerminalColors(alias, "ws-alias", "/home/linexa"))
+        assertNull(initializer.ensureAptLockWait(alias, "ws-alias"))
+        assertNull(initializer.ensureGuestWorkspace(alias, "ws-alias", "/home/linexa/workspace"))
+
+        val colors = File(real, "home/linexa/.termux/colors.properties")
+        val aptLockWait = File(real, "etc/apt/apt.conf.d/99linexa-lock-wait")
+        val readme = File(workspace, "README.md")
+        assertTrue("colors.properties must exist", colors.isFile)
+        assertTrue("99linexa-lock-wait must exist", aptLockWait.isFile)
+        assertTrue("the workspace README must exist", readme.isFile)
+        assertTrue(colors.readText().isNotEmpty())
+        assertTrue(aptLockWait.readText().isNotEmpty())
+        assertTrue(readme.readText().isNotEmpty())
+        val colorsBefore = colors.readText()
+        val aptBefore = aptLockWait.readText()
+        val readmeBefore = readme.readText()
+
+        // The restart re-run uses the other spelling and must change nothing.
+        val restarted = newInitializer()
+        assertNull(restarted.ensureGuestTerminalColors(real, "ws-alias", "/home/linexa"))
+        assertNull(restarted.ensureAptLockWait(real, "ws-alias"))
+        assertNull(restarted.ensureGuestWorkspace(real, "ws-alias", "/home/linexa/workspace"))
+
+        assertEquals(colorsBefore, colors.readText())
+        assertEquals(aptBefore, aptLockWait.readText())
+        assertEquals(readmeBefore, readme.readText())
     }
 }

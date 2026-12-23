@@ -3,19 +3,13 @@ package com.fem.linexa.ui.screens.home
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import com.fem.linexa.data.Workspace
-import com.fem.linexa.domain.settings.AppLanguage
-import com.fem.linexa.domain.settings.ColorTheme
-import com.fem.linexa.domain.settings.RecentSessionsLayout
-import com.fem.linexa.domain.settings.SettingsRepository
-import com.fem.linexa.domain.settings.TerminalToolbarSettings
-import com.fem.linexa.domain.settings.ThemeMode
-import com.fem.linexa.domain.version.AppVersionProvider
 import com.fem.linexa.domain.workspace.DistroInfo
 import com.fem.linexa.domain.workspace.RuntimeConfig
 import com.fem.linexa.domain.workspace.TerminalSettings
 import com.fem.linexa.domain.workspace.WorkspaceMetadata
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.domain.workspace.WorkspaceStatus
+import com.fem.linexa.service.distro.LrsCatalogRepository
 import com.fem.linexa.service.rootfs.RootFsInspector
 import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
 import com.fem.linexa.service.runtime.WorkspaceFileManager
@@ -51,11 +45,11 @@ import org.mockito.Mockito
  * The Home list's *enrichment* contract, after performance remediation 2026-11-23.
  *
  * This replaces `HomeViewModelPreviewTest`, whose subject — a declared preview
- * image reaching the card — no longer exists: PERF-005 found that
+ * image reaching the card — no longer exists: found that
  * `Workspace.previewImage` had no consumer at all, and the field plus its
  * per-workspace canonicalization were removed. What is kept here is the half of
  * that file that still describes shipped behaviour: the size line's
- * measured-vs-absent distinction, and a new pin on PERF-011's single emission
+ * measured-vs-absent distinction, and a new pin on 's single emission
  * per enrichment pass.
  *
  * **Real time, not virtual.** `workspacesUi` combines `debounce(150)` with
@@ -155,13 +149,11 @@ class HomeViewModelEnrichmentTest {
         fileManager,
         deleter,
         store,
-        // What's New is not this test's subject, so both collaborators are pinned to
-        // the one configuration that keeps the card out of the way: a fresh install
-        // with the baseline already recorded, which `WhatsNewDecision` resolves to
-        // `Hide`. Pinned rather than mocked so a future change to the decision cannot
-        // make these assertions start depending on changelog state.
-        NoWhatsNewSettings(),
-        FirstInstallVersionProvider()
+        // The catalog is not this test's subject; an empty catalog keeps the
+        // picker out of the way and refreshIfStale() is a no-op mock.
+        Mockito.mock(LrsCatalogRepository::class.java).also {
+            Mockito.`when`(it.installable).thenReturn(MutableStateFlow(emptyList()))
+        }
     )
 
     /**
@@ -207,7 +199,7 @@ class HomeViewModelEnrichmentTest {
     fun anUnmeasurableWorkspaceReportsNoSizeRatherThanZero() {
         // A row whose directory holds nothing yet — the shape of a workspace
         // created before its rootfs, or one being deleted from under the list
-        // (§1.117). "0 B" here would state a measurement that was never taken.
+        // . "0 B" here would state a measurement that was never taken.
         seed("ws1")
 
         assertNull(
@@ -216,11 +208,11 @@ class HomeViewModelEnrichmentTest {
         )
     }
 
-    // ── PERF-011: one emission per enrichment pass ─────────────────────
+    // one emission per enrichment pass ─────────────────────
 
     @Test
     fun homeOpensExactlyOneRoomObserver() {
-        // Phase 1 (2026-11-24): `workspacesUi` and `observeWorkspaces` each used
+        // `workspacesUi` and `observeWorkspaces` each used
         // to call `repository.observeAll()`, so one HomeViewModel ran two Room
         // observers over the same table. The card pipeline now derives from the
         // single `workspaceRows` bridge owned by `observeWorkspaces`.
@@ -259,7 +251,7 @@ class HomeViewModelEnrichmentTest {
 
     @Test
     fun theFirstEnrichedEmissionCarriesEveryWorkspace() {
-        // PERF-011: Stage 2 used to emit the whole list after *each* workspace,
+        // Stage 2 used to emit the whole list after *each* workspace,
         // so N cards produced N full-list emissions and N re-runs of
         // `visibleWorkspaces` (search + filter + sort). It now emits once, when
         // the pass completes. The observable difference is the *first* emission
@@ -271,7 +263,7 @@ class HomeViewModelEnrichmentTest {
         // filesystem walks, so in practice it observes the first one. A failure
         // is therefore meaningful; a pass is consistent with the fix but not a
         // proof of it — the device measurement in the remediation report is the
-        // primary evidence for PERF-011.
+        // primary evidence for
         seed("ws1")
         seed("ws2")
         seed("ws3")
@@ -327,49 +319,5 @@ class HomeViewModelEnrichmentTest {
         override suspend fun updateStatus(id: String, status: WorkspaceStatus) = Unit
         override suspend fun updateFeatureToggles(id: String, toggles: Map<String, Boolean>) = Unit
         override suspend fun updateAttributes(id: String, attributes: Map<String, String>) = Unit
-    }
-
-    /**
-     * A settings store that already knows about the running build, so the What's New
-     * card never enters these assertions. The acknowledged version is deliberately
-     * higher than any catalog entry rather than equal to one, so it stays `Hide` even
-     * after a future `versionCode` bump.
-     */
-    private class NoWhatsNewSettings : SettingsRepository {
-        override fun observeLastAcknowledgedWhatsNewVersion(): Flow<Int> =
-            MutableStateFlow(Int.MAX_VALUE)
-
-        override suspend fun setLastAcknowledgedWhatsNewVersion(versionCode: Int) = Unit
-
-        // Untouched by Home's card list.
-        override fun observeDebugEnabled(): Flow<Boolean> = MutableStateFlow(false)
-        override suspend fun isDebugEnabled(): Boolean = false
-        override suspend fun setDebugEnabled(enabled: Boolean) = Unit
-        override fun observeThemeMode(): Flow<ThemeMode> = MutableStateFlow(ThemeMode.SYSTEM)
-        override fun currentThemeMode(): ThemeMode = ThemeMode.SYSTEM
-        override suspend fun setThemeMode(mode: ThemeMode) = Unit
-        override fun observeColorTheme(): Flow<ColorTheme> = MutableStateFlow(ColorTheme.ALPINE_BLUE)
-        override fun currentColorTheme(): ColorTheme = ColorTheme.ALPINE_BLUE
-        override suspend fun setColorTheme(theme: ColorTheme) = Unit
-        // The app language is not read by the What's New decision.
-        override fun observeAppLanguage(): Flow<AppLanguage> = MutableStateFlow(AppLanguage.SYSTEM)
-        override fun currentAppLanguage(): AppLanguage = AppLanguage.SYSTEM
-        override suspend fun setAppLanguage(language: AppLanguage) = Unit
-        // Terminal UI preferences are not read by the What's New decision.
-        override fun observeRecentSessionsLayout(): Flow<RecentSessionsLayout> =
-            MutableStateFlow(RecentSessionsLayout.DEFAULT)
-        override suspend fun setRecentSessionsLayout(layout: RecentSessionsLayout) = Unit
-        override fun observeTerminalToolbar(): Flow<TerminalToolbarSettings> =
-            MutableStateFlow(TerminalToolbarSettings.DEFAULT)
-        override suspend fun setTerminalToolbar(settings: TerminalToolbarSettings) = Unit
-        // The terminal font size left the repository in the 2026-08-29 terminal
-        // migration — the terminal owns its appearance (TerminalFontPreference).
-    }
-
-    /** The version seam, pinned. See [NoWhatsNewSettings] for why. */
-    private class FirstInstallVersionProvider : AppVersionProvider {
-        override val versionCode: Int = Int.MAX_VALUE
-        override val versionName: String? = "1.0"
-        override val isFirstInstall: Boolean = true
     }
 }

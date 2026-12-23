@@ -1,10 +1,14 @@
 package com.fem.linexa.service.runtime.container
 
+import com.fem.linexa.core.filesystem.ProcessSignal
+import com.fem.linexa.core.filesystem.ProcessSignalSender
+import com.fem.linexa.core.filesystem.ProcessTreeTerminator
 import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.test.support.FakeProot
 import com.fem.linexa.test.support.ProotRuntimeTestHarness
 import com.fem.linexa.test.support.ThreadRecordingLogSink
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -16,29 +20,29 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §16.3 (§1.167) — the last two unconditional forensic dumps in
+ * the last two unconditional forensic dumps in
  * [PRootContainerRuntime] are behind [DebugCapture].
  *
  * These are behavioural, not structural: the sink observes whether the
  * `Logger.i` calls happened at all, which is the only way to tell "the dump was
- * skipped" apart from "the dump ran and its output went nowhere". The pre-§16.3
+ * skipped" apart from "the dump ran and its output went nowhere". The pre-
  * code produced the identical *user-visible* result in both states — that is why
  * the waste was invisible and why a source-level assertion alone would not have
  * caught a later refactor that moves the work back in front of the gate.
  *
- * The two paths, and why each matters on the desktop start path §16.3 measures:
+ * The two paths, and why each matters on the desktop start path measures:
  *
  *  * `runProcess` — every one-shot exec. Its dump is the expensive one: up to
  *    five `fingerprintPath` calls at nine filesystem operations each, plus ~30
  *    `Logger.i` calls and two `toSortedMap()` allocations.
- *  * `startDaemon` — Xvnc is a §1.83 daemon, so every desktop launch paid its
+ *  * `startDaemon` — Xvnc is a daemon, so every desktop launch paid its
  *    argv/env dump too.
  *
  * Assertions are on **presence or absence of marker lines**, never on their
  * order or count relative to other lines: the point is reachability, and a test
  * pinned to log sequencing would fail on any unrelated logging change.
  * [ThreadRecordingLogSink] is reused as a plain recorder here (its thread
- * column is §1.145's concern, not this test's).
+ * column is 's concern, not this test's).
  */
 class PRootLaunchForensicsGatingTest {
 
@@ -76,6 +80,32 @@ class PRootLaunchForensicsGatingTest {
     }
 
     private var harnessCount = 0
+
+    private val selfPid: Int by lazy { File("/proc/self").canonicalFile.name.toInt() }
+    private val selfUid: Int by lazy {
+        File("/proc/self/status").readLines()
+            .first { it.startsWith("Uid:") }
+            .removePrefix("Uid:").trim().split(Regex("\\s+")).first().toInt()
+    }
+
+    /** Real-signal terminator: the only substitution is `Os.kill`. */
+    private val hostTerminator: ProcessTreeTerminator by lazy {
+        ProcessTreeTerminator(
+            expectedUid = selfUid,
+            sender = ProcessSignalSender { target, signal ->
+                if (target <= 0) {
+                    false
+                } else {
+                    val sig = if (signal == ProcessSignal.TERM) "TERM" else "KILL"
+                    runCatching {
+                        val p = ProcessBuilder("/bin/sh", "-c", "kill -$sig $target").start()
+                        p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0
+                    }.getOrDefault(false)
+                }
+            },
+            selfPid = selfPid
+        )
+    }
 
     @Before
     fun installRecorder() {
@@ -152,7 +182,7 @@ class PRootLaunchForensicsGatingTest {
 
     @Test
     fun theGateChangesOnlyLoggingNotTheProcessThatRuns() {
-        // The safety claim of §16.3's first item: identical execution either way.
+        // The safety claim of 's first item: identical execution either way.
         // Compare the fake PRoot's own record of what it was invoked with.
         setUpHarness(FakeProot.Scenario.CLEAN_ALWAYS)
 
@@ -199,7 +229,8 @@ class PRootLaunchForensicsGatingTest {
 
     private fun setUpDaemonHarness() {
         setUpHarness(FakeProot.Scenario.DAEMON_STAYS_ALIVE)
-        // §1.83: short-circuit resolveSeccompFallback, whose probe would launch
+        harness.runtime.processTerminatorForTest = hostTerminator
+        // short-circuit resolveSeccompFallback, whose probe would launch
         // the long-lived fake proot and hang for the whole probe timeout.
         ProotRuntimeTestHarness.markSeccompProbeDone()
     }

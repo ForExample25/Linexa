@@ -23,9 +23,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
 /**
- * ViewModel for RuntimeService binding (§1.4, §7.2 Phase 2).
+ * ViewModel for RuntimeService binding.
  *
- * §1.2 session boundary: created once per Workspace *nested nav-graph*
+ *  session boundary: created once per Workspace *nested nav-graph*
  * (via `hiltViewModel()` from `WorkspaceNavGraph`, which scopes it to the
  * `workspace/{id}` back-stack entry), so it lives exactly for the lifetime
  * of the nested graph — not once per sub-screen (Terminal/Desktop/…) inside
@@ -73,7 +73,7 @@ class RuntimeViewModel @Inject constructor(
             viewModelScope.launch {
                 runtimeBinder.sessionStates.collect { states ->
                     _workspaceStates.value = states
-                    // §1.68 fix: clear activeWorkspaceId when the session ends
+                    //  fix: clear activeWorkspaceId when the session ends
                     // (Error or Stopped) so a later startWorkspace (re-entering
                     // the workspace after a crash) isn't blocked — without this,
                     // the guard `if (activeWorkspaceId == workspaceId) return`
@@ -131,7 +131,7 @@ class RuntimeViewModel @Inject constructor(
     }
 
     /**
-     * Starts the workspace's Linux session (§1.2: entering the workspace
+     * Starts the workspace's Linux session (entering the workspace
      * starts its system). Guards with the current in-memory state so
      * re-entry/tab-hopping doesn't respawn a live session; a workspace that
      * is Stopped (or errored) gets started, one already
@@ -140,7 +140,7 @@ class RuntimeViewModel @Inject constructor(
      * Resolves the workspace row from the repository (the UI `Workspace`
      * model is presentation-only); the row's EXISTENCE is the launch gate —
      * the rootfs path is derived inside the service from the workspace id
-     * (Phase 9B: the workspace ID is the only rootfs identity).
+     * (the workspace ID is the only rootfs identity).
      */
     fun startWorkspace(workspaceId: String) {
         if (activeWorkspaceId == workspaceId) return
@@ -182,8 +182,8 @@ class RuntimeViewModel @Inject constructor(
                 return@launch
             }
 
-            // §1.29: the row must exist (getById is suspend — Room DAO, resolve
-            // inside the coroutine). Phase 9B: the persisted rootfs path is no
+            // the row must exist (getById is suspend — Room DAO, resolve
+            // inside the coroutine).: the persisted rootfs path is no
             // longer read here — the field is diagnostic; the service derives
             // the path from the id via WorkspaceFileManager.
             workspaceRepository.getById(workspaceId) ?: return@launch
@@ -210,7 +210,7 @@ class RuntimeViewModel @Inject constructor(
     }
 
     override fun onCleared() {
-        // Transformation spec §9/§10 — UI lifecycle ≠ runtime lifecycle: the
+        // Transformation spec — UI lifecycle ≠ runtime lifecycle: the
         // workspace graph being cleared (the user backed out to Home) is a UI
         // fact, NOT a runtime termination trigger. The workspace keeps running
         // under its foreground service — long-running commands keep running,

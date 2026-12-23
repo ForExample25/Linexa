@@ -70,17 +70,53 @@ class WorkspaceSpacingSourceTest {
     @Test
     fun featuresRenderInOneTightCardWithoutASecondInset() {
         val features = source("FeaturesTab.kt")
-        val column = features.substringAfter("Column(modifier = modifier.fillMaxWidth())")
-            .substringBefore("HCard(tight = true)")
+        val column = columnBody(features)
+        // The column owns no *horizontal* inset — WorkspaceScreen already
+        // applies HavenDim.screenH. Vertical `padding(bottom = …)` between the
+        // permissions, integrations and feature sections is the section
+        // rhythm, not a second gutter, so the guard names the axis instead of
+        // banning every `.padding(`. It also walks the whole column body
+        // rather than stopping at the first card, so a gutter added below the
+        // card cannot slip through.
+        listOf(
+            "padding(horizontal",
+            "padding(start",
+            "padding(end",
+            "padding(all"
+        ).forEach { inset ->
+            assertFalse(
+                "the Features column must not add its own horizontal padding ($inset)",
+                column.contains(inset)
+            )
+        }
         assertFalse(
-            "the Features column must not add its own horizontal padding",
-            column.contains(".padding(")
+            "an all-sides padding is a horizontal gutter in disguise",
+            Regex("""\.padding\(\s*\d""").containsMatchIn(column)
         )
         assertTrue(
             "the Features rows live in one tight card with hairline dividers",
             features.contains("HCard(tight = true)") &&
                 features.contains("HHairline()")
         )
+    }
+
+    /** The brace-matched body of the Features segment's root column. */
+    private fun columnBody(features: String): String {
+        val start = features.indexOf("Column(modifier = modifier.fillMaxWidth())")
+        assertTrue("the Features segment must start from its root column", start >= 0)
+        val open = features.indexOf('{', start)
+        assertTrue("the root column must have a block body", open > start)
+        var depth = 0
+        for (index in open until features.length) {
+            when (features[index]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) return features.substring(open, index + 1)
+                }
+            }
+        }
+        error("the Features column has an unbalanced body")
     }
 
     @Test
@@ -111,21 +147,24 @@ class WorkspaceSpacingSourceTest {
     }
 
     @Test
-    fun theColorSwatchRowsNoLongerDoublePadInsideTheirCard() {
+    fun theColorSwatchGridNoLongerDoublePadsInsideItsCard() {
         // Settings is not a Workspace file, but it shares the same HCard
-        // contract; the duplicate inset lived there and was fixed in this pass.
+        // contract; the duplicate inset lived there and was fixed earlier.
+        // The 2026-12-10 concept pass replaced the row layout with the
+        // four-column `.swat` grid; the rule (no second horizontal inset)
+        // is unchanged.
         val settings = File(
             moduleRoot,
             "src/main/java/com/fem/linexa/ui/screens/settings/SettingsScreen.kt"
         ).readText()
-        val swatch = settings.substringAfter("private fun ColorSwatchRow(")
+        val swatch = settings.substringAfter("private fun ColorThemeGrid(")
         assertFalse(
-            "a swatch row inside a padded HCard must not add a second 20 dp inset",
+            "a swatch grid inside a padded HCard must not add a second 20 dp inset",
             swatch.contains(".padding(horizontal = 20.dp")
         )
         assertTrue(
-            "the swatch row relies on the card's own gutter",
-            swatch.contains(".padding(vertical = 10.dp)")
+            "the swatch grid relies on the card's own gutter",
+            swatch.contains(".padding(vertical = 4.dp)")
         )
     }
 }

@@ -7,7 +7,7 @@ package com.fem.linexa.ui.screens.desktop
  * ## Why
  *
  * RFB has no relative pointer message: `PointerEvent` carries an absolute
- * framebuffer coordinate (RFB 3.8 §7.5.5), so a client that forwards the touch
+ * framebuffer coordinate (RFB 3.8), so a client that forwards the touch
  * position teleports the remote cursor under the finger on the first sample of
  * every gesture. On a phone that is the wrong model twice over — the finger covers
  * the thing being pointed at, and the cursor's previous position (which is where
@@ -18,7 +18,7 @@ package com.fem.linexa.ui.screens.desktop
  * glass moves nothing and moving the finger moves the cursor by the same amount.
  *
  * Kept as a separate class with no Android types for the same reason as
- * [VncTouchGesture] (§1.138): it is a rule, and the only way a rule gets checked
+ * [VncTouchGesture]: it is a rule, and the only way a rule gets checked
  * in this repo is from a JVM test.
  */
 internal class VncRelativeCursor {

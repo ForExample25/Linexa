@@ -21,7 +21,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * Phase 9C (OPT-ARCH-003) — the repository against FAKES for both extracted
+ * the repository against FAKES for both extracted
  * stores (the brief's acceptance: "Repository tests pass with fakes for the
  * disk/secret stores").
  *

@@ -114,7 +114,10 @@ fun AppUpdateGroup(viewModel: AppUpdateViewModel = hiltViewModel()) {
     Column(modifier = Modifier.fillMaxWidth()) {
         HSectionHeader(title = stringResource(R.string.app_update_group_title))
         HCard(tight = true) {
-            // ── Identity row: icon, current version, live state pill ──
+            // ── Identity row: icon, version title, concept subtitle ──
+            // Concept 01's `.upd` card leads with the version as the h3 and a
+            // one-line promise under it; the pill sits under the subtitle so a
+            // long version label never has to share its width with it.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -128,25 +131,36 @@ fun AppUpdateGroup(viewModel: AppUpdateViewModel = hiltViewModel()) {
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.app_update_current_version),
-                        style = HavenType.small,
-                        color = HavenTheme.colors.muted
+                        text = stringResource(
+                            R.string.app_update_version_title,
+                            viewModel.versionLabel
+                        ),
+                        style = HavenType.body.copy(fontWeight = FontWeight.SemiBold),
+                        color = HavenTheme.colors.text
                     )
                     Text(
-                        text = viewModel.versionLabel,
-                        style = HavenType.descMono,
-                        color = HavenTheme.colors.text,
-                        modifier = Modifier.padding(top = 2.dp)
+                        text = stringResource(R.string.app_update_identity_desc),
+                        style = HavenType.desc,
+                        color = HavenTheme.colors.text2,
+                        modifier = Modifier.padding(top = 3.dp)
                     )
+                    if (!checking) {
+                        StatusPill(
+                            state,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                    }
                 }
                 if (checking) {
                     HSpinner(small = true)
-                } else {
-                    StatusPill(state)
                 }
             }
 
-            HHairline()
+            // The idle body is empty (the identity row and the action below
+            // already say everything), so its surrounding hairlines collapse
+            // with it instead of drawing a doubled divider.
+            val showsStateBody = state !is AppUpdateUiState.Idle
+            if (showsStateBody) HHairline()
 
             // ── The state-dependent middle: status lines or the offer ──
             // One continuous transition between state KINDS (crossfade + the
@@ -170,15 +184,13 @@ fun AppUpdateGroup(viewModel: AppUpdateViewModel = hiltViewModel()) {
                 StateContent(shown, viewModel)
             }
 
-            HHairline()
+            if (showsStateBody) HHairline()
 
-            // ── The check control: user-initiated, always explicit ──
-            Row(
+            // ── The check control: full-width primary, as in concept 01 ──
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = HavenDim.cardRowH, vertical = HavenDim.cardRowCompactV),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(horizontal = HavenDim.cardRowH, vertical = HavenDim.cardRowV)
             ) {
                 HButton(
                     label = stringResource(
@@ -189,22 +201,24 @@ fun AppUpdateGroup(viewModel: AppUpdateViewModel = hiltViewModel()) {
                         }
                     ),
                     onClick = viewModel::checkForUpdates,
-                    variant = HavenButtonVariant.SECONDARY,
+                    variant = HavenButtonVariant.PRIMARY,
+                    block = true,
                     enabled = !checking &&
                         state !is AppUpdateUiState.Downloading &&
                         state !is AppUpdateUiState.Installing
                 )
                 // Localized prose ("آخرین بررسی …"), so it uses the prose style —
                 // the mono style pins LTR and would force Persian words into an
-                // LTR paragraph. It takes the remaining width and wraps rather
-                // than squeezing the button; Right pins it to the physical edge
-                // in both languages (End would flip with the paragraph direction).
+                // LTR paragraph. It sits under the full-width action instead of
+                // competing with it for the same row.
                 Text(
                     text = lastCheckedLabel(state.lastCheckAtMs),
                     style = HavenType.small,
                     color = HavenTheme.colors.muted,
-                    textAlign = TextAlign.Right,
-                    modifier = Modifier.weight(1f)
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
                 )
             }
 
@@ -257,12 +271,17 @@ private fun hasActiveOffer(state: AppUpdateUiState): Boolean =
  * happened; a red pill would only repeat it.
  */
 @Composable
-private fun StatusPill(state: AppUpdateUiState) {
+private fun StatusPill(
+    state: AppUpdateUiState,
+    modifier: Modifier = Modifier
+) {
     when {
         hasActiveOffer(state) -> HPill(
             text = stringResource(R.string.app_update_badge_new),
             color = HavenTheme.colors.primary,
-            container = HavenTheme.colors.surface2
+            container = HavenTheme.colors.surface2,
+            compact = true,
+            modifier = modifier
         )
     }
 }
@@ -272,11 +291,9 @@ private fun StatusPill(state: AppUpdateUiState) {
 @Composable
 private fun StateContent(state: AppUpdateUiState, viewModel: AppUpdateViewModel) {
     when (state) {
-        is AppUpdateUiState.Idle -> QuietStatus(
-            iconRes = R.drawable.ic_haven_refresh,
-            title = stringResource(R.string.app_update_check_button),
-            titleColor = HavenTheme.colors.text2
-        )
+        // Idle carries the identity row and the full-width check action right
+        // below; a second "Check for Updates" line here was pure duplication.
+        is AppUpdateUiState.Idle -> Unit
         is AppUpdateUiState.Checking -> CheckingStatus()
         is AppUpdateUiState.CheckFailed -> FailedStatus(
             title = stringResource(R.string.app_update_check_failed_title),
@@ -295,8 +312,7 @@ private fun StateContent(state: AppUpdateUiState, viewModel: AppUpdateViewModel)
                     R.string.app_update_newer_installed_desc
                 } else {
                     R.string.app_update_up_to_date_desc
-                },
-                state.release.tagName
+                }
             )
         )
         is AppUpdateUiState.NoRelease -> QuietStatus(
@@ -338,12 +354,11 @@ private fun StateContent(state: AppUpdateUiState, viewModel: AppUpdateViewModel)
         is AppUpdateUiState.Installing -> InstallingStatus(state.release.tagName)
         is AppUpdateUiState.InstallFailed -> FailedStatus(
             title = stringResource(R.string.app_update_install_failed_title),
-            detail = stringResource(
-                R.string.app_update_install_failed_desc,
-                state.detail
-                    ?.let { stringResource(R.string.app_update_install_failed_detail_suffix, it) }
-                    .orEmpty()
-            ),
+            // Two complete sentences, never a translated fragment appended to
+            // another translated sentence: word order and punctuation differ per language.
+            detail = state.detail
+                ?.let { stringResource(R.string.app_update_install_failed_desc_reason, it) }
+                ?: stringResource(R.string.app_update_install_failed_desc),
             action = {
                 HButton(
                     label = stringResource(R.string.app_update_retry),
@@ -399,24 +414,29 @@ private fun UpdateAvailableBanner(
                 tint = h.primary,
                 modifier = Modifier.size(18.dp)
             )
-            Text(
-                text = stringResource(R.string.app_update_available_title),
-                style = HavenType.title,
-                color = h.primary,
-                modifier = Modifier.weight(1f)
-            )
-            if (release.isPrerelease) {
-                HPill(
-                    text = stringResource(R.string.app_update_badge_prerelease),
-                    color = h.amber,
-                    container = h.surface
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.app_update_available_title),
+                    style = HavenType.title,
+                    color = h.primary
                 )
-            } else {
-                HPill(
-                    text = stringResource(R.string.app_update_badge_new),
-                    color = h.primary,
-                    container = h.surface
-                )
+                if (release.isPrerelease) {
+                    HPill(
+                        text = stringResource(R.string.app_update_badge_prerelease),
+                        color = h.amber,
+                        container = h.surface,
+                        compact = true,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                } else {
+                    HPill(
+                        text = stringResource(R.string.app_update_badge_new),
+                        color = h.primary,
+                        container = h.surface,
+                        compact = true,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
             }
         }
 
@@ -860,7 +880,7 @@ private fun downloadFailureDetail(kind: DownloadFailureKind): String = stringRes
     }
 )
 
-/** Same silent-failure contract as the Help/Community links (§1.130's openLink). */
+/** Same silent-failure contract as the Help/Community links ('s openLink). */
 private fun openLink(context: Context, url: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))

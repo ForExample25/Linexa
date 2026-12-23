@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.112 — a recording [HostClipboard] for the JVM tests.
+ * a recording [HostClipboard] for the JVM tests.
  *
  * Lives next to [RecordingGuestFeatureHost]/[RecordingNotificationBridge] for the
  * same reason: it fakes a *seam* of the feature layer (the Android clipboard

@@ -11,10 +11,13 @@ import com.fem.linexa.service.runtime.features.GuestNotification
 import com.fem.linexa.service.runtime.features.GuestNotificationBridge
 import com.fem.linexa.service.runtime.features.HostClipboard
 import com.fem.linexa.service.runtime.features.NotificationFeatureState
+import com.fem.linexa.service.runtime.features.OpenUrlResult
 import com.fem.linexa.service.runtime.features.SshFeatureState
+import com.fem.linexa.service.runtime.features.UrlOpener
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
 import com.fem.linexa.domain.runtime.CommandResult
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -59,6 +62,14 @@ internal object FeaturesTabCrashReproTestHarness {
                     kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
                 ),
                 sourceFor = { FakeAudioSource }
+            ),
+            openUrlSupervisor = WorkspaceXdgOpenSupervisor(
+                host = host,
+                opener = FakeUrlOpener,
+                scope = kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+                ),
+                spoolDirFor = { File(spool, "$it-openurl") }
             )
         )
     }
@@ -93,6 +104,10 @@ internal object FakeHostClipboard : HostClipboard {
 
 internal object FakeAudioSink : AudioSink {
     override fun open(): AudioStream? = null
+}
+
+internal object FakeUrlOpener : UrlOpener {
+    override fun open(workspaceId: String, url: String): OpenUrlResult = OpenUrlResult.Opened
 }
 
 internal object FakeAudioSource : AudioSource {

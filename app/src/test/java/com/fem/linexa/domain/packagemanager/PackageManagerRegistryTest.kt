@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 — JVM tests for the provider registry lookup.
+ * JVM tests for the provider registry lookup.
  */
 class PackageManagerRegistryTest {
 
@@ -41,7 +41,7 @@ class PackageManagerRegistryTest {
     }
 
     /**
-     * §1.147 — every key the detector can *produce* must resolve to a provider.
+     * every key the detector can *produce* must resolve to a provider.
      * The ViewModel turns an unresolvable key into
      * `PackageManagerUiState.Unsupported("unsupported_pm_<key>")`, so a gap here
      * would show "not supported" for a manager Linexa in fact drives. Asserted

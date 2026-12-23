@@ -16,7 +16,7 @@ data class Workspace(
      * Nullable rather than `"0 B"`: `WorkspaceFileManager.getWorkspaceSize`
      * returns `0` when the workspace directory does not exist yet — a row
      * persisted before its rootfs, or one being deleted from under the Home list
-     * (§1.117) — and an installed workspace is never genuinely zero bytes. The
+     * and an installed workspace is never genuinely zero bytes. The
      * mappers translate that sentinel into null here so the card can omit the
      * size line rather than print a figure nobody measured.
      */
@@ -29,7 +29,7 @@ data class Workspace(
     /** Distro catalog id (e.g. "ubuntu") used to pick a branded icon; null → letter avatar fallback. */
     val distroId: String? = null,
     /**
-     * UI Phase 2 — the distribution's own identity, split out of the single
+     * UI — the distribution's own identity, split out of the single
      * `description` string the card used to render.
      *
      * [description] is now the *image's* prose (its declared
@@ -58,7 +58,7 @@ data class Workspace(
      */
     val distroCodename: String? = null,
     /**
-     * § export — the architecture ABI this workspace was installed for
+     * the architecture ABI this workspace was installed for
      * (`arm64-v8a`, `x86_64`, …), from the image's declaration or the install
      * probe, or null when neither recorded one.
      *
@@ -68,9 +68,9 @@ data class Workspace(
      */
     val distroArch: String? = null,
     /**
-     * UI Phase 2 — the **image's own** prose description
-     * (`linexa.metadata.description`, §1.118, or a legacy `.tiny.yaml`
-     * `description:`, §1.119), or null when it declared none.
+     * UI — the **image's own** prose description
+     * (`linexa.metadata.description`,, or a legacy `.tiny.yaml`
+     * `description:`,), or null when it declared none.
      *
      * Deliberately a new field rather than a redefinition of [description].
      * [description] has always been a *distro summary* (`"Debian 13"`) and two
@@ -106,7 +106,7 @@ data class Shortcut(
      */
     val command: String? = null,
     /**
-     * UI/UX Phase 5C — the distribution this command came from
+     * UI/UX — the distribution this command came from
      * (`Debian GNU/Linux 13 (trixie)`), or null when nothing declared one.
      *
      * Null is the common case and renders as **no** distribution line. It is

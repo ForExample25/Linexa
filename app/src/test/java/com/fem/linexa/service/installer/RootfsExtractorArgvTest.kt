@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase 04: the extraction argv's containment contract.
+ * the extraction argv's containment contract.
  *
  * - a `setsid` binary, when the bootstrap ships one, is the first argv so the
  *   child becomes a session/process-group leader (a hardening layer for

@@ -18,7 +18,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * P0-2 (2026-11-23 performance remediation): the cancellable single-flight
+ *  (2026-11-23 performance remediation): the cancellable single-flight
  * size cache. The behavioural properties here are the ones the old
  * `ConcurrentHashMap.computeIfAbsent` implementation could not provide:
  * one walk per workspace, no lock held across I/O, one waiter's interruption
@@ -328,6 +328,120 @@ class SizeMeasurementCacheTest {
             Thread.sleep(10)
         }
         assertEquals(50L, cache.cached("ws")!!.workspaceBytes)
+    }
+
+    // idle threads are released ───────────────────────────────
+
+    @Test
+    fun `production executors keep their bounds and may time out`() {
+        val measure = SizeMeasurementCache.newMeasurementExecutor().also { executors += it }
+        val scheduler = SizeMeasurementCache.newWarmScheduler().also { executors += it }
+        val keepAlive = SizeMeasurementCache.IDLE_THREAD_KEEP_ALIVE_MS
+
+        assertEquals(30_000L, keepAlive)
+        assertEquals("PERF-007: still two walkers", 2, measure.corePoolSize)
+        assertEquals("PERF-007: never more than two", 2, measure.maximumPoolSize)
+        assertTrue(measure.allowsCoreThreadTimeOut())
+        assertEquals(keepAlive, measure.getKeepAliveTime(TimeUnit.MILLISECONDS))
+        assertEquals(1, scheduler.corePoolSize)
+        assertTrue(scheduler.allowsCoreThreadTimeOut())
+        assertEquals(keepAlive, scheduler.getKeepAliveTime(TimeUnit.MILLISECONDS))
+        assertEquals("no thread before first use", 0, measure.poolSize)
+        assertEquals("no thread before first use", 0, scheduler.poolSize)
+    }
+
+    @Test
+    fun `the measurement pool never exceeds two threads`() {
+        val measure = SizeMeasurementCache.newMeasurementExecutor().also { executors += it }
+        val bothStarted = CountDownLatch(2)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(5)
+
+        repeat(5) {
+            measure.execute {
+                bothStarted.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                done.countDown()
+            }
+        }
+
+        assertTrue(bothStarted.await(5, TimeUnit.SECONDS))
+        assertEquals(2, measure.poolSize)
+        assertEquals("the rest of the burst is queued", 3, measure.queue.size)
+        release.countDown()
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals(2, measure.largestPoolSize)
+    }
+
+    @Test
+    fun `an idle measurement worker exits and a later measurement gets a new one`() {
+        val measure = SizeMeasurementCache.newMeasurementExecutor(keepAliveMs = 50L)
+            .also { executors += it }
+        val worker = AtomicReference<Thread>()
+        val cache = SizeMeasurementCache(measure, measurer = { _, _, _ ->
+            worker.set(Thread.currentThread())
+            SizeMeasurementCache.Measurements(7, 6)
+        })
+        val base = tmp.newFolder("ws")
+        val rootfs = File(base, "rootfs").apply { mkdirs() }
+        var previous: Thread? = null
+
+        repeat(3) {
+            assertEquals(7L, cache.get("ws", base, rootfs)!!.workspaceBytes)
+            val current = worker.get()
+            assertTrue("a retired worker is never reused", current !== previous)
+            assertEquals("linexa-size-measure", current.name)
+            assertTrue(current.isDaemon)
+
+            current.join(10_000)
+            assertFalse("the idle worker must exit", current.isAlive)
+            assertFalse(measure.isShutdown)
+            assertEquals("the cached value outlives the thread", 7L, cache.cached("ws")!!.workspaceBytes)
+
+            previous = current
+            cache.invalidate("ws")
+        }
+    }
+
+    @Test
+    fun `a warm delay longer than the keep-alive still runs, then the scheduler thread exits`() {
+        val scheduler = SizeMeasurementCache.newWarmScheduler(keepAliveMs = 50L)
+            .also { executors += it }
+        val calls = AtomicInteger()
+        val cache = SizeMeasurementCache(
+            direct(),
+            measurer = { _, _, _ ->
+                calls.incrementAndGet()
+                SizeMeasurementCache.Measurements(3, 2)
+            },
+            warmDelayMs = 300L,
+            scheduler = scheduler
+        )
+        val base = tmp.newFolder("ws")
+        val rootfs = File(base, "rootfs").apply { mkdirs() }
+        var previous: Thread? = null
+
+        for (round in 1..2) {
+            cache.warm("ws", base, rootfs)
+            // Queued behind the warm task (same delay, later sequence), so it
+            // runs on the scheduler thread after the warm task has finished.
+            val current = scheduler
+                .schedule<Thread>({ Thread.currentThread() }, 300L, TimeUnit.MILLISECONDS)
+                .get(10, TimeUnit.SECONDS)
+
+            assertEquals(round, calls.get())
+            assertEquals(3L, cache.cached("ws")!!.workspaceBytes)
+            assertEquals("linexa-size-warm", current.name)
+            assertTrue(current.isDaemon)
+            assertTrue(current !== previous)
+
+            current.join(10_000)
+            assertFalse("the idle scheduler thread must exit", current.isAlive)
+            assertFalse(scheduler.isShutdown)
+
+            previous = current
+            cache.invalidate("ws")
+        }
     }
 
     @Test

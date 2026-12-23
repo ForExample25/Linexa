@@ -7,10 +7,10 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 structural guard: the two settings this phase exposes must actually
+ * UI/UX structural guard: the two settings this phase exposes must actually
  * be *applied*, not merely persisted.
  *
- * This exists because of the §1.19 audit's finding, which is the highest-frequency
+ * This exists because of the audit's finding, which is the highest-frequency
  * defect class in this repo: a ViewModel/repository correctly built and a screen right
  * next to it still reading the old source. `assembleDebug` cannot catch it. Both Phase
  * 4 settings are exactly that shape — the theme is only real if `LinexaApp` passes a
@@ -24,9 +24,9 @@ import org.junit.Test
  * pins below were rewritten for that contract — they now hold the *new* shape: exactly
  * one writer, no appearance layer, and no font logic in the `update` block.
  *
- * Same technique and rationale as `HomeTerminalOverlaySourceTest` (§1.128) and
+ * Same technique and rationale as `HomeTerminalOverlaySourceTest` and
  * `DistroAvatarPreviewSourceTest`: there is no Compose UI harness in this repo
- * (§1.124(a)), and the alternative is no coverage at all of the one thing the phase
+ * ((a)), and the alternative is no coverage at all of the one thing the phase
  * exists to guarantee.
  */
 class SettingsWiringSourceTest {
@@ -57,14 +57,25 @@ class SettingsWiringSourceTest {
 
     // ── The theme setting is applied ───────────────────────────────────────
 
+    /** The real `LinexaTheme(...) {` call in MainActivity, not any comment that mentions it. */
+    private val themeCall: String
+        get() = Regex("""\n\s*LinexaTheme\(([^)]*)\)\s*\{""")
+            .find(mainActivity)?.groupValues?.get(1)
+            ?: error("MainActivity has no LinexaTheme(...) { } call")
+
     @Test
     fun theRootComposablePassesAResolvedDarkThemeIntoTheTheme() {
         // LinexaTheme's `darkTheme` parameter DEFAULTS to isSystemInDarkTheme(), so
         // calling `LinexaTheme { }` compiles, runs, and silently ignores the setting.
-        // That is precisely the §1.19 bug class.
+        // That is precisely the bug class.
+        //
+        // The previous form of this pin was a plain `contains("LinexaTheme(darkTheme
+        // = darkTheme)")`, which was satisfied by a *comment* in MainActivity and
+        // would have kept passing even if the real call dropped the argument. It now
+        // inspects the actual call's argument list.
         assertTrue(
             "LinexaApp must pass darkTheme explicitly, or the persisted mode is ignored",
-            mainActivity.contains("LinexaTheme(darkTheme = darkTheme)")
+            Regex("darkTheme\\s*=\\s*darkTheme").containsMatchIn(themeCall)
         )
         assertFalse(
             "a bare LinexaTheme { } call would drop the setting",
@@ -73,10 +84,37 @@ class SettingsWiringSourceTest {
     }
 
     @Test
+    fun theRootComposablePassesTheColorThemeAndDesignStyleExplicitly() {
+        // Both parameters have defaults (ColorTheme.DEFAULT, DesignStyle.DEFAULT), so
+        // omitting either compiles and silently ignores the persisted selection.
+        assertTrue(
+            "the persisted colour theme must reach LinexaTheme",
+            Regex("colorTheme\\s*=\\s*colorTheme").containsMatchIn(themeCall)
+        )
+        assertTrue(
+            "the persisted design style must reach LinexaTheme",
+            Regex("designStyle\\s*=\\s*designStyle").containsMatchIn(themeCall)
+        )
+    }
+
+    @Test
+    fun theDesignStyleComesFromTheSettingsHolderAndIsObserved() {
+        assertTrue(
+            "the style must come from the app-scoped settings holder",
+            mainActivity.contains("appSettings.designStyle")
+        )
+        assertTrue(
+            "and must be collected, so a change in Settings restyles the app live",
+            Regex("val designStyle by appSettings\\.designStyle\\.collectAsState\\(\\)")
+                .containsMatchIn(mainActivity)
+        )
+    }
+
+    @Test
     fun theModeComesFromTheRepositoryAndNotFromALocalDefault() {
         assertTrue(
-            "the mode must come from the settings-backed ViewModel",
-            mainActivity.contains("themeViewModel.themeMode")
+            "the mode must come from the app-scoped settings holder",
+            mainActivity.contains("appSettings.themeMode")
         )
         assertTrue(
             "and must be observed, so changing it in Settings repaints the app",
@@ -152,7 +190,7 @@ class SettingsWiringSourceTest {
     @Test
     fun noExternalWriterCanResizeTheTerminalAnymore() {
         // The terminal owns its size, so the AndroidView `update` block must NOT
-        // carry any font logic — only the session re-attach (the §1.145 rule the
+        // carry any font logic — only the session re-attach (the rule the
         // repaint-bridge test pins). A size change applied from the update block
         // would mean a second writer reappeared.
         val update = realTerminalView.substringAfter("update = {").substringBefore("onRelease")
@@ -190,7 +228,7 @@ class SettingsWiringSourceTest {
 
     @Test
     fun clearingLogsRunsThroughTheStoreAndReportsWhatWasReclaimed() {
-        val viewModel = source("com/fem/linexa/ui/screens/settings/GlobalSettingsViewModel.kt")
+        val viewModel = source("com/fem/linexa/ui/settings/AppSettingsState.kt")
         assertTrue(
             "clearing must go through AppLogStore, which only ever deletes files it owns",
             viewModel.contains("appLogStore.clear()")
@@ -205,10 +243,10 @@ class SettingsWiringSourceTest {
         )
     }
 
-    // ── Phase 4's three remaining sections are actually composed ───────────
+    // ── 's three remaining sections are actually composed ───────────
     //
     // Each of these is a composable that compiles, tests green and renders nothing
-    // whatsoever if the one call site is missing — the §1.19 defect class again, and for
+    // whatsoever if the one call site is missing — the defect class again, and for
     // the permissions section it is the worst variant: the rows were REMOVED from the
     // Workspace tab in the same change, so a missing call here does not degrade the
     // feature, it deletes it.

@@ -104,10 +104,9 @@ class CpuMonitoringSourceConsistencyTest {
 
     @Test
     fun `every screen-level cpu poller is foreground gated`() {
-        // PERF-015: WorkspaceScreen is intentionally absent — its workspace-
+        // WorkspaceScreen is intentionally absent — its workspace-
         // scoped sampler was removed because no composable rendered its output.
         val screens = mapOf(
-            "ui/screens/taskmanager/TaskManagerScreen.kt" to "viewModel.stop()",
             "ui/screens/activity/ActivityScreen.kt" to "viewModel.pause()"
         )
         for ((path, pauseCall) in screens) {
@@ -121,10 +120,9 @@ class CpuMonitoringSourceConsistencyTest {
     }
 
     @Test
-    fun `app thread monitoring is self-scoped and exposed to the task manager`() {
+    fun `app thread monitoring is self-scoped`() {
         val threadTracker = source("data/resource/AppThreadCpuTracker.kt")
         val hostSampler = source("data/resource/HostResourceSampler.kt")
-        val taskManager = source("ui/screens/taskmanager/TaskManagerViewModel.kt")
         val appModule = source("di/AppModule.kt")
 
         assertTrue(
@@ -138,10 +136,6 @@ class CpuMonitoringSourceConsistencyTest {
         assertTrue(
             "HostResourceSampler must expose the app thread snapshot",
             hostSampler.contains("fun appThreads()")
-        )
-        assertTrue(
-            "Task Manager must sample app threads",
-            taskManager.contains("hostSampler.appThreads()")
         )
         assertTrue(
             "Hilt must bind the CPU counter reader",

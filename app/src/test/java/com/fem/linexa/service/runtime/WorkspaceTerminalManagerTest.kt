@@ -1,13 +1,25 @@
 package com.fem.linexa.service.runtime
 
+import com.fem.linexa.test.support.FakeSettingsRepository
 import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID
+import com.fem.linexa.domain.runtime.GlobalTerminalLimitReachedException
+import com.fem.linexa.domain.runtime.TerminalLimitReachedException
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.runtime.TerminalState
+import com.fem.linexa.domain.runtime.WorkspaceNotRunningException
 import com.fem.linexa.test.support.ControllableStubPtySession
 import com.fem.linexa.test.support.FakeProot
 import com.fem.linexa.test.support.ProotRuntimeTestHarness
+import com.fem.linexa.service.runtime.container.ContainerRuntime
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -25,7 +37,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.97/W2 — [WorkspaceTerminalManager] unit tests, exercised against the REAL
+ * [WorkspaceTerminalManager] unit tests, exercised against the REAL
  * [com.fem.linexa.service.runtime.container.PRootContainerRuntime] through the
  * fake-PRoot harness. The harness factory is flipped to controllable stubs so
  * each test drives a terminal's exit explicitly (unexpected death → Error,
@@ -42,7 +54,7 @@ import org.junit.rules.TemporaryFolder
  *  - close-race hygiene (close during start never leaks a terminal);
  *  - id allocator: monotonic, per-workspace, never reused after close;
  *  - invalid ids rejected; PtySessionSource seam (getPtySession);
- *  - §1.97/PT0 workspace-end signal: closing T0 does NOT end the workspace
+ *  - workspace-end signal: closing T0 does NOT end the workspace
  *    session (the P0 SIGKILL "-9" regression), a natural T0 exit does NOT end
  *    it either (terminal lifecycle ≠ workspace lifecycle — a terminal exits,
  *    the workspace and its siblings stay alive), closeWorkspace ends it with
@@ -56,6 +68,7 @@ class WorkspaceTerminalManagerTest {
 
     private lateinit var prootDir: File
     private lateinit var harness: ProotRuntimeTestHarness
+    private lateinit var settings: FakeSettingsRepository
     private lateinit var manager: WorkspaceTerminalManager
 
     @Before
@@ -71,7 +84,8 @@ class WorkspaceTerminalManagerTest {
         harness.create()
         // W2: manager tests drive pty exits deterministically.
         harness.ptyFactory.controllable = true
-        manager = WorkspaceTerminalManager(harness.runtime, RuntimeTrace())
+        settings = FakeSettingsRepository()
+        manager = WorkspaceTerminalManager(harness.runtime, RuntimeTrace(), settings)
     }
 
     private fun open(
@@ -157,8 +171,8 @@ class WorkspaceTerminalManagerTest {
     /**
      * RN-003: the full host-side repair pipeline runs once per workspace
      * SESSION. A second terminal of the same live session reuses the
-     * converged rootfs; when the last terminal closes, the replacement
-     * session open runs the pass again (the per-session self-heal guarantee).
+     * converged rootfs; when the workspace session is closed and a new one
+     * opens, the pass runs again (the per-session self-heal guarantee).
      */
     @Test
     fun secondTerminalSkipsRepairsButANewSessionRunsThemAgain() = runBlocking {
@@ -222,7 +236,8 @@ class WorkspaceTerminalManagerTest {
         val t0 = open("ws-1", "T0")
         val t1 = open("ws-1", "T1")
 
-        assertNull("a close with a sibling left needs no replacement", manager.closeTerminal("ws-1", "T1"))
+        manager.closeTerminal("ws-1", "T1")
+        assertEquals("only the sibling remains", listOf("T0"), manager.terminalStates.value["ws-1"]?.keys?.toList())
 
         assertFalse(harness.runtime.isTerminalAlive("ws-1", "T1"))
         assertNull(harness.runtime.getTerminal("ws-1", "T1"))
@@ -233,7 +248,8 @@ class WorkspaceTerminalManagerTest {
         assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get("T0"))
         assertEquals(t0.pid, manager.getPtySession("ws-1", "T0")?.pid)
         // Idempotent.
-        assertNull(manager.closeTerminal("ws-1", "T1"))
+        manager.closeTerminal("ws-1", "T1")
+        assertEquals(1, manager.terminalStates.value["ws-1"]?.size)
     }
 
     @Test
@@ -324,7 +340,7 @@ class WorkspaceTerminalManagerTest {
 
     /**
      * Closing removes the error card's subject; a later restart must not
-     * resurrect an id the user explicitly closed (§9.1 never-reuse).
+     * resurrect an id the user explicitly closed (never-reuse).
      */
     /**
      * Finding 019: the no-output banner may replace a live-but-silent pty when
@@ -390,9 +406,85 @@ class WorkspaceTerminalManagerTest {
         assertFalse("the late-arriving pty must have been destroyed", harness.runtime.isTerminalAlive("ws-1", "T1"))
     }
 
+    /**
+     *  validation gap: the close-during-start abort path is also
+     * confirmed-only. If its own terminal close cannot confirm teardown, the
+     * manager must retain the Stopping reservation/session and propagate the
+     * failure instead of reporting the slot free.
+     */
+    @Test
+    fun closingWhileStartingRetainsStoppingSlotWhenAbortCloseIsUnconfirmed() = runBlocking {
+        val enteredCreate = CountDownLatch(1)
+        val releaseCreate = CountDownLatch(1)
+        harness.ptyFactory.beforeCreate = {
+            enteredCreate.countDown()
+            releaseCreate.await(5, TimeUnit.SECONDS)
+        }
+        val abortFails = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeTerminal(workspaceId: String, terminalId: String) {
+                throw com.fem.linexa.service.runtime.container.ShutdownIncompleteException(
+                    "abort close unconfirmed for $workspaceId/$terminalId"
+                )
+            }
+        }
+        val aborting = WorkspaceTerminalManager(abortFails, RuntimeTrace(), settings)
+        val openResult = async(Dispatchers.Default) {
+            runCatching {
+                aborting.openTerminal(
+                    "ws-1",
+                    harness.fakeRootfs().absolutePath,
+                    "T1",
+                    asRoot = false
+                )
+            }
+        }
+
+        assertTrue(
+            "the open must reach pty creation before the close",
+            enteredCreate.await(5, TimeUnit.SECONDS)
+        )
+        try {
+            aborting.closeTerminal("ws-1", "T1")
+        } finally {
+            releaseCreate.countDown()
+        }
+
+        val failure = openResult.await().exceptionOrNull()
+        assertTrue(
+            "an unconfirmed abort close must propagate ShutdownIncompleteException, got $failure",
+            failure is com.fem.linexa.service.runtime.container.ShutdownIncompleteException
+        )
+        assertEquals(
+            "the abort close must retain its Stopping slot",
+            1,
+            aborting.terminalCount("ws-1")
+        )
+        assertTrue(
+            "the terminal state must remain Stopping",
+            aborting.terminalStates.value["ws-1"]?.get("T1") is TerminalState.Stopping
+        )
+        assertNull("the aborted open must not register a live record", aborting.getRetainedPtySession("ws-1", "T1"))
+        assertTrue("the workspace session must remain live", aborting.isWorkspaceSessionLive("ws-1"))
+        assertTrue(
+            "the runtime pty must remain alive until confirmed",
+            harness.runtime.isTerminalAlive("ws-1", "T1")
+        )
+
+        // The retained runtime session is the owner of that pty; a confirmed
+        // workspace close releases both the pty and the Stopping slot.
+        aborting.closeWorkspace("ws-1")
+        assertEquals("a confirmed retry releases the slot", 0, aborting.terminalCount("ws-1"))
+        assertNull("no terminal state survives confirmation", aborting.terminalStates.value["ws-1"])
+        assertFalse("the workspace session must be closed", aborting.isWorkspaceSessionLive("ws-1"))
+        assertFalse(
+            "the retained runtime pty must be destroyed after confirmation",
+            harness.runtime.isTerminalAlive("ws-1", "T1")
+        )
+    }
+
     @Test
     fun nextTerminalIdSkipsLiveLaunchTerminalAndDoesNotReplaceIt() = runBlocking {
-        // §W6 bug regression: a terminal opened WITHOUT the allocator (the
+        //  bug regression: a terminal opened WITHOUT the allocator (the
         // pre-fix launch path opened "T0" directly via openTerminal's default
         // id; explicit-id opens do the same) leaves the counter untouched
         // while "T0" is live. Allocating "T0" again used to make the next
@@ -418,7 +510,7 @@ class WorkspaceTerminalManagerTest {
     fun nextTerminalIdIsMonotonicPerWorkspaceAndNeverReusedAfterClose() = runBlocking {
         assertEquals("T0", manager.nextTerminalId("ws-1"))
         assertEquals("T1", manager.nextTerminalId("ws-1"))
-        // Closing a terminal does not free its id for reuse (§9.1).
+        // Closing a terminal does not free its id for reuse.
         manager.closeTerminal("ws-1", "T1")
         assertEquals("T2", manager.nextTerminalId("ws-1"))
         // A different workspace has its own independent counter.
@@ -448,7 +540,7 @@ class WorkspaceTerminalManagerTest {
         assertNull("errored terminal must not resolve a pty", manager.getPtySession("ws-1", "T0"))
     }
 
-    // ── §1.103: last-active terminal (notification Open restore target) ──
+    // last-active terminal (notification Open restore target) ──
 
     @Test
     fun openTerminalMarksNewTerminalLastActive() = runBlocking {
@@ -530,7 +622,7 @@ class WorkspaceTerminalManagerTest {
         assertEquals("ws-2's last-active must be unaffected", "T0", manager.lastActiveTerminalId("ws-2"))
     }
 
-    // ── §1.97/PT0: workspace-end signal (P0 SIGKILL "-9" regression) ──
+    // workspace-end signal (P0 SIGKILL "-9" regression) ──
 
     @Test
     fun closingT0DoesNotEndWorkspaceSessionAndSiblingsSurvive() = runBlocking {
@@ -556,100 +648,589 @@ class WorkspaceTerminalManagerTest {
     }
 
     @Test
-    fun closingOnlyTerminalT0KeepsWorkspaceRunningUntilTeardown() = runBlocking {
-        val t0 = open("ws-1", DEFAULT_TERMINAL_ID)
+    fun closingOnlyTerminalKeepsWorkspaceRunningUntilTeardown() = runBlocking {
+        open("ws-1", DEFAULT_TERMINAL_ID)
 
         val ended = async { manager.awaitSessionEnd("ws-1") }
-        // §1.106: closing the ONLY terminal opens a replacement rather than
-        // leaving the workspace with zero terminals.
-        val replacement = manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
+        // Part 15: closing the ONLY terminal leaves zero terminals; the
+        // workspace session is untouched and nothing is opened in its place.
+        manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
         yield()
         yield()
         assertFalse("closing the only terminal must not end the workspace", ended.isCompleted)
-        assertEquals("T1", replacement)
-
-        // The workspace session survives and the replacement is live.
-        assertTrue("the replacement terminal must be alive", harness.runtime.isTerminalAlive("ws-1", "T1"))
-        assertFalse("opening the replacement must not end the session either", ended.isCompleted)
+        assertTrue("the workspace session stays live with zero terminals", manager.isWorkspaceSessionLive("ws-1"))
+        assertNull("no replacement may exist", manager.terminalStates.value["ws-1"])
 
         manager.closeWorkspace("ws-1")
         assertNull(withTimeout(2_000) { ended.await() })
+        assertFalse(manager.isWorkspaceSessionLive("ws-1"))
     }
 
-    // ── §1.106: never-zero-terminals (Termux-like semantics) ──
+    // ── Part 15: optional terminals (the never-zero-terminals rule is gone) ──
 
     @Test
-    fun closingLastTerminalOpensReplacementAndReportsItsId() = runBlocking {
+    fun closingLastTerminalLeavesZeroTerminalsAndOpensNoReplacement() = runBlocking {
         open("ws-1", DEFAULT_TERMINAL_ID)
+        val before = harness.createCalls.size
 
-        val replacement = manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
+        manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
 
-        // A Running workspace never has zero terminals: the close reports the
-        // replacement so the UI can switch to a live session.
-        assertEquals("T1", replacement)
-        assertEquals(1, manager.terminalStates.value["ws-1"]?.size)
-        assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get("T1"))
-        assertNotNull("the replacement must resolve a live pty", manager.getPtySession("ws-1", "T1"))
-        assertNull("the closed terminal must stay gone", manager.getPtySession("ws-1", DEFAULT_TERMINAL_ID))
-        // §9.1 still holds: the replacement is a NEW id, never the closed one.
-        assertNull(manager.terminalStates.value["ws-1"]?.get(DEFAULT_TERMINAL_ID))
-        // The replacement is the notification's restore target.
-        assertEquals("T1", manager.lastActiveTerminalId("ws-1"))
+        assertNull("the workspace must have zero terminal states", manager.terminalStates.value["ws-1"])
+        assertNull("the workspace must have zero terminal records", manager.terminalSessions.value["ws-1"])
+        assertNull(manager.getPtySession("ws-1", DEFAULT_TERMINAL_ID))
+        assertNull(manager.getPtySession("ws-1", "T1"))
+        assertEquals("no pty may be created by the close", before, harness.createCalls.size)
+        assertEquals(0, manager.terminalCount("ws-1"))
+        assertTrue("the workspace session survives", manager.isWorkspaceSessionLive("ws-1"))
     }
 
     @Test
-    fun closingLastTerminalRepeatedlyKeepsExactlyOneTerminal() = runBlocking {
-        open("ws-1", DEFAULT_TERMINAL_ID)
-
-        // Closing the sole terminal over and over must never reach zero and
-        // never accumulate terminals — each close leaves exactly one.
-        var current = DEFAULT_TERMINAL_ID
+    fun closingLastTerminalRepeatedlyNeverAccumulatesOrReplaces() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
         repeat(3) {
-            val next = manager.closeTerminal("ws-1", current)
-            assertNotNull("every close of the last terminal must yield a replacement", next)
-            current = next!!
-            assertEquals(1, manager.terminalStates.value["ws-1"]?.size)
-            assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get(current))
+            val id = manager.openNewTerminal("ws-1", rootfs)
+            assertEquals(1, manager.terminalCount("ws-1"))
+            manager.closeTerminal("ws-1", id)
+            assertEquals("each close must leave zero terminals", 0, manager.terminalCount("ws-1"))
         }
-        assertEquals("T3", current)
+        assertTrue(manager.isWorkspaceSessionLive("ws-1"))
+        assertEquals("exactly the three explicit opens created ptys", 3, harness.createCalls.size)
     }
 
     @Test
-    fun closingTerminalWithSiblingsOpensNoReplacement() = runBlocking {
+    fun closingTerminalWithSiblingsLeavesSiblings() = runBlocking {
         open("ws-1", DEFAULT_TERMINAL_ID)
         open("ws-1", "T1")
 
-        assertNull(manager.closeTerminal("ws-1", "T1"))
-        assertNull("no replacement must be opened while a sibling remains", manager.closeTerminal("ws-1", "T1"))
+        manager.closeTerminal("ws-1", "T1")
+        manager.closeTerminal("ws-1", "T1")
         assertEquals(listOf(DEFAULT_TERMINAL_ID), manager.terminalStates.value["ws-1"]?.keys?.toList())
     }
 
     @Test
-    fun closingTerminalOfNonLiveWorkspaceOpensNoReplacement() = runBlocking {
-        // Never opened: a close must not conjure a terminal into existence.
-        assertNull(manager.closeTerminal("never-opened", DEFAULT_TERMINAL_ID))
+    fun closingTerminalOfNonLiveWorkspaceIsANoOp() = runBlocking {
+        // Never opened: a close must not conjure a terminal (or a session).
+        manager.closeTerminal("never-opened", DEFAULT_TERMINAL_ID)
         assertNull(manager.terminalStates.value["never-opened"])
+        assertFalse(manager.isWorkspaceSessionLive("never-opened"))
 
-        // Already torn down: the workspace session is over, so the
-        // never-zero-terminals rule must not resurrect a terminal in it.
+        // Already torn down: nothing is resurrected.
         open("ws-1", DEFAULT_TERMINAL_ID)
         manager.closeWorkspace("ws-1")
-        assertNull(manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID))
+        manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
+        assertNull(manager.terminalStates.value["ws-1"])
+        assertFalse(manager.isWorkspaceSessionLive("ws-1"))
+    }
+
+    @Test
+    fun cleanShellExitOfLastTerminalLeavesZeroTerminalsAndNoReplacement() = runBlocking {
+        val t0 = open("ws-1", DEFAULT_TERMINAL_ID)
+        val before = harness.createCalls.size
+
+        t0.completeExit(0)
+        withTimeout(2_000) { manager.terminalStates.first { it["ws-1"].isNullOrEmpty() } }
+        yield()
+
+        assertEquals("a shell that exits must not be replaced", before, harness.createCalls.size)
+        assertEquals(0, manager.terminalCount("ws-1"))
+        assertTrue("the workspace session survives a shell exit", manager.isWorkspaceSessionLive("ws-1"))
+    }
+
+    @Test
+    fun typingExitAfterAnInterruptedCommandClosesTheTerminalWithoutAnError() = runBlocking {
+        // Reported: `exit` after a Ctrl+C'd command ends the shell with 130 and
+        // used to show "Terminal exited unexpectedly (code 130)".
+        val t0 = open("ws-1", DEFAULT_TERMINAL_ID)
+        val later = java.time.Instant.now().plusSeconds(120)
+        manager.nowProvider = { later }
+
+        t0.completeExit(130)
+        withTimeout(2_000) { manager.terminalStates.first { it["ws-1"].isNullOrEmpty() } }
+
+        assertEquals(0, manager.terminalCount("ws-1"))
+        assertTrue("the workspace is unaffected", manager.isWorkspaceSessionLive("ws-1"))
+    }
+
+    @Test
+    fun aNonZeroExitRightAfterLaunchStaysAVisibleError() = runBlocking {
+        val t0 = open("ws-1", DEFAULT_TERMINAL_ID)
+
+        t0.completeExit(1)
+        awaitTerminalState("ws-1", DEFAULT_TERMINAL_ID) { it is TerminalState.Error }
+
+        assertEquals(1, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun aLongLivedShellKilledOrNotFoundStillReportsAnError() = runBlocking {
+        val t0 = open("ws-1", DEFAULT_TERMINAL_ID)
+        val later = java.time.Instant.now().plusSeconds(120)
+        manager.nowProvider = { later }
+
+        t0.completeExit(137)
+        awaitTerminalState("ws-1", DEFAULT_TERMINAL_ID) { it is TerminalState.Error }
+    }
+
+    @Test
+    fun beginWorkspaceSessionOpensNoTerminalAndIsIdempotent() = runBlocking {
+        val first = manager.beginWorkspaceSession("ws-1")
+        val again = manager.beginWorkspaceSession("ws-1")
+
+        assertTrue(manager.isWorkspaceSessionLive("ws-1"))
+        assertEquals("re-beginning a live session must not bump the epoch", first, again)
+        assertEquals(first, manager.sessionEpoch("ws-1"))
+        assertEquals("starting a workspace must create no pty", 0, harness.createCalls.size)
+        assertNull(manager.terminalStates.value["ws-1"])
+
+        manager.closeWorkspace("ws-1")
+        assertFalse(manager.isWorkspaceSessionLive("ws-1"))
+        val next = manager.beginWorkspaceSession("ws-1")
+        assertTrue("a new session has a newer epoch", next > first)
+    }
+
+    @Test
+    fun newSessionGetsAFreshEndSignalWithoutAnyTerminal() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        manager.closeWorkspace("ws-1")
+        manager.beginWorkspaceSession("ws-1")
+
+        // A waiter of the NEW session must block until the NEW session ends,
+        // even though no terminal was ever opened (previously the T0 open was
+        // what replaced the completed signal).
+        val ended = async { manager.awaitSessionEnd("ws-1") }
+        yield()
+        yield()
+        assertFalse("the previous session's completed signal must not leak", ended.isCompleted)
+        manager.closeWorkspace("ws-1")
+        assertNull(withTimeout(2_000) { ended.await() })
+    }
+
+    // ── Part 16/17: explicit creation, session gate and per-workspace limit ──
+
+    @Test
+    fun openNewTerminalRequiresALiveWorkspaceSession() = runBlocking {
+        val rootfs = harness.fakeRootfs().absolutePath
+
+        val neverStarted = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+        assertTrue("a never-started workspace has no session: $neverStarted", neverStarted is WorkspaceNotRunningException)
+
+        manager.beginWorkspaceSession("ws-1")
+        manager.closeWorkspace("ws-1")
+        val afterStop = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+        assertTrue("a stopped workspace must refuse a create: $afterStop", afterStop is WorkspaceNotRunningException)
+
+        assertEquals("a refused create must not start any pty", 0, harness.createCalls.size)
         assertNull(manager.terminalStates.value["ws-1"])
     }
 
     @Test
-    fun replacementTerminalUsesTheWorkspaceLaunchRootfs() = runBlocking {
+    fun openNewTerminalRejectsARequestFromAnEarlierSession() = runBlocking {
+        val rootfs = harness.fakeRootfs().absolutePath
+        manager.beginWorkspaceSession("ws-1")
+        val staleEpoch = manager.sessionEpoch("ws-1")
+        manager.closeWorkspace("ws-1")
+        manager.beginWorkspaceSession("ws-1")
+
+        val thrown = runCatching { manager.openNewTerminal("ws-1", rootfs, expectedEpoch = staleEpoch) }.exceptionOrNull()
+
+        assertTrue("a create from a previous generation must be refused: $thrown", thrown is WorkspaceNotRunningException)
+        assertEquals(0, harness.createCalls.size)
+        // The current epoch is accepted.
+        val id = manager.openNewTerminal("ws-1", rootfs, expectedEpoch = manager.sessionEpoch("ws-1"))
+        assertEquals(DEFAULT_TERMINAL_ID, id)
+    }
+
+    @Test
+    fun explicitCreatesAreIndependentAndTheNewestBecomesActive() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+
+        val a = manager.openNewTerminal("ws-1", rootfs)
+        val b = manager.openNewTerminal("ws-1", rootfs)
+
+        assertEquals(listOf("T0", "T1"), listOf(a, b))
+        assertEquals(b, manager.lastActiveTerminalId("ws-1"))
+        assertNotEquals(manager.getPtySession("ws-1", a)?.pid, manager.getPtySession("ws-1", b)?.pid)
+        manager.markTerminalActive("ws-1", a)
+        assertEquals("switching preserves identity", a, manager.lastActiveTerminalId("ws-1"))
+        assertEquals(setOf(TerminalState.Running), manager.terminalStates.value["ws-1"]?.values?.toSet())
+    }
+
+    @Test
+    fun limitAllowsExactlyTheConfiguredNumberOfTerminalsAndRejectsTheNextBeforeAnyPty() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        val max = manager.maxTerminalsPerWorkspace
+        assertEquals("the conservative default", TerminalLimits.DEFAULT_PER_WORKSPACE, max)
+
+        val ids = (1..max).map { manager.openNewTerminal("ws-1", rootfs) }
+        assertEquals(max, ids.size)
+        assertEquals(max, manager.terminalCount("ws-1"))
+        val ptysBefore = harness.createCalls.size
+
+        val thrown = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+
+        assertTrue("the next create must be rejected: $thrown", thrown is TerminalLimitReachedException)
+        assertEquals(max, (thrown as TerminalLimitReachedException).limit)
+        assertTrue("the diagnostic names the limit", thrown.message!!.contains("($max)"))
+        assertEquals("rejection happens BEFORE any pty is started", ptysBefore, harness.createCalls.size)
+        assertEquals(max, manager.terminalCount("ws-1"))
+        assertEquals("existing sessions are untouched", setOf(TerminalState.Running), manager.terminalStates.value["ws-1"]?.values?.toSet())
+        // The rejected request must not have burned an id.
+        manager.closeTerminal("ws-1", ids.last())
+        assertEquals("T$max", manager.openNewTerminal("ws-1", rootfs))
+    }
+
+    @Test
+    fun closingOneTerminalFreesExactlyOneSlot() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        val max = manager.maxTerminalsPerWorkspace
+        val ids = (1..max).map { manager.openNewTerminal("ws-1", rootfs) }
+
+        manager.closeTerminal("ws-1", ids[2])
+        assertEquals(max - 1, manager.terminalCount("ws-1"))
+        manager.openNewTerminal("ws-1", rootfs)
+        assertEquals(max, manager.terminalCount("ws-1"))
+        assertTrue(runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull() is TerminalLimitReachedException)
+    }
+
+    @Test
+    fun limitIsPerWorkspace() = runBlocking {
+        val rootfs = harness.fakeRootfs().absolutePath
+        manager.beginWorkspaceSession("ws-1")
+        manager.beginWorkspaceSession("ws-2")
+        val max = manager.maxTerminalsPerWorkspace
+        repeat(max) { manager.openNewTerminal("ws-1", rootfs) }
+
+        // ws-1 is full; ws-2 is unaffected.
+        manager.openNewTerminal("ws-2", rootfs)
+        assertEquals(1, manager.terminalCount("ws-2"))
+        assertEquals(max, manager.terminalCount("ws-1"))
+    }
+
+    // settings-backed per-workspace cap + global ceiling ───────────
+
+    @Test
+    fun everySelectablePerWorkspaceLimitIsEnforcedExactly() = runBlocking {
+        val rootfs = harness.fakeRootfs().absolutePath
+        val ptysBefore = harness.createCalls.size
+
+        for (limit in 3..8) {
+            settings.setTerminalLimit(limit)
+            assertEquals("the runtime reads the configured value", limit, manager.maxTerminalsPerWorkspace)
+            val workspaceId = "ws-limit-$limit"
+            manager.beginWorkspaceSession(workspaceId)
+            repeat(limit) { manager.openNewTerminal(workspaceId, rootfs) }
+            assertEquals(limit, manager.terminalCount(workspaceId))
+
+            val thrown = runCatching { manager.openNewTerminal(workspaceId, rootfs) }.exceptionOrNull()
+            assertTrue("$limit+1 must be refused: $thrown", thrown is TerminalLimitReachedException)
+            assertEquals(limit, (thrown as TerminalLimitReachedException).limit)
+            assertEquals("the refusal starts no pty", limit, manager.terminalCount(workspaceId))
+            manager.closeWorkspace(workspaceId)
+            assertEquals("workspace teardown releases its slots", 0, manager.globalTerminalCount())
+        }
+
+        assertEquals(
+            "one pty per allowed terminal, none for the refusals",
+            (3..8).sum(),
+            harness.createCalls.size - ptysBefore
+        )
+    }
+
+    @Test
+    fun changingTheSettingAppliesToTheNextCreateWithoutRestart() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        val initialMax = manager.maxTerminalsPerWorkspace
+        repeat(initialMax) { manager.openNewTerminal("ws-1", rootfs) }
+        assertTrue(runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull() is TerminalLimitReachedException)
+
+        // Raising the cap takes effect immediately: no workspace restart.
+        settings.setTerminalLimit(7)
+        assertEquals(7, manager.terminalLimit.first())
+        assertEquals(7, manager.maxTerminalsPerWorkspace)
+        manager.openNewTerminal("ws-1", rootfs)
+        manager.openNewTerminal("ws-1", rootfs)
+        assertEquals(7, manager.terminalCount("ws-1"))
+        val atSeven = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+        assertTrue("the raised cap is the enforced one: $atSeven", atSeven is TerminalLimitReachedException)
+        assertEquals(7, (atSeven as TerminalLimitReachedException).limit)
+
+        // Lowering the cap does not kill existing sessions, but the next open
+        // is refused against the new, smaller value.
+        settings.setTerminalLimit(3)
+        assertEquals(3, manager.maxTerminalsPerWorkspace)
+        assertEquals("existing terminals are untouched", 7, manager.terminalCount("ws-1"))
+        val atThree = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+        assertTrue("the lowered cap is the enforced one: $atThree", atThree is TerminalLimitReachedException)
+        assertEquals(3, (atThree as TerminalLimitReachedException).limit)
+        assertEquals(7, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun globalCeilingRejectsAcrossWorkspacesAndReleasesOnCloseAndTeardown() = runBlocking {
+        settings.setTerminalLimit(8)
+        val rootfs = harness.fakeRootfs().absolutePath
+        val ceiling = manager.globalTerminalLimit
+        assertEquals("the provisional global ceiling", TerminalLimits.GLOBAL_CEILING, ceiling)
+        manager.beginWorkspaceSession("ws-1")
+        manager.beginWorkspaceSession("ws-2")
+        manager.beginWorkspaceSession("ws-3")
+
+        repeat(8) { manager.openNewTerminal("ws-1", rootfs) }
+        repeat(4) { manager.openNewTerminal("ws-2", rootfs) }
+        assertEquals(ceiling, manager.globalTerminalCount())
+        val ptysBefore = harness.createCalls.size
+
+        // ws-2 is below its own 8-terminal setting; the global budget is what
+        // refuses this open, so the typed error must be the global one.
+        val globalRefusal = runCatching { manager.openNewTerminal("ws-2", rootfs) }.exceptionOrNull()
+        assertTrue("expected the global ceiling: $globalRefusal", globalRefusal is GlobalTerminalLimitReachedException)
+        assertEquals(ceiling, (globalRefusal as GlobalTerminalLimitReachedException).limit)
+        assertEquals("no pty may start for a global refusal", ptysBefore, harness.createCalls.size)
+        assertTrue(
+            "a third workspace is refused too",
+            runCatching { manager.openNewTerminal("ws-3", rootfs) }.exceptionOrNull() is GlobalTerminalLimitReachedException
+        )
+        assertEquals(ceiling, manager.globalTerminalCount())
+
+        // Closing any terminal frees exactly one global slot.
+        manager.closeTerminal("ws-1", "T0")
+        assertEquals(ceiling - 1, manager.globalTerminalCount())
+        manager.openNewTerminal("ws-2", rootfs)
+        assertEquals(ceiling, manager.globalTerminalCount())
+        assertEquals("ws-2 holds its four plus the freed slot", 4 + 1, manager.terminalCount("ws-2"))
+
+        // Workspace teardown releases every slot it held, not just the pty it
+        // happened to be closing last.
+        manager.closeWorkspace("ws-2")
+        assertEquals("ws-1 keeps its eight minus the one closed", 8 - 1, manager.globalTerminalCount())
+        assertEquals(8 - 1, manager.terminalCount("ws-1"))
+        assertEquals(
+            "workspace teardown must not leak global slots",
+            8 - 1,
+            manager.globalTerminalCount()
+        )
+    }
+
+    @Test
+    fun replaceOnOpenAndRestartConsumeNoGlobalSlotEvenAtTheCeiling() = runBlocking {
+        settings.setTerminalLimit(8)
+        val rootfs = harness.fakeRootfs().absolutePath
+        val ceiling = manager.globalTerminalLimit
+        manager.beginWorkspaceSession("ws-1")
+        manager.beginWorkspaceSession("ws-2")
+        repeat(8) { manager.openNewTerminal("ws-1", rootfs) }
+        repeat(4) { manager.openNewTerminal("ws-2", rootfs) }
+        assertEquals(ceiling, manager.globalTerminalCount())
+
+        // W1 replace-on-open: the same id may be reopened while the global
+        // budget is full; it re-uses its own slot.
+        manager.openTerminal("ws-1", rootfs, "T0", asRoot = false)
+        assertEquals(ceiling, manager.globalTerminalCount())
+        assertEquals(8, manager.terminalCount("ws-1"))
+
+        // A *new* id in ws-2 (below its local cap) is still refused globally.
+        val refusal = runCatching { manager.openTerminal("ws-2", rootfs, "T9", asRoot = false) }.exceptionOrNull()
+        assertTrue("expected the global ceiling: $refusal", refusal is GlobalTerminalLimitReachedException)
+
+        // Restarting an errored terminal is also a replace, not a new slot.
+        (manager.getPtySession("ws-1", "T1") as ControllableStubPtySession).completeExit(137)
+        awaitTerminalState("ws-1", "T1") { it is TerminalState.Error }
+        manager.restartTerminal("ws-1", "T1", rootfsPathOverride = rootfs)
+        assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get("T1"))
+        assertEquals("a restart needs no spare global slot", ceiling, manager.globalTerminalCount())
+    }
+
+    @Test
+    fun concurrentCloseAndOpenAtTheGlobalCeilingNeverOvershootsOrLeaks() = runBlocking {
+        settings.setTerminalLimit(8)
+        val rootfs = harness.fakeRootfs().absolutePath
+        val ceiling = manager.globalTerminalLimit
+        manager.beginWorkspaceSession("ws-1")
+        manager.beginWorkspaceSession("ws-2")
+        repeat(8) { manager.openNewTerminal("ws-1", rootfs) }
+        repeat(4) { manager.openNewTerminal("ws-2", rootfs) }
+        assertEquals(ceiling, manager.globalTerminalCount())
+
+        val closeJob = async(Dispatchers.Default) { manager.closeTerminal("ws-1", "T0") }
+        val openResults = (1..6).map {
+            async(Dispatchers.Default) { runCatching { manager.openNewTerminal("ws-2", rootfs) } }
+        }
+        closeJob.await()
+        val results = openResults.map { it.await() }
+
+        val successes = results.count { it.isSuccess }
+        assertTrue("only the one freed slot can be taken, got $successes", successes <= 1)
+        results.filter { it.isFailure }.forEach { result ->
+            assertTrue(
+                "a refusal at the ceiling must be the global typed error: ${result.exceptionOrNull()}",
+                result.exceptionOrNull() is GlobalTerminalLimitReachedException
+            )
+        }
+        assertEquals("the closed terminal is gone", 8 - 1, manager.terminalCount("ws-1"))
+        assertEquals(4 + successes, manager.terminalCount("ws-2"))
+        assertEquals(ceiling - 1 + successes, manager.globalTerminalCount())
+        assertTrue("never above the ceiling", manager.globalTerminalCount() <= ceiling)
+    }
+
+    @Test
+    fun concurrentCloseTerminalAndCloseWorkspaceDoNotLoseOrDoubleCountSlots() = runBlocking {
+        settings.setTerminalLimit(8)
+        val rootfs = harness.fakeRootfs().absolutePath
+        manager.beginWorkspaceSession("ws-1")
+        manager.beginWorkspaceSession("ws-2")
+        repeat(8) { manager.openNewTerminal("ws-1", rootfs) }
+        repeat(4) { manager.openNewTerminal("ws-2", rootfs) }
+
+        val closeTerminal = async(Dispatchers.Default) { manager.closeTerminal("ws-1", "T0") }
+        val closeWorkspace = async(Dispatchers.Default) { manager.closeWorkspace("ws-1") }
+        closeTerminal.await()
+        closeWorkspace.await()
+
+        assertNull("the workspace is gone", manager.terminalStates.value["ws-1"])
+        assertEquals(0, manager.terminalCount("ws-1"))
+        assertEquals("the sibling workspace is untouched", 4, manager.terminalCount("ws-2"))
+        assertEquals("no slot leaked or double-counted", 4, manager.globalTerminalCount())
+    }
+
+    @Test
+    fun concurrentCreatesNeverExceedTheLimit() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+
+        // A rapid-tap storm: 20 simultaneous Open Terminal requests.
+        val results = (1..20).map {
+            async(kotlinx.coroutines.Dispatchers.Default) { runCatching { manager.openNewTerminal("ws-1", rootfs) } }
+        }.map { it.await() }
+
+        val ok = results.count { it.isSuccess }
+        val limited = results.count { it.exceptionOrNull() is TerminalLimitReachedException }
+        val max = manager.maxTerminalsPerWorkspace
+        assertEquals("exactly the limit may succeed", max, ok)
+        assertEquals("everything else is rejected by the limit, not by chance", 20 - max, limited)
+        assertEquals(max, manager.terminalCount("ws-1"))
+        assertEquals("never more than the limit of ptys ever started", max, harness.createCalls.size)
+        assertEquals("allocated ids are unique", max, results.filter { it.isSuccess }.map { it.getOrThrow() }.toSet().size)
+    }
+
+    @Test
+    fun failedCreateReleasesItsSlotAndLeavesNoPhantomTerminal() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        val existing = manager.openNewTerminal("ws-1", rootfs)
+
+        harness.ptyFactory.beforeCreate = { throw IllegalStateException("boom") }
+        val thrown = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+        harness.ptyFactory.beforeCreate = null
+
+        assertTrue("the original failure surfaces: $thrown", thrown is IllegalStateException && thrown.message == "boom")
+        assertEquals("the failed create must not hold a slot", 1, manager.terminalCount("ws-1"))
+        assertEquals(
+            "previous sessions are retained and no Error terminal was added",
+            mapOf(existing to TerminalState.Running),
+            manager.terminalStates.value["ws-1"]
+        )
+        // The slot is genuinely reusable: fill to the limit afterwards.
+        val max = manager.maxTerminalsPerWorkspace
+        repeat(max - 1) { manager.openNewTerminal("ws-1", rootfs) }
+        assertEquals(max, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun failedCreatesNeverLeakSlotsEvenWhenRepeated() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        harness.ptyFactory.beforeCreate = { throw IllegalStateException("boom") }
+        repeat(10) { runCatching { manager.openNewTerminal("ws-1", rootfs) } }
+        harness.ptyFactory.beforeCreate = null
+
+        assertEquals(0, manager.terminalCount("ws-1"))
+        val max = manager.maxTerminalsPerWorkspace
+        repeat(max) { manager.openNewTerminal("ws-1", rootfs) }
+        assertEquals(max, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun cancelledCreateReleasesItsSlot() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        harness.ptyFactory.beforeCreate = { throw kotlinx.coroutines.CancellationException("screen left") }
+        val thrown = runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull()
+        harness.ptyFactory.beforeCreate = null
+
+        assertTrue(thrown is kotlinx.coroutines.CancellationException)
+        assertEquals("a cancelled create must free its reservation", 0, manager.terminalCount("ws-1"))
+        assertNull(manager.terminalStates.value["ws-1"])
+        val max = manager.maxTerminalsPerWorkspace
+        repeat(max) { manager.openNewTerminal("ws-1", rootfs) }
+        assertEquals(max, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun anErroredTerminalHoldsItsSlotUntilItIsClosed() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val rootfs = harness.fakeRootfs().absolutePath
+        val max = manager.maxTerminalsPerWorkspace
+        repeat(max) { manager.openNewTerminal("ws-1", rootfs) }
+        (manager.getPtySession("ws-1", "T0") as ControllableStubPtySession).completeExit(137)
+        awaitTerminalState("ws-1", "T0") { it is TerminalState.Error }
+
+        assertEquals("a dead-but-visible terminal still occupies a slot", max, manager.terminalCount("ws-1"))
+        assertTrue(runCatching { manager.openNewTerminal("ws-1", rootfs) }.exceptionOrNull() is TerminalLimitReachedException)
+
+        // Restarting it re-uses ITS slot (same id) — it needs no spare one.
+        manager.restartTerminal("ws-1", "T0", rootfsPathOverride = rootfs)
+        assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get("T0"))
+        assertEquals(max, manager.terminalCount("ws-1"))
+
+        // Closing frees it.
+        manager.closeTerminal("ws-1", "T0")
+        assertEquals(max - 1, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun trustedOpenOfANewIdBeyondTheLimitIsAlsoRejected() = runBlocking {
+        val rootfs = harness.fakeRootfs().absolutePath
+        val max = manager.maxTerminalsPerWorkspace
+        repeat(max) { open("ws-1", "T$it") }
+
+        val thrown = runCatching { manager.openTerminal("ws-1", rootfs, "T9", asRoot = false) }.exceptionOrNull()
+        assertTrue("the runtime enforces the limit on the primitive too: $thrown", thrown is TerminalLimitReachedException)
+        // Replacing an id that already holds a slot is not an extra terminal.
+        manager.openTerminal("ws-1", rootfs, "T0", asRoot = false)
+        assertEquals(max, manager.terminalCount("ws-1"))
+    }
+
+    @Test
+    fun openAfterWorkspaceStopIsRefusedAndStopIsCompleteWithZeroTerminals() = runBlocking {
+        manager.beginWorkspaceSession("ws-1")
+        val ended = async { manager.awaitSessionEnd("ws-1") }
+
+        // Stop with zero terminals: complete cleanup, signal fires.
+        manager.closeWorkspace("ws-1")
+        assertNull(withTimeout(2_000) { ended.await() })
+        assertFalse(manager.isWorkspaceSessionLive("ws-1"))
+        assertTrue(
+            runCatching { manager.openNewTerminal("ws-1", harness.fakeRootfs().absolutePath) }.exceptionOrNull()
+                is WorkspaceNotRunningException
+        )
+    }
+
+    @Test
+    fun replacementOpenedForARestartedTerminalUsesTheWorkspaceLaunchRootfs() = runBlocking {
         val rootfs = harness.fakeRootfs().absolutePath
         manager.openTerminal("ws-1", rootfs, DEFAULT_TERMINAL_ID, asRoot = false)
+        (manager.getPtySession("ws-1", DEFAULT_TERMINAL_ID) as ControllableStubPtySession).completeExit(1)
+        awaitTerminalState("ws-1", DEFAULT_TERMINAL_ID) { it is TerminalState.Error }
 
-        val replacement = manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
+        manager.restartTerminal("ws-1", DEFAULT_TERMINAL_ID)
 
-        assertEquals("T1", replacement)
-        // The replacement went through the real container launch path with the
-        // same rootfs and its own (workspace, terminal)-scoped scratch dir.
         val scope = harness.createCalls.last().env["PROOT_TMP_DIR"]
-        assertTrue("replacement scope must be keyed ws-1/T1, was $scope", scope?.endsWith("ws-1/T1") == true)
+        assertTrue("restart scope must stay keyed ws-1/T0, was $scope", scope?.endsWith("ws-1/T0") == true)
     }
 
     @Test
@@ -683,7 +1264,7 @@ class WorkspaceTerminalManagerTest {
         t1.completeExit(3)
         awaitTerminalState("ws-1", "T1") { it is TerminalState.Error }
 
-        // §P0: a sibling (T1) natural exit is a terminal event only.
+        // a sibling (T1) natural exit is a terminal event only.
         assertFalse("T1 natural exit must not end the workspace session", ended.isCompleted)
         assertTrue("T0 must survive T1's natural exit", harness.runtime.isTerminalAlive("ws-1", DEFAULT_TERMINAL_ID))
         assertEquals(TerminalState.Running, manager.terminalStates.value["ws-1"]?.get(DEFAULT_TERMINAL_ID))
@@ -705,12 +1286,12 @@ class WorkspaceTerminalManagerTest {
         val ended = async { manager.awaitSessionEnd("ws-1") }
         t0.completeExit(0)
         // A clean exit surfaces as Stopped and is then PRUNED from the state map
-        // (Phase 6b bookkeeping) — a conflated StateFlow may never show the
+        // (bookkeeping) — a conflated StateFlow may never show the
         // transient Stopped to a late subscriber, so synchronize on the durable
         // outcome instead: T0 is no longer Running (Stopped or already removed).
         awaitTerminalState("ws-1", DEFAULT_TERMINAL_ID) { it != TerminalState.Running }
 
-        // §P0: a natural T0 exit is a TERMINAL event, not a workspace event.
+        // a natural T0 exit is a TERMINAL event, not a workspace event.
         // The workspace session and its siblings must survive it.
         assertFalse("T0 clean exit must not end the workspace session", ended.isCompleted)
         assertTrue("sibling T1 must survive T0's natural exit", harness.runtime.isTerminalAlive("ws-1", "T1"))
@@ -731,7 +1312,7 @@ class WorkspaceTerminalManagerTest {
         (manager.getPtySession("ws-1", DEFAULT_TERMINAL_ID) as ControllableStubPtySession).completeExit(7)
         awaitTerminalState("ws-1", DEFAULT_TERMINAL_ID) { it is TerminalState.Error }
 
-        // §P0: even a non-zero T0 exit is a TERMINAL failure — it surfaces on
+        // even a non-zero T0 exit is a TERMINAL failure — it surfaces on
         // the terminal (observable), but must NOT end the workspace or touch
         // siblings. Genuine failures are visible, not destructive.
         assertFalse("T0 crash must not end the workspace session", ended.isCompleted)
@@ -819,7 +1400,7 @@ class WorkspaceTerminalManagerTest {
         assertNull("awaiting before anything opens must still complete on teardown", withTimeout(2_000) { ended.await() })
     }
 
-    // ── §1.191: SIGKILL diagnosis carried on the Error state ────────────────
+    // SIGKILL diagnosis carried on the Error state ────────────────
 
     /**
      * A -9 exit must be *identifiable* as a SIGKILL, so the UI can offer the
@@ -930,7 +1511,7 @@ class WorkspaceTerminalManagerTest {
     }
 
     /**
-     * §P0 guard, restated for §1.191: adding SIGKILL *diagnosis* must not turn a
+     *  guard, restated for: adding SIGKILL *diagnosis* must not turn a
      * killed terminal into a workspace-level event. The workspace session, its
      * sibling terminals, and the sibling's own state all stay untouched — this
      * is why the notice can be inline per-terminal rather than a takeover.
@@ -961,17 +1542,16 @@ class WorkspaceTerminalManagerTest {
      * An intentional close SIGKILLs the child too (terminal-lib's
      * `finishIfRunning` sends SIGKILL), so the observer-cancel-before-destroy
      * ordering in `closeTerminal` is what keeps a user close from being
-     * misreported as an OS kill. §1.191 depends on that ordering, so it is
-     * pinned here: after closing the only terminal, §1.106 opens a replacement
-     * and no Error state exists anywhere in the workspace.
+     * misreported as an OS kill. depends on that ordering, so it is
+     * pinned here: after closing the only terminal no Error state exists
+     * anywhere in the workspace (and, Part 15, no replacement either).
      */
     @Test
     fun intentionalCloseIsNeverMisreportedAsAnOsKill() = runBlocking {
         open("ws-1", DEFAULT_TERMINAL_ID)
 
-        val replacement = manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
+        manager.closeTerminal("ws-1", DEFAULT_TERMINAL_ID)
 
-        assertNotNull("§1.106: closing the last terminal opens a replacement", replacement)
         yield()
         val states = manager.terminalStates.value["ws-1"].orEmpty()
         assertTrue(
@@ -979,5 +1559,201 @@ class WorkspaceTerminalManagerTest {
                 "otherwise every close would show the SIGKILL notice — states=$states",
             states.values.none { it is TerminalState.Error }
         )
+        assertTrue("and nothing replaced it", states.isEmpty())
+    }
+
+    /**
+     * 2026-12-07 (workspace stop lifecycle) — the manager's own bookkeeping is
+     * the last phase of a stop and must never be skipped by an interrupted
+     * teardown.
+     *
+     * `closeWorkspace` removes every session/state record and clears the live
+     * marker *after* the container teardown. If the caller's stop budget fires
+     * mid-teardown (or the backend throws), the old code left those records
+     * behind: `terminalCount` kept counting terminals that no longer exist, so
+     * the next start could hit the per-workspace limit with nothing open, and
+     * `liveWorkspaces` could still claim a session that the runtime had already
+     * torn down.
+     */
+    @Test
+    fun workspaceCloseRetainsItsBookkeepingWhenTheContainerTeardownFails() = runBlocking {
+        var failTeardown = true
+        val failingRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeWorkspaceSessions(workspaceId: String) {
+                if (failTeardown) {
+                    throw com.fem.linexa.service.runtime.container.ShutdownIncompleteException(
+                        "teardown unconfirmed for $workspaceId"
+                    )
+                }
+                harness.runtime.closeWorkspaceSessions(workspaceId)
+            }
+        }
+        val failing = WorkspaceTerminalManager(failingRuntime, RuntimeTrace(), FakeSettingsRepository())
+        failing.openTerminal("ws-1", harness.fakeRootfs().absolutePath, "T0", asRoot = false)
+        assertEquals(1, failing.terminalCount("ws-1"))
+
+        val failure = runCatching { failing.closeWorkspace("ws-1") }.exceptionOrNull()
+
+        assertTrue(
+            "the unconfirmed teardown must propagate ShutdownIncompleteException: $failure",
+            failure is com.fem.linexa.service.runtime.container.ShutdownIncompleteException
+        )
+        assertEquals("an unconfirmed teardown must retain its terminal slot", 1, failing.terminalCount("ws-1"))
+        assertNotNull("the terminal state record must be retained", failing.terminalStates.value["ws-1"]?.get("T0"))
+        assertTrue(
+            "the terminal must still be Stopping until confirmed",
+            failing.terminalStates.value["ws-1"]?.get("T0") is TerminalState.Stopping
+        )
+        assertNull("stopping resolves no live pty", failing.getPtySession("ws-1", "T0"))
+        assertNotNull("the retained session record must survive", failing.getRetainedPtySession("ws-1", "T0"))
+        assertTrue("the session must stay live until confirmed", failing.isWorkspaceSessionLive("ws-1"))
+        assertTrue(
+            "the stopping gate must remain closed",
+            runCatching {
+                failing.openNewTerminal("ws-1", harness.fakeRootfs().absolutePath)
+            }.exceptionOrNull() is WorkspaceNotRunningException
+        )
+
+        // A confirmed retry tears everything down and clears the gate.
+        failTeardown = false
+        failing.closeWorkspace("ws-1")
+        assertEquals("a confirmed retry releases the slot", 0, failing.terminalCount("ws-1"))
+        assertNull("no terminal state survives confirmation", failing.terminalStates.value["ws-1"])
+        assertNull("no pty record survives confirmation", failing.getRetainedPtySession("ws-1", "T0"))
+        assertFalse("the session must not stay live after confirmation", failing.isWorkspaceSessionLive("ws-1"))
+        assertTrue(
+            "a confirmed close reopens the workspace session for a new open",
+            failing.openTerminal("ws-1", harness.fakeRootfs().absolutePath, "T1", asRoot = false).pid > 0
+        )
+    }
+
+    /**
+     * 2026-12-07 — a terminal close whose caller is cancelled (the Terminal
+     * screen leaving while the backend is still reaping) must still release the
+     * terminal's slot.
+     *
+     * The record is removed in the first phase, so the state entry is the only
+     * thing that can still remove itself. The old final phase was a plain
+     * suspending `mutex.withLock`, which a cancelled caller never reached: the
+     * terminal stayed `Stopping` forever and kept occupying a limit slot.
+     */
+    @Test
+    fun aCancelledTerminalCloseRetainsItsStoppingRecordUntilConfirmed() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val slowRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeTerminal(workspaceId: String, terminalId: String) {
+                gate.await()
+            }
+        }
+        val slow = WorkspaceTerminalManager(slowRuntime, RuntimeTrace(), FakeSettingsRepository())
+        slow.openTerminal("ws-1", harness.fakeRootfs().absolutePath, "T0", asRoot = false)
+        assertEquals(1, slow.terminalCount("ws-1"))
+
+        val closeJob = launch(Dispatchers.Default) { slow.closeTerminal("ws-1", "T0") }
+        try {
+            withTimeout(2_000) {
+                while (slow.terminalStates.value["ws-1"]?.get("T0") !is TerminalState.Stopping) delay(10)
+            }
+            closeJob.cancelAndJoin()
+
+            // cancellation is not a confirmed shutdown — retain the
+            // Stopping reservation and session record for an explicit retry.
+            assertEquals(
+                "a cancelled close must retain its Stopping slot",
+                1,
+                slow.terminalCount("ws-1")
+            )
+            assertNotNull("the terminal state must remain Stopping", slow.terminalStates.value["ws-1"]?.get("T0"))
+            assertNotNull("the retained pty record must survive cancellation", slow.getRetainedPtySession("ws-1", "T0"))
+        } finally {
+            gate.complete(Unit)
+        }
+    }
+
+
+    /**
+     * while a workspace teardown is in progress or unconfirmed, both
+     * create paths reject with the explicit stopping reason and do not mutate
+     * terminal bookkeeping.
+     */
+    @Test
+    fun openPathsAreRejectedWhileTheWorkspaceIsStopping() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val slowRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeWorkspaceSessions(workspaceId: String) {
+                gate.await()
+                harness.runtime.closeWorkspaceSessions(workspaceId)
+            }
+        }
+        val slow = WorkspaceTerminalManager(slowRuntime, RuntimeTrace(), FakeSettingsRepository())
+        val rootfs = harness.fakeRootfs().absolutePath
+        slow.openTerminal("ws-1", rootfs, "T0", asRoot = false)
+        val close = async(Dispatchers.Default) { slow.closeWorkspace("ws-1") }
+        withTimeout(2_000) {
+            while (slow.terminalStates.value["ws-1"]?.get("T0") !is TerminalState.Stopping) delay(10)
+        }
+
+        val newFailure = runCatching {
+            slow.openNewTerminal("ws-1", rootfs)
+        }.exceptionOrNull()
+        assertTrue("openNewTerminal must reject during teardown: $newFailure", newFailure is WorkspaceNotRunningException)
+        assertTrue(
+            "the refusal must name stopping: ${newFailure?.message}",
+            newFailure?.message?.contains("stopping") == true
+        )
+        val explicitFailure = runCatching {
+            slow.openTerminal("ws-1", rootfs, "T1", asRoot = false)
+        }.exceptionOrNull()
+        assertTrue("openTerminal must reject during teardown: $explicitFailure", explicitFailure is WorkspaceNotRunningException)
+        assertTrue(
+            "the refusal must name stopping: ${explicitFailure?.message}",
+            explicitFailure?.message?.contains("stopping") == true
+        )
+        assertEquals("rejections must not add terminal slots", listOf("T0"), slow.terminalStates.value["ws-1"]?.keys?.toList())
+
+        gate.complete(Unit)
+        close.await()
+        assertEquals("the confirmed close releases the stopping slot", 0, slow.terminalCount("ws-1"))
+        assertTrue("the workspace session ended after confirmation", !slow.isWorkspaceSessionLive("ws-1"))
+    }
+
+    /**
+     * a terminal open that races a failed/unconfirmed workspace close
+     * cannot register into a stopped workspace and must retain/throw rather
+     * than claim success.
+     */
+    @Test
+    fun closeTerminalRetainsRecordOnUnconfirmedRuntimeFailure() = runBlocking {
+        var failClose = true
+        val failingRuntime = object : ContainerRuntime by harness.runtime {
+            override suspend fun closeTerminal(workspaceId: String, terminalId: String) {
+                if (failClose) {
+                    throw com.fem.linexa.service.runtime.container.ShutdownIncompleteException(
+                        "close unconfirmed for $workspaceId/$terminalId"
+                    )
+                }
+                harness.runtime.closeTerminal(workspaceId, terminalId)
+            }
+        }
+        val manager = WorkspaceTerminalManager(failingRuntime, RuntimeTrace(), FakeSettingsRepository())
+        manager.openTerminal("ws-1", harness.fakeRootfs().absolutePath, "T0", asRoot = false)
+
+        val failure = runCatching { manager.closeTerminal("ws-1", "T0") }.exceptionOrNull()
+
+        assertTrue(
+            "closeTerminal must propagate ShutdownIncompleteException: $failure",
+            failure is com.fem.linexa.service.runtime.container.ShutdownIncompleteException
+        )
+        assertEquals("the unconfirmed terminal slot must be retained", 1, manager.terminalCount("ws-1"))
+        assertTrue(
+            "the terminal state must remain Stopping",
+            manager.terminalStates.value["ws-1"]?.get("T0") is TerminalState.Stopping
+        )
+        assertNotNull("the retained record must still exist", manager.getRetainedPtySession("ws-1", "T0"))
+
+        failClose = false
+        manager.closeTerminal("ws-1", "T0")
+        assertEquals("a confirmed retry releases the slot", 0, manager.terminalCount("ws-1"))
+        assertNull("the record is removed after confirmation", manager.getRetainedPtySession("ws-1", "T0"))
     }
 }

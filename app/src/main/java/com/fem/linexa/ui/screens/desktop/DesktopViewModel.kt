@@ -39,19 +39,19 @@ import java.net.Socket
 import javax.inject.Inject
 
 /**
- * ViewModel for Desktop screen — Path B: Embedded VNC client (§4).
+ * ViewModel for Desktop screen — Path B: Embedded VNC client.
  * Manages X server lifecycle inside PRoot and desktop state.
  *
- * §1.29: this ViewModel no longer binds RuntimeService itself. The
+ * this ViewModel no longer binds RuntimeService itself. The
  * workspace's single binding lives in the graph-scoped
  * [com.fem.linexa.service.runtime.RuntimeViewModel]; Desktop receives that
  * shared [RuntimeBinder] via [attachBinder] (same session-boundary wiring
- * as Terminal/FileManager/PackageManager, §1.2). The runtime session is
+ * as Terminal/FileManager/PackageManager,). The runtime session is
  * started and stopped by the graph, never by a sub-screen — so
  * [startDesktop] assumes the session is already live and only drives the
  * X server, and [stopDesktop] stops the X server only, never the session.
  *
- * §1.114: starting the desktop now means **two** guest daemons, not one.
+ * starting the desktop now means **two** guest daemons, not one.
  * `Xvnc :1` is only an X *server*; with no client connected it serves the bare
  * root window, which is why every hop could succeed and still leave the user
  * looking at an empty grey screen. [startDesktop] therefore probes for a
@@ -67,13 +67,13 @@ class DesktopViewModel @Inject constructor(
     application: Application,
     private val workspaceRootFsMetadata: WorkspaceRootFsMetadata,
     /**
-     * §1.166 — the existing workspace debug trace, injected for **diagnostics only**.
+     * the existing workspace debug trace, injected for **diagnostics only**.
      *
-     * Why this ViewModel needs it: §16.5 of the forensic audit asks what geometry
+     * Why this ViewModel needs it: of the forensic audit asks what geometry
      * Xvnc is actually started with, and the answer was already computed here and
      * already logged — but only through [Logger], whose two sinks (logcat, restricted
      * by Android to the calling UID, and the app-private log file) are both
-     * unreachable on an unrooted device without adb. That is the same gap §1.165
+     * unreachable on an unrooted device without adb. That is the same gap
      * closed for the render counters, and this is the same fix applied to the one
      * remaining unreadable value, using the mechanism the app already has rather than
      * a second one.
@@ -91,19 +91,19 @@ class DesktopViewModel @Inject constructor(
     /**
      * Desktop Modes: the process-lifetime record of which loopback port each
      * workspace's desktop runs on. Needed because the ViewModel is scoped to
-     * the Desktop NavBackStackEntry (§1.29) while the daemons it starts are
+     * the Desktop NavBackStackEntry while the daemons it starts are
      * scoped to the workspace — see [DesktopPortRegistry]'s KDoc for why the
      * per-workspace dynamic port needs a process-lifetime home.
      */
     private val portRegistry: DesktopPortRegistry,
     /**
-     * Transformation spec §13: the runtime-owned X11 lifecycle — per-workspace
+     * Transformation spec: the runtime-owned X11 lifecycle — per-workspace
      * display allocation, host-side socket readiness and the observable
      * X11 state machine. The Desktop screen and the diagnostics surface read
      * the same states through this manager.
      */
     private val x11SessionManager: X11SessionManager,
-    /** Workspace path layout (§7): resolves the rootfs path for host-side
+    /** Workspace path layout: resolves the rootfs path for host-side
      *  X-socket readiness checks. */
     private val fileManager: WorkspaceFileManager,
     /** The one desktop installation engine, shared with the Features guided installer. */
@@ -115,7 +115,7 @@ class DesktopViewModel @Inject constructor(
     private var observeJob: Job? = null
 
     /**
-     * LINEXA-PERF-011: per-workspace `-localhost` capability verdict for the
+     * per-workspace `-localhost` capability verdict for the
      * installed Xvnc binary. Invalidated when an install replaces the binary
      * ([autoInstallXvnc]); the desktop's own daemons are unaffected.
      */
@@ -133,7 +133,7 @@ class DesktopViewModel @Inject constructor(
     val desktopState: StateFlow<DesktopUiState> = _desktopState.asStateFlow()
 
     /**
-     * Desktop Backends: the X11 readiness lifecycle (§13), observable by the
+     * Desktop Backends: the X11 readiness lifecycle, observable by the
      * screen so the X11 path can show Starting/Ready distinctly from the
      * ordinary desktop states. Reset to IDLE whenever the desktop stops.
      */
@@ -167,11 +167,11 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * §1.114: reconnect to a desktop that is *already running*.
+     * reconnect to a desktop that is *already running*.
      *
      * This ViewModel is scoped to the Desktop `NavBackStackEntry`, so leaving
      * and re-entering the screen constructs a fresh instance starting at
-     * [DesktopUiState.Unbound]. Before §1.114 that meant a live desktop was
+     * [DesktopUiState.Unbound]. Before that meant a live desktop was
      * presented as the "Ready — Start Desktop" placeholder: the user's only way
      * back to their session was a button that killed it (`pkill Xvnc`) and
      * started a new one, losing every open window. The daemon host already
@@ -179,7 +179,7 @@ class DesktopViewModel @Inject constructor(
      * which the desktop path simply never consulted.
      *
      * Both daemons must be alive to call it running: an Xvnc with no session
-     * left is the grey-screen state §1.114 exists to remove, so it is treated
+     * left is the grey-screen state exists to remove, so it is treated
      * as not-running and a fresh Start relaunches the pair.
      */
     private fun resumeIfAlreadyRunning(workspaceId: String, binder: RuntimeBinder) {
@@ -200,7 +200,7 @@ class DesktopViewModel @Inject constructor(
         }
         val xvncAlive = binder.isDaemonAlive(workspaceId, DAEMON_XVNC)
         val sessionAlive = binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
-        // §13: a termux-x11 helper + session pair is a running X11 desktop too —
+        // a termux-x11 helper + session pair is a running X11 desktop too
         // and a live pair IS an X11-ready stack regardless of which backend
         // setting started it (the X server and its socket are up).
         val helperAlive = binder.isDaemonAlive(workspaceId, TermuxX11.DAEMON_NAME)
@@ -212,7 +212,7 @@ class DesktopViewModel @Inject constructor(
                 x11SessionManager.setState(workspaceId, X11SessionState.X11_READY)
             }
             if (helperAlive) {
-                // §13: an external-transport desktop reattaches to the status
+                // an external-transport desktop reattaches to the status
                 // panel, not to an RFB viewer that has nothing to connect to.
                 _desktopState.value = DesktopUiState.RunningExternal(workspaceId, X11Provider.TERMUX_X11.label)
             } else {
@@ -238,7 +238,7 @@ class DesktopViewModel @Inject constructor(
      * with the mere presence of a live session: the X server reaching
      * [Running] is decided by the port probe in [startDesktop], not by the
      * runtime session state (the session can stay up while the desktop is
-     * stopped, §1.2 — the graph owns the session, the sub-screen owns the
+     * stopped, — the graph owns the session, the sub-screen owns the
      * X server).
      */
     private fun desktopStateFrom(runtimeState: RuntimeState?) {
@@ -344,8 +344,12 @@ class DesktopViewModel @Inject constructor(
     val touchMode: DesktopTouchMode
         get() = desktopConfig.desktopTouchMode
 
+    /** Smooth mode: the VNC wire/bitmap pixel format flag for the next connect. */
+    val rgb565: Boolean
+        get() = desktopConfig.desktopVncRgb565
+
     fun startDesktop(workspaceId: String, backendOverride: GuiBackend? = null) {
-        // Phase 2C instrumentation: T0 = desktop start requested. One line, no behavior change.
+        //  instrumentation: T0 = desktop start requested. One line, no behavior change.
         Logger.i(TAG, "DesktopTiming T0 startDesktop ws=$workspaceId wallMs=${System.currentTimeMillis()}")
         val workspaceIdState = _desktopState.value
         if (workspaceIdState is DesktopUiState.Running || workspaceIdState is DesktopUiState.Starting ||
@@ -382,7 +386,7 @@ class DesktopViewModel @Inject constructor(
             // Desktop Backends: within the VNC run mode, the GUI backend
             // picks the X11 lifecycle (preferred — X-socket readiness + X11
             // environment) or the compatibility VNC path. The override is
-            // the §28 fallback: an X11 failure offers the VNC path explicitly
+            // the fallback: an X11 failure offers the VNC path explicitly
             // instead of silently switching backends under the user.
             //
             // [attempt] records which daemons this start actually launched,
@@ -432,7 +436,7 @@ class DesktopViewModel @Inject constructor(
     ) {
         try {
                 // Read once, before the probe, because the declared session
-                // binary is part of the probe command (§1.118). This is a
+                // binary is part of the probe command. This is a
                 // host-side descriptor read, not a guest exec.
                 val declared = workspaceRootFsMetadata.of(workspaceId)?.desktop
                 // 2026-09-05 (/home/tiny → /home/linexa migration): the VNC
@@ -454,7 +458,7 @@ class DesktopViewModel @Inject constructor(
                     workspaceId,
                     DesktopStartupProbe.command(declared?.session)
                 )
-                // §16.3.1 / finding 001: `var` because the auto-install path
+                //  / finding 001: `var` because the auto-install path
                 // below replaces the whole result with a post-install reading.
                 var discovery = DesktopStartupProbe.parse(probe.output)
                 // Finding 009: an incomplete probe answered nothing. The old
@@ -519,7 +523,7 @@ class DesktopViewModel @Inject constructor(
                 // guest, so it cannot turn into a second 120 s wait.
                 discovery = retryCapabilityIfNeeded(runtimeBinder, workspaceId, discovery)
 
-                // §1.114: resolve the desktop session BEFORE starting the X
+                // resolve the desktop session BEFORE starting the X
                 // server. Xvnc with no client is the grey-screen state this
                 // decision exists to remove, so a workspace that has no X
                 // client at all must be told so instead of being handed a
@@ -527,7 +531,7 @@ class DesktopViewModel @Inject constructor(
                 // is started that would then have to be torn down.
                 var sessionPath = sessionPathFrom(declared, discovery.sessionProbeOutput)
                 if (sessionPath == null) {
-                    // Desktop Provisioning (§16): a chosen preset is installed
+                    // Desktop Provisioning: a chosen preset is installed
                     // through the guest's own package manager before giving
                     // up — the old behaviour (NoSession with no way forward)
                     // stays only when no preset is selected or the install
@@ -544,7 +548,7 @@ class DesktopViewModel @Inject constructor(
                     sessionPath = presetSession
                 }
 
-                // §13.5 (transformation spec): per-workspace cleanup of any
+                //  (transformation spec): per-workspace cleanup of any
                 // stale server of THIS workspace only — the old
                 // `pkill Xvnc || true` was host-global (PRoot does not
                 // isolate pids), so starting workspace B's desktop killed
@@ -557,7 +561,7 @@ class DesktopViewModel @Inject constructor(
                 // the record is the resume path's only memory of where the
                 // server ended up.
                 val port = portRegistry.allocateVnc(workspaceId)
-                // §7: the display is workspace-scoped too — one workspace can
+                // the display is workspace-scoped too — one workspace can
                 // no longer address another's X server.
                 val display = x11SessionManager.allocateFreshDisplay(
                     workspaceId,
@@ -591,7 +595,7 @@ class DesktopViewModel @Inject constructor(
                     return
                 }
                 val securityArgs = DesktopVncAuthProvisioner.securityArgs(provisioned, guestHome)
-                // Phase 07 (OPT-SEC-004, Step B2) + finding 007: fail closed
+                //  + finding 007: fail closed
                 // BEFORE any process exists when the server would have no
                 // authentication. Loopback is NOT an authentication boundary on
                 // Android, so even a `-localhost`-capable Xvnc needs explicit
@@ -641,7 +645,7 @@ class DesktopViewModel @Inject constructor(
                     // this only short-circuits it to the honest failure.
                     isServerAlive = { runtimeBinder.isDaemonAlive(workspaceId, DAEMON_XVNC) }
                 )
-                // Phase 2C instrumentation: T2 = VNC port answered (X server accepting TCP). One line, no behavior change.
+                //  instrumentation: T2 = VNC port answered (X server accepting TCP). One line, no behavior change.
                 if (portReady) Logger.i(
                     TAG,
                     "DesktopTiming T2 vncPortReady ws=$workspaceId port=$port wallMs=${System.currentTimeMillis()}"
@@ -655,7 +659,7 @@ class DesktopViewModel @Inject constructor(
                     return
                 }
 
-                // Phase 07 (OPT-SEC-004, Step B3) + finding 016: the port
+                //  + finding 016: the port
                 // answering is not the same fact as "loopback-only". The
                 // tri-state proof distinguishes a verified loopback bind from
                 // "no evidence" — and the latter must never pass as proof.
@@ -694,10 +698,23 @@ class DesktopViewModel @Inject constructor(
                     DesktopVncAuthProvisioner.LoopbackProof.Verified -> Unit
                 }
 
-                // §1.114: the session is started only once the X server is
+                // XFCE compositor guard: query-first and fail-open. It only
+                // creates /general/use_compositing=false when the setting is
+                // absent (first launch), never overwriting a user's choice,
+                // and silently does nothing when xfconf-query is unavailable.
+                runCatching {
+                    runtimeBinder.execCommand(
+                        workspaceId,
+                        DesktopSessionProvisioner.xfceCompositorSetupCommand(display)
+                    )
+                }.onFailure {
+                    Logger.w(TAG, "XFCE compositor probe failed for $workspaceId: ${it.message}")
+                }
+
+                // the session is started only once the X server is
                 // actually listening — an X client that starts first finds no
                 // display, exits, and takes its own daemon host down with it.
-                // §14: the daemon command carries the full X11 environment
+                // the daemon command carries the full X11 environment
                 // (DISPLAY + TMPDIR + XKB_CONFIG_ROOT) explicitly.
                 attempt.markTouched(DesktopSessionProvisioner.DAEMON_NAME)
                 val sessionStarted = runtimeBinder.startDaemon(
@@ -739,7 +756,7 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * Desktop Backends → transformation spec §11/§13: the X11 lifecycle with
+     * Desktop Backends → transformation spec: the X11 lifecycle with
      * a REAL provider selection. Two providers implement the X11 backend:
      *
      * - **[X11Provider.TERMUX_X11]** — the preferred local transport. The
@@ -754,7 +771,7 @@ class DesktopViewModel @Inject constructor(
      *   the guest's own Xvnc (a complete X11 server) serves the workspace's
      *   display and Linexa's embedded RFB viewer renders it.
      *
-     * Shared upgrades over the pre-transformation flow, per §7/§13/§14:
+     * Shared upgrades over the pre-transformation flow:
      *
      * 1. **per-workspace display** ([X11SessionManager.allocateDisplay]) —
      *    the shared `":1"` constant is gone; two workspaces can no longer
@@ -762,12 +779,12 @@ class DesktopViewModel @Inject constructor(
      * 2. **host-side socket readiness** — the X unix socket lives at
      *    `{rootfs}/tmp/.X11-unix/X<n>`, so readiness costs one stat per
      *    poll, not one PRoot launch per poll;
-     * 3. **guest env** (§14) — the session daemon carries DISPLAY/TMPDIR/
+     * 3. **guest env** — the session daemon carries DISPLAY/TMPDIR
      *    XKB_CONFIG_ROOT explicitly, plus the idempotent profile script for
      *    interactive shells;
      * 4. **explicit failure state** — an X11 failure lands in
      *    [DesktopUiState.X11Failed] (never a silent backend switch) and the
-     *    screen offers the VNC fallback (§28);
+     *  screen offers the VNC fallback;
      * 5. **no host-global pkill** — the old `pkill Xvnc` killed EVERY
      *    workspace's server (PRoot does not isolate pids); daemons are
      *    stopped by their own (workspace, name) key only.
@@ -799,7 +816,7 @@ class DesktopViewModel @Inject constructor(
             runCatching { runtimeBinder.stopDaemon(workspaceId, DAEMON_XVNC) }
             val display = x11SessionManager.allocateFreshDisplay(workspaceId, rootfsPath)
 
-            // Provider selection: deterministic and traced (§28 — the user
+            // Provider selection: deterministic and traced (— the user
             // must be able to see which transport the desktop is using).
             val appInstalled = isTermuxX11AppInstalled()
             val helperFound = appInstalled && runtimeBinder.execCommand(
@@ -812,12 +829,12 @@ class DesktopViewModel @Inject constructor(
                 "X11 provider=${provider.label} (app=$appInstalled, helper=$helperFound, display=$display)"
             )
 
-            // §14: the guest environment — the idempotent profile script is
+            // the guest environment — the idempotent profile script is
             // written by the SAME exec as the combined discovery probe
             // (2026-09-05 startup-parity fix): both are idempotent, neither
             // reads anything the other writes, and merging them removes one
             // full PRoot launch (~⅓ of a second) from every X11-path start —
-            // the same class of cold-start redundancy §16.3.1 removed when it
+            // the same class of cold-start redundancy removed when it
             // merged the two `which` probes. Fail-open: the desktop can still
             // start without the profile script (only the terminal-launched X
             // clients lose their DISPLAY default).
@@ -827,7 +844,7 @@ class DesktopViewModel @Inject constructor(
                 "${X11Environment.profileScriptCommand(display)}; " +
                     DesktopStartupProbe.command(declared?.session)
             )
-            // §16.3.1 / finding 001: `var` because a successful auto-install
+            //  / finding 001: `var` because a successful auto-install
             // immediately replaces the whole result before the Xvnc provider
             // branch reads `localhostSupported`.
             var discovery = DesktopStartupProbe.parse(probe.output)
@@ -953,7 +970,7 @@ class DesktopViewModel @Inject constructor(
                         return
                     }
                     val securityArgs = DesktopVncAuthProvisioner.securityArgs(provisioned, guestHome)
-                    // Phase 07 (OPT-SEC-004, Step B2) + finding 007: same
+                    //  + finding 007: same
                     // fail-closed gate as the VNC run mode — a password-less
                     // start needs explicit consent even when `-localhost` is
                     // supported, because loopback is not authentication.
@@ -996,7 +1013,7 @@ class DesktopViewModel @Inject constructor(
                         // readiness gate; this only short-circuits to failure.
                         isServerAlive = { runtimeBinder.isDaemonAlive(workspaceId, DAEMON_XVNC) }
                     )
-                    // Phase 2D live-run correction: the Phase 2C T2 marker only existed in
+                    //  live-run correction: the T2 marker only existed in
                     // startVncDesktop, so X11-backend workspaces (this one) emitted no T2.
                     // Mirror of the VNC-path marker; logging-only, no behavior change.
                     if (portReady) Logger.i(
@@ -1015,7 +1032,7 @@ class DesktopViewModel @Inject constructor(
                         return
                     }
 
-                    // Phase 07 (OPT-SEC-004, Step B3) + finding 016: same
+                    //  + finding 016: same
                     // tri-state bind guard as the VNC run mode. A violation
                     // stops the server; "unverified" only continues behind a
                     // password or explicit no-auth consent.
@@ -1054,7 +1071,7 @@ class DesktopViewModel @Inject constructor(
                         DesktopVncAuthProvisioner.LoopbackProof.Verified -> Unit
                     }
 
-                    // §13: X-socket readiness — the fact that distinguishes
+                    // X-socket readiness — the fact that distinguishes
                     // "an X server is accepting clients" from "a TCP port is
                     // open", now one host-side stat per poll.
                     val socketReady = x11SessionManager.awaitSocketReady(rootfsPath, display)
@@ -1072,8 +1089,20 @@ class DesktopViewModel @Inject constructor(
                 }
             }
 
-            // §1.114: the session starts only once the X server is actually
-            // serving its display. §14: the daemon command carries the full
+            // XFCE compositor guard: same query-first, fail-open helper as
+            // the VNC path — creates the disabled default only when absent and
+            // leaves any existing user value untouched.
+            runCatching {
+                runtimeBinder.execCommand(
+                    workspaceId,
+                    DesktopSessionProvisioner.xfceCompositorSetupCommand(display)
+                )
+            }.onFailure {
+                Logger.w(TAG, "XFCE compositor probe failed for $workspaceId: ${it.message}")
+            }
+
+            // the session starts only once the X server is actually
+            // serving its display.: the daemon command carries the full
             // X11 environment explicitly (DISPLAY + TMPDIR + XKB_CONFIG_ROOT).
             attempt.markTouched(DesktopSessionProvisioner.DAEMON_NAME)
             val sessionStarted = runtimeBinder.startDaemon(
@@ -1106,7 +1135,7 @@ class DesktopViewModel @Inject constructor(
             _x11State.value = X11SessionState.X11_READY
             x11SessionManager.setState(workspaceId, X11SessionState.X11_READY)
             if (provider == X11Provider.TERMUX_X11) {
-                // §13: external transport — the screen must NOT open its RFB
+                // external transport — the screen must NOT open its RFB
                 // viewer (there is no RFB endpoint); it shows the external-
                 // desktop status panel instead.
                 _desktopState.value = DesktopUiState.RunningExternal(workspaceId, provider.label)
@@ -1137,7 +1166,7 @@ class DesktopViewModel @Inject constructor(
     /**
      * Bring the termux-x11 app's display activity to the foreground. The
      * helper daemon only BRIDGES to the app; the pixels render in the app's
-     * own window, so launching it is part of "expose desktop" (§13), and a
+     * own window, so launching it is part of "expose desktop", and a
      * failure to launch is logged, not fatal (the session is still up — the
      * user can open the app from its icon).
      */
@@ -1151,7 +1180,7 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * Desktop Provisioning (§16): when the session probe found no X client
+     * Desktop Provisioning: when the session probe found no X client
      * and a preset is selected, install it through the guest's own package
      * manager and re-probe. Idempotent (probe-before-install), observable
      * ([DesktopUiState.InstallingDependencies] during the install, the
@@ -1301,26 +1330,26 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * §1.114: pick the guest's preferred desktop session out of a session-probe
+     * pick the guest's preferred desktop session out of a session-probe
      * stdout, or null when the workspace has no X client at all.
      *
-     * Deliberately does **not** install one. Xvnc is auto-installed (§1.85)
+     * Deliberately does **not** install one. Xvnc is auto-installed
      * because it is this feature's own dependency with no substitute; a desktop
      * environment is a large, opinionated choice that belongs to the user, so a
      * missing one is reported ([DesktopUiState.NoSession]) rather than decided
-     * for them — the same rule §1.113 applied to PulseAudio.
+     * for them — the same rule applied to PulseAudio.
      *
-     * §1.118: the rootfs's declared `linexa.desktop` block, when present,
+     * the rootfs's declared `linexa.desktop` block, when present,
      * reorders the candidates and can add a session binary the fixed candidate
      * list doesn't know. It never *replaces* the probe: the guest's actual
      * filesystem still decides what exists, so a declaration that has drifted
-     * from the image degrades to the §1.114 behaviour instead of failing.
+     * from the image degrades to the behaviour instead of failing.
      *
-     * §16.3.1: this used to run the session `which` itself. It no longer does —
+     * this used to run the session `which` itself. It no longer does
      * the probe output now arrives from [DesktopStartupProbe]'s combined exec (or
      * from the post-install re-probe), and this function is the pure selection
      * half. Splitting it that way is what lets one exec serve both lookups while
-     * keeping the §1.114/§1.118 selection rules in exactly one place; it also
+     * keeping the selection rules in exactly one place; it also
      * means nothing here can accidentally spend another PRoot launch.
      */
     private fun sessionPathFrom(declared: DeclaredDesktop?, probeOutput: String): String? =
@@ -1389,7 +1418,7 @@ class DesktopViewModel @Inject constructor(
         discovery: DesktopStartupProbe.Result
     ): DesktopStartupProbe.Result {
         if (!discovery.needsCapsRetry) return discovery
-        // LINEXA-PERF-011: the answer describes the INSTALLED Xvnc binary's
+        // the answer describes the INSTALLED Xvnc binary's
         // option set, which cannot change between desktop starts in one
         // process. The audited cold start paid a second guest exec (~0.93 s)
         // before the port was ready; re-opening the desktop paid it again.
@@ -1448,8 +1477,8 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * §1.85: attempt to install Xvnc into the guest via its package
-     * manager (audit §4.5). Shows [DesktopUiState.InstallingDependencies]
+     * attempt to install Xvnc into the guest via its package
+     * manager (audit). Shows [DesktopUiState.InstallingDependencies]
      * while the one-shot install runs, then re-checks `command -v Xvnc`.
      *
      * @return true when Xvnc is present afterward; false when install
@@ -1462,7 +1491,8 @@ class DesktopViewModel @Inject constructor(
         Logger.i("DesktopViewModel", "Xvnc not found in workspace $workspaceId — attempting auto-install (§1.85)")
 
         val detection = runtimeBinder.execCommand(workspaceId, XvncProvisioner.DETECT_PACKAGE_MANAGER_COMMAND)
-        val pmKey = XvncProvisioner.packageManagerKey(detection.output)
+        val osRelease = runtimeBinder.execCommand(workspaceId, XvncProvisioner.DETECT_OS_RELEASE_COMMAND)
+        val pmKey = XvncProvisioner.packageManagerKey(detection.output, osRelease.output)
         if (pmKey == null) {
             val reason = if (detection.exitCode == -1) {
                 getApplication<Application>().linexaString(R.string.desktop_xvnc_probe_timeout)
@@ -1503,7 +1533,7 @@ class DesktopViewModel @Inject constructor(
             return false
         }
 
-        // LINEXA-PERF-011: a new binary, so the cached capability is no longer
+        // a new binary, so the cached capability is no longer
         // evidence about it.
         xvncCapsCache.remove(workspaceId)
 
@@ -1512,14 +1542,14 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * §1.125: the Xvnc command for **this device's** screen — and, since
+     * the Xvnc command for **this device's** screen — and, since
      * Desktop Modes, for this workspace's **settings**.
      *
-     * The pre-§1.125 constant served 1280×720 to every device. [VncViewer]
+     * The pre- constant served 1280×720 to every device. [VncViewer]
      * contain-scales, so that was not broken — it was permanently letterboxed:
      * a 20:9 phone got black bars and a desktop scaled down to the narrow axis,
      * and a 1080p-or-better screen never used the resolution it had. Nothing
-     * failed and nothing logged, which is the same silent-wrongness class §1.114
+     * failed and nothing logged, which is the same silent-wrongness class
      * fixed in the decode path.
      *
      * The geometry decision itself is pure and tested in [DesktopGeometry]
@@ -1534,10 +1564,10 @@ class DesktopViewModel @Inject constructor(
      * threaded through unchanged, so this function stays the metrics-reader
      * and the pure decisions stay in [DesktopGeometry].
      *
-     * §1.166: the values it already computed are now also recorded to
+     * the values it already computed are now also recorded to
      * [RuntimeTrace], so the Workspace → Debug panel can show them. **Nothing about
      * the geometry changed** — same metrics source, same [DesktopGeometry] call, same
-     * command, same `Logger` line, in the same order. The audit's §16.5 question ("is
+     * command, same `Logger` line, in the same order. The audit's question ("is
      * the framebuffer shaped for a window that had not entered fullscreen yet?") needs
      * exactly these three numbers and could not be asked, because they went only to
      * logcat and an app-private file. `density` is included because it is what
@@ -1552,9 +1582,9 @@ class DesktopViewModel @Inject constructor(
         localhostSupported: Boolean
     ): String {
         val metrics = getApplication<Application>().resources.displayMetrics
-        // §16.5 landed (Desktop Zoom work, 2026-08): the framebuffer geometry is
+        //  landed (Desktop Zoom work, 2026-08): the framebuffer geometry is
         // now derived from the display's REAL bounds, not the application
-        // window's `displayMetrics`. The forensic audit's §4.2 found the old
+        // window's `displayMetrics`. The forensic audit's found the old
         // source measured while the window was still portrait with system bars
         // shown — before `DesktopWindowMode` had requested landscape and hidden
         // the bars — so any inset/orientation difference between that moment and
@@ -1577,7 +1607,8 @@ class DesktopViewModel @Inject constructor(
         val geometry = DesktopGeometry.geometryFor(
             metricsUsed.first,
             metricsUsed.second,
-            desktopConfig.desktopResolution
+            desktopConfig.desktopResolution,
+            desktopConfig.desktopScale
         )
         // 2026-09-05 (TinyContainer parity, DPI half): the framebuffer's DPI is
         // derived, not tuned — the device's own density scaled by whatever
@@ -1594,7 +1625,7 @@ class DesktopViewModel @Inject constructor(
             metricsUsed.second,
             metrics.densityDpi
         )
-        // Both readings are logged: the audit's §16.5 falsification test is
+        // Both readings are logged: the audit's falsification test is
         // "compare what Xvnc was asked for with the fullscreen window" — keeping
         // the old source's numbers next to the new one's makes that comparison
         // possible from the trace alone.
@@ -1603,7 +1634,7 @@ class DesktopViewModel @Inject constructor(
             "§1.125 Xvnc geometry $geometry " +
                 "(real display ${realWidth}x${realHeight}, display ${metrics.widthPixels}x${metrics.heightPixels})"
         )
-        // §1.166: the same facts, on the path a user can actually read. Recorded
+        // the same facts, on the path a user can actually read. Recorded
         // after the decision so the trace cannot disagree with what Xvnc is told.
         runtimeTrace.record(
             workspaceId,
@@ -1633,7 +1664,7 @@ class DesktopViewModel @Inject constructor(
      * entire display, ignoring system bars and the current window
      * configuration); on 28–29 it is the deprecated-but-correct
      * `Display.getRealMetrics`. Both read the panel, not this window, which is
-     * what makes the geometry independent of the measurement moment (§4.2).
+     * what makes the geometry independent of the measurement moment.
      * Returns (0, 0) on a failure the caller falls back from.
      */
     private fun realDisplayBounds(): Pair<Int, Int> = runCatching {
@@ -1663,7 +1694,7 @@ class DesktopViewModel @Inject constructor(
      * reaching `startDaemon` — no desktop session, a missing web command, a
      * fail-closed auth gate — has no resource of its own to release, and
      * stopping by daemon key anyway would tear down an X server the user
-     * started by other means. That is the pinned §13.5 invariant this type
+     * started by other means. That is the pinned invariant this type
      * exists to keep (see `DesktopStartupProbeWiringSourceTest`).
      */
     private class StartAttempt {
@@ -1723,7 +1754,7 @@ class DesktopViewModel @Inject constructor(
             // Desktop Modes: whichever daemons this workspace owns are stopped.
             // Each stop is guarded and independent — stopping a web-mode desktop
             // must not fail because there is no Xvnc, and vice versa. The
-            // termux-x11 helper daemon joins the family (§13: stop cleanly).
+            // termux-x11 helper daemon joins the family (stop cleanly).
             runCatching { binder?.stopDaemon(workspaceId, DesktopSessionProvisioner.DAEMON_NAME) }
                 .onFailure { Logger.w(TAG, "Error stopping desktop session: ${it.message}") }
             runCatching { binder?.stopDaemon(workspaceId, DAEMON_XVNC) }
@@ -1740,7 +1771,7 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * Phase 07 (OPT-SEC-004, Step B3): verify a STARTED Xvnc's actual bind
+     * verify a STARTED Xvnc's actual bind
      * address from inside the guest, and return the user-facing failure
      * message when the evidence shows a non-loopback listener — `null` when
      * the bind is loopback-only.
@@ -1845,13 +1876,13 @@ class DesktopViewModel @Inject constructor(
     /**
      * Polls a TCP port until it accepts a connection or the timeout elapses.
      *
-     * §16.3.4: the retry interval is [DesktopPortPoll]'s, not a literal — dense
+     * the retry interval is [DesktopPortPoll]'s, not a literal — dense
      * while Xvnc is plausibly still binding, relaxed afterwards, and clamped so a
      * sleep can never outlive [timeoutMs]. See that object for why a dense window
      * was chosen over the audit's exponential backoff.
      *
      * **On the `CancellationException` rethrow.** This is *defensive*, not a bug
-     * fix: the pre-§16.3.4 loop was already cancellation-safe and measurement
+     * fix: the pre- loop was already cancellation-safe and measurement
      * confirmed it (`DesktopPortPollWiringSourceTest`). `CancellationException`
      * is an `IllegalStateException`, so `catch (_: Exception)` does match it —
      * but the only suspending call is `delay`, which sits in the **catch** block,
@@ -1915,7 +1946,7 @@ class DesktopViewModel @Inject constructor(
     fun getCurrentWorkspaceId(): String? = currentWorkspaceId
 
     /**
-     * Transformation spec §13: re-open the termux-x11 app's display window
+     * Transformation spec: re-open the termux-x11 app's display window
      * (the RunningExternal status panel's button). Public because the
      * screen cannot start another app's activity itself without the
      * NEW_TASK flag plumbing this helper owns.
@@ -1923,7 +1954,7 @@ class DesktopViewModel @Inject constructor(
     fun openTermuxX11App() = launchTermuxX11App()
 
     /**
-     * §1.166 — records the framebuffer geometry the *server* announced, for §16.5.
+     * records the framebuffer geometry the *server* announced, for
      *
      * The other half of the geometry question. [xServerCommand] traces what Xvnc was
      * *asked* for; this traces what the RFB `ServerInit` actually reported, which is
@@ -1937,7 +1968,7 @@ class DesktopViewModel @Inject constructor(
      * object, has no injected dependencies at all, and deliberately owns nothing but
      * the socket and the frame state. Giving it a [RuntimeTrace] would mean either
      * threading a singleton through a `remember` block or making the client
-     * injectable — an architectural change to the render path, which §16.5 does not
+     * injectable — an architectural change to the render path, which does not
      * justify and which the task's constraints rule out. It is unnecessary anyway:
      * the client **already publishes** `frameWidth`/`frameHeight` as public
      * `StateFlow`s (set from `ServerInit` via `resizeFramebuffer`), so the value is
@@ -1946,7 +1977,7 @@ class DesktopViewModel @Inject constructor(
      *
      * Idempotent per geometry by construction: the caller collects distinct values
      * only, and a `StateFlow` of the same size does not re-emit. A resize mid-session
-     * (§4.3) legitimately records a second line, which is information, not noise.
+     *  legitimately records a second line, which is information, not noise.
      */
     fun recordFramebufferGeometry(workspaceId: String, width: Int, height: Int) {
         runtimeTrace.record(
@@ -1956,7 +1987,7 @@ class DesktopViewModel @Inject constructor(
     }
 
     /**
-     * §1.114: the connect target for the embedded VNC client. Exposed so
+     * the connect target for the embedded VNC client. Exposed so
      * [DesktopScreen] and this ViewModel cannot disagree about the port (they
      * previously each hardcoded 5901 with only a comment tying them together).
      *
@@ -1986,7 +2017,7 @@ class DesktopViewModel @Inject constructor(
 
     companion object {
         private const val TAG = "DesktopViewModel"
-        // §1.83: the X server now runs as a named guest daemon so it survives
+        // the X server now runs as a named guest daemon so it survives
         // the launching call (see PRootContainerRuntime's daemon-host block).
         private const val DAEMON_XVNC = "xvnc"
 
@@ -2028,10 +2059,10 @@ class DesktopViewModel @Inject constructor(
         // instantly, a webtop's full nginx+supervisor chain does not.
         private const val WEB_PORT_TIMEOUT_MS = 15_000L
 
-        // §1.125: the geometry is per-device now (see [xServerCommand] and
+        // the geometry is per-device now (see [xServerCommand] and
         // [DesktopGeometry]); the old `X_SERVER_COMMAND` constant hardcoded
         // 1280x720 for every screen.
-        // §1.114: single source of the VNC endpoint (was duplicated in
+        // single source of the VNC endpoint (was duplicated in
         // DesktopScreen).
         private const val VNC_HOST = "127.0.0.1"
         private const val VNC_PORT = 5901
@@ -2039,7 +2070,7 @@ class DesktopViewModel @Inject constructor(
 }
 
 /**
- * Desktop UI state machine for Path B: Embedded VNC client (§4).
+ * Desktop UI state machine for Path B: Embedded VNC client.
  */
 sealed interface DesktopUiState {
     /** Service not yet bound. */
@@ -2051,11 +2082,11 @@ sealed interface DesktopUiState {
     /** X server is starting inside PRoot. */
     data object Starting : DesktopUiState
 
-    /** §1.85: Xvnc is missing and is being auto-installed into the guest. */
+    /** Xvnc is missing and is being auto-installed into the guest. */
     data object InstallingDependencies : DesktopUiState
 
     /**
-     * §1.114: the workspace has an X server but no X client (no desktop
+     * the workspace has an X server but no X client (no desktop
      * environment, window manager, or even `xterm`), so there is nothing to
      * display. Distinct from [Error] on purpose: nothing failed, the workspace
      * simply hasn't got a desktop installed — and Linexa deliberately doesn't
@@ -2067,7 +2098,7 @@ sealed interface DesktopUiState {
     data class Running(val workspaceId: String) : DesktopUiState
 
     /**
-     * Transformation spec §13: the desktop is running through the **external
+     * Transformation spec: the desktop is running through the **external
      * termux-x11 app** — the real local-X11 transport. There is no RFB
      * endpoint for the embedded viewer; the pixels render in the termux-x11
      * app's own window, so the screen shows a status panel whose button
@@ -2086,7 +2117,7 @@ sealed interface DesktopUiState {
     data class WebRunning(val workspaceId: String, val url: String) : DesktopUiState
 
     /**
-     * Desktop Backends: the X11 start failed (§28) — distinct from [Error]
+     * Desktop Backends: the X11 start failed — distinct from [Error]
      * so the screen can offer the VNC fallback explicitly instead of the
      * user having to discover the backend setting.
      */

@@ -3,8 +3,6 @@ Date: 2026-08-25
 Subject: [PATCH 2/3] link2symlink: resolve .l2s.* targets against the link's
  own directory; return -errno instead of raw -1
 
-Linexa F-1/F-2 fix (audit LINEXA_TERMINAL_RUNTIME_SOURCE_AUDIT.md §5.6/§16).
-
 ## Root cause
 
 PRoot's link2symlink extension dereferences the raw string targets of
@@ -27,8 +25,8 @@ and `my_readlink()` itself violates its own documented contract:
             return size;      /* -1, NOT -errno */
 
 Every guest lstat/newfstatat/rename/unlink/link over a family member whose
-stored target is relative (Linexa's L2sLinkRewriter output, §1.168) or
-dangling (pre-§1.168 staging targets) therefore fails with EPERM:
+stored target is relative (Linexa's L2sLinkRewriter output) or
+dangling (pre-install staging targets) therefore fails with EPERM:
 
     dpkg: unable to stat './usr/bin/unzip': Operation not permitted
 
@@ -128,7 +126,7 @@ Regression test: test/test-l2s-relative-targets.c
  static int my_readlink(const char symlink[PATH_MAX], char value[PATH_MAX])
  {
 @@ -40,7 +47,7 @@
- 
+
  	size = readlink(symlink, value, PATH_MAX);
  	if (size < 0)
 -		return size;
@@ -138,7 +136,7 @@ Regression test: test/test-l2s-relative-targets.c
  	value[size] = '\0';
 @@ -49,6 +56,118 @@
  }
- 
+
  /**
 + * L2S fix (Linexa patch 0002): lexically normalize the absolute path
 + * @in into @out (both PATH_MAX buffers).  "." and empty components are
@@ -258,7 +256,7 @@ Regression test: test/test-l2s-relative-targets.c
 @@ -91,6 +210,15 @@
  		if (size < 0)
  			return size;
- 
+
 +		/* L2S fix (Linexa patch 0002): the member's target names
 +		 * the sentinel relative to the MEMBER's directory; make
 +		 * `intermediate` the absolute sentinel path so the
@@ -286,7 +284,7 @@ Regression test: test/test-l2s-relative-targets.c
  		if (status < 0)
 -			return status;
 +			return -errno;
- 
+
  		/* Symlink the original path to the intermediate one.  */
  		status = symlink(intermediate, original);
  		if (status < 0)
@@ -297,7 +295,7 @@ Regression test: test/test-l2s-relative-targets.c
  		size = my_readlink(intermediate, final);
  		if (size < 0)
  			return size;
- 
+
 +		/* L2S fix (Linexa patch 0002): the sentinel's target
 +		 * names the data file relative to the SENTINEL's
 +		 * directory; make `final` absolute before mutating.  */
@@ -310,9 +308,9 @@ Regression test: test/test-l2s-relative-targets.c
 +
  		link_count = atoi(final + strlen(final) - 4);
  		link_count++;
- 
+
 @@ -167,7 +305,7 @@
- 
+
  		status = rename(final, new_final);
  		if (status < 0)
 -			return status;
@@ -331,12 +329,12 @@ Regression test: test/test-l2s-relative-targets.c
 -			return status;
 +			return -errno;
  	}
- 
+
  	/* Perform symlink() operation within PRoot.  */
 @@ -235,6 +373,14 @@
  	if (size < 0)
  		return size;
- 
+
 +	/* L2S fix (Linexa patch 0002): resolve the member's target
 +	 * against the member's own directory, so `intermediate` becomes
 +	 * the absolute path of the sentinel regardless of the target
@@ -351,7 +349,7 @@ Regression test: test/test-l2s-relative-targets.c
 @@ -254,6 +400,15 @@
  		return 0;
  	}
- 
+
 +	/* L2S fix (Linexa patch 0002): same resolution for the data
 +	 * file, relative to the sentinel's directory.  */
 +	status = resolve_target_in_place(intermediate, final);
@@ -363,9 +361,9 @@ Regression test: test/test-l2s-relative-targets.c
 +
  	link_count = atoi(final + strlen(final) - 4);
  	link_count--;
- 
+
 @@ -264,7 +419,7 @@
- 
+
  		status = rename(final, new_final);
  		if (status < 0)
 -			return status;
@@ -379,7 +377,7 @@ Regression test: test/test-l2s-relative-targets.c
  		if (status < 0)
 -			return status;
 +			return -errno;
- 
+
  		status = symlink(final, intermediate);
  		if (status < 0)
 -			return status;
@@ -400,7 +398,7 @@ Regression test: test/test-l2s-relative-targets.c
 @@ -413,6 +568,16 @@
  		if (size < 0)
  			return size;
- 
+
 +		/* L2S fix (Linexa patch 0002): the member's target names
 +		 * the sentinel relative to the MEMBER's directory (the
 +		 * kernel's base when dereferencing the member), not
@@ -417,7 +415,7 @@ Regression test: test/test-l2s-relative-targets.c
 @@ -426,10 +591,22 @@
  		if (size < 0)
  			return size;
- 
+
 -		final_proc: status = lstat(final,&finalStat);
 +		/* L2S fix (Linexa patch 0002): same resolution for the
 +		 * sentinel's target (the data file), relative to the
@@ -427,7 +425,7 @@ Regression test: test/test-l2s-relative-targets.c
 +		status = resolve_target_in_place(intermediate, final);
  		if (status < 0)
  			return status;
- 
+
 +		final_proc: status = lstat(final,&finalStat);
 +		if (status < 0)
 +			return errno > 0 ? -errno : -ENOENT;
@@ -436,12 +434,12 @@ Regression test: test/test-l2s-relative-targets.c
 +			return 0; /* malformed counter: leave the kernel result */
 +
  		finalStat.st_nlink = atoi(final + strlen(final) - 4);
- 
+
  		/* Get the address of the 'stat' structure.  */
 @@ -515,10 +692,18 @@
  	if (status < 0)
  		return;
- 
+
 +	/* L2S fix (Linexa patch 0002): resolve the member's target
 +	 * against the member's own directory (the kernel's base), so
 +	 * `path` is the absolute sentinel path whether the stored target
@@ -456,13 +454,13 @@ Regression test: test/test-l2s-relative-targets.c
 +		component = path; /* bare relative name: its own basename */
 +	else
 +		component++;
- 
+
  	if (strncmp(component, PREFIX, strlen(PREFIX)) != 0)
  		return;
 @@ -527,6 +712,11 @@
  	if (status < 0)
  		return;
- 
+
 +	/* L2S fix (Linexa patch 0002): resolve the sentinel's target
 +	 * against the sentinel's directory as well.  */
 +	if (resolve_target_in_place(path, path2) < 0)

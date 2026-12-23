@@ -21,8 +21,8 @@ import org.junit.Test
  * behaviour. The script-profile maths ([HavenScript] / [HavenType]) is pure
  * Kotlin and is asserted behaviourally.
  *
- * Nothing here substitutes for an on-device look at Persian text; see
- * `UI_UX_IMPLEMENTATION_REPORT.md` for what was and was not verified.
+ * Nothing here substitutes for an on-device look at Persian text, which has
+ * not yet been device-verified.
  */
 class UiUxRefinementSourceTest {
 
@@ -108,7 +108,11 @@ class UiUxRefinementSourceTest {
         )) {
             assertTrue(
                 "$style must go through the script calibration",
-                colors.contains("val $style: TextStyle get() = HavenLatinType.$style.forScript()")
+                // Dual design system (P2): the style profile is applied first and the
+                // script calibration LAST, so Arabic-script text always wins. The intent
+                // of this pin (every prose style is script-calibrated) is unchanged.
+                Regex("""val $style: TextStyle get\(\) = HavenLatinType\.$style\.forStyle\(ProseRole\.[A-Z0-9_]+\)\.forScript\(\)""")
+                    .containsMatchIn(colors)
             )
         }
     }
@@ -184,6 +188,40 @@ class UiUxRefinementSourceTest {
     // ── Bottom navigation ───────────────────────────────────────────────────
 
     @Test
+    fun `prompt native strip shares the width equally and carries no command bar`() {
+        val prompt = source("ui/components/haven/HavenPromptNav.kt")
+        val strip = prompt.substringAfter("internal fun PromptNativeNav(")
+        // 2026-12: the `linexa ws ❯ type: help` bar is retired. Nothing in the
+        // chrome may own a text field again by accident.
+        assertFalse("the command bar is gone", strip.contains("BasicTextField("))
+        assertFalse(strip.contains("cmd_bar_placeholder"))
+        assertFalse("no horizontal scroll: free width must be distributed", strip.contains("horizontalScroll("))
+        assertTrue("every tab takes an equal cell", strip.contains(".weight(1f)"))
+        assertTrue(
+            "the tab content is centered inside its cell",
+            strip.contains("horizontalAlignment = Alignment.CenterHorizontally")
+        )
+        assertTrue(
+            "the strip mirrors HBottomNav's 34dp icon slot and 4dp gap",
+            strip.contains(".height(34.dp)") &&
+                strip.contains("Arrangement.spacedBy(4.dp)")
+        )
+        assertTrue(
+            "the strip mirrors HBottomNav's 12sp semibold label",
+            strip.contains("fontWeight = FontWeight.SemiBold")
+        )
+        assertTrue(
+            "the strip mirrors HBottomNav's 8dp/14dp vertical rhythm",
+            strip.contains("padding(top = 8.dp, bottom = 14.dp)")
+        )
+        assertTrue("the strip still reports tab role", strip.contains("role = Role.Tab"))
+        assertTrue(
+            "the strip is the bottom-most chrome, so it owns the nav-bar inset",
+            strip.contains(".navigationBarsPadding()")
+        )
+    }
+
+    @Test
     fun `bottom navigation exposes tab semantics and keeps its sliding indicator`() {
         val chrome = source("ui/components/haven/HavenChrome.kt")
         val nav = chrome.substringAfter("fun HBottomNav(").substringBefore("private fun Modifier.navSelectionPill")
@@ -218,12 +256,12 @@ class UiUxRefinementSourceTest {
     fun `update card keeps localized prose out of the LTR-pinned mono style`() {
         val update = source("ui/screens/settings/AppUpdateSection.kt")
         val lastChecked = update.substringAfter("text = lastCheckedLabel(state.lastCheckAtMs),")
-            .substringBefore("modifier = Modifier.weight(1f)")
+            .substringBefore("modifier = Modifier")
         assertTrue("the last-checked sentence is localized prose", lastChecked.contains("HavenType.small"))
         assertFalse(lastChecked.contains("descMono"))
         assertTrue(
-            "physical right edge in both languages (End flips with the paragraph direction)",
-            lastChecked.contains("TextAlign.Right")
+            "the caption sits under the full-width action and centers in both directions",
+            lastChecked.contains("TextAlign.Center")
         )
     }
 

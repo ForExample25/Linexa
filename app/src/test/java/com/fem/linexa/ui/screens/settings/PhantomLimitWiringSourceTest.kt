@@ -14,7 +14,7 @@ import org.junit.Test
  * JVM test cannot observe is that the Settings UI actually ROUTES through the
  * policy — that the status/description selectors are the policy's pure
  * functions and that the reachable count comes from the policy's counter, not
- * an inline second implementation (the §1.19 defect class: a policy nothing
+ * an inline second implementation (the defect class: a policy nothing
  * calls compiles perfectly). The invariant: one policy, every consumer
  * delegating to it.
  */

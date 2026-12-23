@@ -9,16 +9,16 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.131 guard: Linexa's own `LICENSE` exists, is at the repository root under that exact
+ *  guard: Linexa's own `LICENSE` exists, is at the repository root under that exact
  * name, and is a **byte-identical** copy of the official GNU GPL v3 text.
  *
- * Why a test for a text file. §1.130's [AttributionCatalogTest] guards the mirror-image
+ * Why a test for a text file. 's [AttributionCatalogTest] guards the mirror-image
  * obligation (every third-party project Linexa distributes is attributed); this guards
  * Linexa's own grant. The failure mode is specific and silent: `LICENSE` is the one file in
  * the repository that must never be "improved". A Markdown-lint pass, an editor configured
  * to trim trailing whitespace, a CRLF checkout on Windows, or a well-meaning reflow of the
  * long paragraphs all produce a file that still *reads* like the GPL while no longer being
- * the licence document — and §12 of the licence itself forbids altering its terms. No
+ * the licence document — and of the licence itself forbids altering its terms. No
  * compile step, and no other test in this repo, notices.
  *
  * Pinning the sha256 is what makes that detectable, so the constants below are load-bearing
@@ -34,7 +34,7 @@ class LicenseFileTest {
         const val GPL3_BYTES = 35149L
         const val GPL3_LINES = 674
 
-        /** Recorded in §1.131 and reproduced in `README.md`; not the FSF's placeholder. */
+        /** Recorded in and reproduced in `README.md`; not the FSF's placeholder. */
         const val COPYRIGHT_HOLDER = "ForExample25"
     }
 
@@ -146,7 +146,7 @@ class LicenseFileTest {
     @Test
     fun theReadmeStatesTheLicenseAndTheCopyrightHolder() {
         // The licence file grants the terms; the README is where a reader learns which
-        // licence applies and to whom. A LICENSE nothing points at is the §1.130(entry
+        // licence applies and to whom. A LICENSE nothing points at is the (entry
         // point) problem again — present, but not communicated.
         val readme = File(repoRoot, "README.md")
         assertTrue("README.md is missing", readme.isFile)
@@ -173,7 +173,7 @@ class LicenseFileTest {
 
     @Test
     fun theReadmeStatesWhyTheLicenseIsNotOptional() {
-        // §1.131's rationale must survive its own history: the licence was compelled
+        // 's rationale must survive its own history: the licence was compelled
         // by linking terminal-lib (GPL-3.0-only). That dependency is GONE since the
         // 2026-08-29 terminal migration (replaced by the vendored Apache-2.0 Termux
         // modules), so the README now records the whole story — the original binding,
@@ -202,7 +202,7 @@ class LicenseFileTest {
     @Test
     fun theReadmeKeepsLinexasLicenseDistinctFromTheVendoredOnes() {
         // Linexa's grant covers Linexa's source only; the vendored binaries keep theirs
-        // (§1.130). Conflating the two would misstate someone else's licence.
+        // . Conflating the two would misstate someone else's licence.
         val text = File(repoRoot, "README.md").readText()
         assertTrue(
             "the README must point at the in-app attribution surface (§1.130)",

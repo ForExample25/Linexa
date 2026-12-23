@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import com.fem.linexa.core.format.FileSizeFormatter
 import com.fem.linexa.core.filesystem.deleteRecursivelyAllowingReadOnly
+import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.core.security.ArchiveSymlinkGuard
 import com.fem.linexa.core.security.ArchiveValidator
@@ -18,6 +19,13 @@ import com.fem.linexa.service.rootfs.RootFsArchiveFormat
 import com.fem.linexa.service.rootfs.RootFsDescriptor
 import com.fem.linexa.service.rootfs.RootFsInspector
 import com.fem.linexa.service.rootfs.RootFsMetadataFile
+import com.fem.linexa.service.rootfs.integrity.DistributionIdentity
+import com.fem.linexa.service.rootfs.integrity.GenerationSource
+import com.fem.linexa.service.rootfs.integrity.IdentitySource
+import com.fem.linexa.service.rootfs.integrity.ImageProvenance
+import com.fem.linexa.service.rootfs.integrity.OwnershipPolicy
+import com.fem.linexa.service.rootfs.integrity.ProvenanceKind
+import com.fem.linexa.service.rootfs.integrity.RootfsIntegrityManager
 import com.fem.linexa.service.rootfs.profile.ArchiveSignalCollector
 import com.fem.linexa.service.rootfs.profile.ElfArchitecture
 import com.fem.linexa.service.rootfs.profile.EmbeddedProfileAdapter
@@ -45,10 +53,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Staged rootfs installer — §1.20 contract, §1.26 native engine.
+ * Staged rootfs installer — contract, native engine.
  *
- * The JVM-only single-pass extraction of the original §1.20 design is
- * replaced by a two-pass design per §1.25 decision (b): JVM-side
+ * The JVM-only single-pass extraction of the original design is
+ * replaced by a two-pass design per decision (b): JVM-side
  * validation/checksum pass, then native extraction with the bundled GNU
  * tar under PRoot.
  *
@@ -57,10 +65,10 @@ import javax.inject.Singleton
  * file under `{workspace}/.import-cache/` (native tar needs a seekable
  * file, and re-opening arbitrary content providers is unreliable),
  * (b) the streaming SHA-256 of the compressed bytes is computed,
- * (c) every entry is run through [ArchiveValidator.checkEntry] (§1.14:
+ * (c) every entry is run through [ArchiveValidator.checkEntry] (
  * path traversal, zip-slip, symlink escape) with the 8 GiB archive-bomb
  * cap, and (d) every recognized root-level metadata file is captured
- * (§1.26 decision c; §1.119: `.linexa.yaml` → `linexa.yaml` →
+ * (decision c;: `.linexa.yaml` → `linexa.yaml` →
  * `config.yaml` → `.tiny.yaml`, highest priority wins — see
  * [RootFsMetadataFile]). Checksum is checked before
  * any extraction happens — a corrupt or wrong-archive download fails
@@ -78,7 +86,7 @@ import javax.inject.Singleton
  * tar 1.35, the same codebase as the bundled termux tar 1.35-3), so the
  * JVM checks are defense in depth, not the only defense.
  *
- * Pass 2.5 (§1.168): [L2sLinkRewriter.rewrite] rewrites the artifacts that
+ * Pass 2.5: [L2sLinkRewriter.rewrite] rewrites the artifacts that
  * `--link2symlink` just wrote — their targets are absolute *staging* paths, so
  * without this every emulated hardlink would dangle the instant staging is
  * renamed to `rootfs`. Runs inside staging, so a failure discards it like any
@@ -86,19 +94,19 @@ import javax.inject.Singleton
  *
  * Pass 3: rootfs user/group fixups run through
  * [RootfsFixupService.fixUp] (proot-distro lineage — see that class for
- * the §1.56 instrumentation record).
+ * the instrumentation record).
  *
  * Pass 4: write the captured config.yaml to `{workspace}/config.yaml`.
  *
  * Only after every pass does
  * [WorkspaceFileManager.activateStagedRootfs] promote staging to the live
- * rootfs (atomic rename, §1.20). Failure at any point discards staging
+ * rootfs (atomic rename,). Failure at any point discards staging
  * and the import cache, leaving any previous live rootfs untouched.
  *
- * Kept JVM-side (not dropped): commons-compress + zstd-jni + xz. §1.25
+ * Kept JVM-side (not dropped): commons-compress + zstd-jni + xz.
  * decision (b) removed them from the *extraction* path only; they are
  * still required here for Pass 1's format sniffing, validation walk, and
- * config capture (see §1.26).
+ * config capture (see).
  */
 @Singleton
 class StagedRootFsInstaller @Inject constructor(
@@ -109,13 +117,13 @@ class StagedRootFsInstaller @Inject constructor(
     private val rootFsInspector: RootFsInspector,
     private val rootfsExtractor: RootfsExtractor,
     /**
-     * §1.168: rewrites PRoot's `--link2symlink` artifacts to relative targets
+     * rewrites PRoot's `--link2symlink` artifacts to relative targets
      * so they survive the staging → live rename. Runs between extraction and
      * validation; a failure discards staging like any other Pass 2 failure.
      */
     private val l2sLinkRewriter: L2sLinkRewriter,
     /**
-     * RFS-03: the post-extraction, pre-fixup NOFOLLOW boundary audit. No
+     * the post-extraction, pre-fixup NOFOLLOW boundary audit. No
      * archive may reach the account fixup or activation while a link can
      * redirect a host-side write outside staging.
      */
@@ -123,20 +131,20 @@ class StagedRootFsInstaller @Inject constructor(
     private val rootfsFixupService: RootfsFixupService,
     private val guestRootfsInitializer: GuestRootfsInitializer,
     /**
-     * §1.146/§1.147: unwraps an OCI image layout's rootfs layer during
+     * unwraps an OCI image layout's rootfs layer during
      * payload resolution, before extraction. The resolved layer becomes the
      * analyzer's `payloadFileName`; see [resolvePayload].
      */
     private val ociLayerUnwrapper: OciLayerUnwrapper,
     /**
-     * §1.146: the built-in distribution profiles. Injected rather than
+     * the built-in distribution profiles. Injected rather than
      * constructed here so a JVM test can supply the very same YAML files from
      * disk (see [RootFsProfileCatalog]) and so a missing asset degrades to the
      * generic path instead of crashing the import.
      */
     private val profileCatalog: RootFsProfileCatalog,
     /**
-     * §1.147: the pre-activation runtime smoke test. It boots the resolved
+     * the pre-activation runtime smoke test. It boots the resolved
      * login shell through the real PRoot launcher while the tree is still in
      * staging, so a rootfs that extracts cleanly but cannot execute can never
      * replace a working one.
@@ -144,7 +152,10 @@ class StagedRootFsInstaller @Inject constructor(
     private val runtimeVerifier: RootfsRuntimeVerifier
 ) : RootFsInstaller {
 
-    // ── Pass 1 split (§1.84): analyze() ─────────────────────────────────
+    /** Lowered by tests; see [ArchiveValidator.DEFAULT_MAX_ENTRIES]. */
+    internal var maxArchiveEntries: Long = ArchiveValidator.DEFAULT_MAX_ENTRIES
+
+    // ── Pass 1 split: analyze ─────────────────────────────────
     // The whole scan/validate/checksum/config phase runs here, WITHOUT
     // touching staging or the live rootfs, so a UI can show real progress,
     // learn the required storage, and let the user confirm before the
@@ -160,7 +171,7 @@ class StagedRootFsInstaller @Inject constructor(
     ): AnalyzeResult = withContext(Dispatchers.IO) {
         val staging = fileManager.getStagingRootfsPath(workspaceId)
 
-        // §1.147 tee-then-scan. The archive is materialized ONCE into the
+        //  tee-then-scan. The archive is materialized ONCE into the
         // import cache while its SHA-256 is computed; every later inspection
         // (ZIP member selection, nested-payload descent, OCI layer scan) reads
         // that seekable file. Before this split, a ZIP or a nested archive
@@ -175,7 +186,7 @@ class StagedRootFsInstaller @Inject constructor(
         importCache.mkdirs()
         val tempArchive = File(importCache, SOURCE_ARCHIVE_FILE_NAME)
 
-        // §16.3.2: `forceSetup` — the guard below is a corruption check (it
+        // `forceSetup` — the guard below is a corruption check (it
         // stats every managed binary), so this is a repair request. A memoised
         // `setup()` would return from the cache and leave the broken layout in
         // place, then fail the readiness check below for a reason the repair was
@@ -183,9 +194,21 @@ class StagedRootFsInstaller @Inject constructor(
         if (!bootstrapManager.isReady) {
             bootstrapManager.forceSetup()
         }
-        // §1.40: always log bootstrap state for device debugging
-        Logger.i(TAG, bootstrapManager.diagnoseAll())
-        if (!bootstrapManager.isReady) {
+        val bootstrapReady = bootstrapManager.isReady
+        // always log bootstrap state for device debugging, but the full
+        // diagnoseAll() walks/hashes every bundled artifact and spawns probe
+        // subprocesses. Pay that cost only when DebugCapture is on (or the
+        // layout is actually broken); the normal path logs the same cheap
+        // readiness/memo facts without touching the binaries.
+        if (DebugCapture.isEnabled() || !bootstrapReady) {
+            Logger.i(TAG, bootstrapManager.diagnoseAll())
+        } else {
+            Logger.i(
+                TAG,
+                "Bootstrap ready (memoized=${bootstrapManager.isSetupMemoized})"
+            )
+        }
+        if (!bootstrapReady) {
             importCache.deleteRecursively()
             return@withContext AnalyzeResult.Failure("Native bootstrap binaries are missing (busybox/tar/proot)")
         }
@@ -217,7 +240,7 @@ class StagedRootFsInstaller @Inject constructor(
             )
         }
 
-        // §1.147: resolve what the user's file actually contains. A plain
+        // resolve what the user's file actually contains. A plain
         // rootfs tar is its own payload; a ZIP, a nested archive, or an OCI
         // image layout is unwrapped into a separate file inside the import
         // cache, and THAT file is what the extractor will be handed.
@@ -243,7 +266,7 @@ class StagedRootFsInstaller @Inject constructor(
                 "uncompressed=${payload.scan.totalUncompressed}"
         )
 
-        // §1.88: full disk-space requirement — the install peak holds the
+        // full disk-space requirement — the install peak holds the
         // compressed archive in the import cache WHILE staging grows to the
         // full extracted size, so required free = extracted + archive + slack.
         if (payload.scan.totalUncompressed > 0) {
@@ -256,13 +279,13 @@ class StagedRootFsInstaller @Inject constructor(
             }
         }
 
-        // §1.146: one resolution, used for BOTH the identity shown to the user
+        // one resolution, used for BOTH the identity shown to the user
         // and the plan the install phase follows. Deriving them separately is
-        // how the pre-§1.146 pipeline could show "Alpine" while running
+        // how the pre- pipeline could show "Alpine" while running
         // Debian's hardcoded install path.
         val resolution = resolveProfile(payload.scan, fallbackName = null)
 
-        // §1.147: reject a known-incompatible CPU during analysis. Every
+        // reject a known-incompatible CPU during analysis. Every
         // later stage is expensive (extract, fixup, smoke test) and none of
         // them can make an amd64 binary run on an arm64 phone; the user should
         // learn now, not after a multi-minute extraction.
@@ -278,7 +301,7 @@ class StagedRootFsInstaller @Inject constructor(
         // inspected and used exactly as if it had been the archive's own
         // declaration: validated fail-hard, persisted as the workspace's
         // config.yaml, and folded into profile resolution via the descriptor.
-        // An in-archive declaration always wins (§1.119 priority).
+        // An in-archive declaration always wins (priority).
         var effectiveCaptured = payload.scan.capturedConfig
         var effectiveDescriptor = payload.scan.descriptor
         if (effectiveCaptured == null && bundledMetadata != null) {
@@ -324,10 +347,10 @@ class StagedRootFsInstaller @Inject constructor(
             requiredStorageBytes = payload.scan.totalUncompressed,
             archiveBytes = archiveBytes,
             totalEntries = payload.scan.totalEntries,
-            // §1.118: a valid declaration outranks detection — the archive's
+            // a valid declaration outranks detection — the archive's
             // author knows what they built, and the declaration was validated
             // hard (unknown architecture / half-declared desktop already
-            // failed the import above). §1.146: that precedence now lives in
+            // failed the import above).: that precedence now lives in
             // RootFsProfileResolver, which folds the declaration in as the
             // highest-priority profile source, so identity and install plan
             // can never disagree about which one won.
@@ -354,7 +377,7 @@ class StagedRootFsInstaller @Inject constructor(
         )
     }
 
-    // ── Passes 2–4 split (§1.84): install(analysis) ─────────────────────
+    // ── Passes 2–4 split: install(analysis) ─────────────────────
     // Consumes a successful analyze() result: the archive was already
     // validated/checksummed and teed into the import cache, so this phase
     // skips the scan entirely and goes straight to native extraction.
@@ -383,9 +406,20 @@ class StagedRootFsInstaller @Inject constructor(
             // it through the exact path it already uses for every other
             // failed install.
             Logger.e(TAG, "install($workspaceId) threw — discarding staging debris", e)
-            fileManager.getStagingRootfsPath(workspaceId).deleteRecursivelyAllowingReadOnly()
+            val staging = fileManager.getStagingRootfsPath(workspaceId)
+            // never delete a tree whose extraction containment was
+            // not proven. The marker is written by RootfsExtractor when it
+            // could neither kill the tree nor quarantine staging.
+            if (RootfsExtractor.containmentMarkerFor(staging)?.exists() == true) {
+                Logger.e(
+                    TAG,
+                    "staging for $workspaceId is containment-unsafe — preserving it instead of deleting"
+                )
+            } else {
+                staging.deleteRecursivelyAllowingReadOnly()
+            }
             File(fileManager.getWorkspaceBasePath(workspaceId), IMPORT_CACHE_DIR).deleteRecursively()
-            // RF-031: the config was staged before activation, so it belongs
+            // the config was staged before activation, so it belongs
             // to this failed attempt and must not survive it.
             fileManager.getStagedConfigPath(workspaceId).delete()
             InstallResult.Failure(e.message ?: "Installation failed: ${e.javaClass.simpleName}")
@@ -403,8 +437,43 @@ class StagedRootFsInstaller @Inject constructor(
         // this workspaceId — if a previous attempt was interrupted,
         // InstallRecoveryManager deals with that at app startup; this call
         // always starts from empty.
-        staging.deleteRecursivelyAllowingReadOnly()
+        //
+        // an unsafe staging tree (marker present) is renamed aside,
+        // not deleted: a survivor may still be writing into it. A new tree is
+        // then created at the normal path.
+        val containmentMarker = RootfsExtractor.containmentMarkerFor(staging)
+        if (containmentMarker?.exists() == true) {
+            val abandoned = File(
+                staging.parentFile,
+                "${staging.name}.abandoned-${System.currentTimeMillis()}"
+            )
+            if (!staging.renameTo(abandoned)) {
+                return@withContext InstallResult.Failure(
+                    "A previous extraction could not be contained and its staging tree " +
+                        "cannot be moved aside safely; refusing to start a new install."
+                )
+            }
+            containmentMarker.delete()
+            Logger.w(
+                TAG,
+                "previous containment-unsafe staging for $workspaceId moved aside to ${abandoned.absolutePath}"
+            )
+        } else {
+            staging.deleteRecursivelyAllowingReadOnly()
+        }
         staging.mkdirs()
+
+        // F14 (R2): a retry reuses this workspace ID. Clear the previous
+        // attempt's live declaration and staged copy BEFORE extraction, so a
+        // recovery pass can never read a stale health check as belonging to the
+        // tree this attempt is about to install. The analysis already holds the
+        // new declaration in memory; nothing needed here is lost.
+        if (fileManager.deleteWorkspaceConfigIfPresent(workspaceId)) {
+            Logger.i(
+                TAG,
+                "cleared previous workspace config before extraction for $workspaceId"
+            )
+        }
 
         val importCache = File(fileManager.getWorkspaceBasePath(workspaceId), IMPORT_CACHE_DIR)
         if (!File(importCache, SOURCE_ARCHIVE_FILE_NAME).isFile) {
@@ -414,7 +483,7 @@ class StagedRootFsInstaller @Inject constructor(
             )
         }
 
-        // §16.3.2: `forceSetup` for the same reason as in analyze() — `!isReady`
+        // `forceSetup` for the same reason as in analyze — `!isReady`
         // is a detected-corruption signal, and the memo must not be allowed to
         // turn the repair into a no-op.
         if (!bootstrapManager.isReady) {
@@ -429,7 +498,7 @@ class StagedRootFsInstaller @Inject constructor(
 
         onProgress(InstallProgress(0, null, null, InstallPhase.EXTRACTING))
 
-        // §1.147: analyze() already unwrapped any ZIP / nested archive / OCI
+        // analyze already unwrapped any ZIP / nested archive / OCI
         // layer into a real rootfs archive inside the import cache. The
         // extractor is pointed at THAT file — never at a container that merely
         // contains a rootfs — and at the resolved strip count.
@@ -441,7 +510,7 @@ class StagedRootFsInstaller @Inject constructor(
             )
         }
 
-        // §1.88: the extractor reports REAL progress by parsing GNU tar
+        // the extractor reports REAL progress by parsing GNU tar
         // checkpoint markers against the uncompressed size known from the
         // analysis pass — no more frozen/fake phase fractions.
         //
@@ -451,12 +520,12 @@ class StagedRootFsInstaller @Inject constructor(
         // install() forwards it as `InstallProgress.currentEntryName` — the
         // field the UI already rendered. No fabricated names: when `-v` output
         // is unavailable the field simply stays null and the UI hides the row.
-        val extractFailure = rootfsExtractor.extract(
+        val extraction = rootfsExtractor.extractWithOutcome(
             tempArchive = extractionSource,
             staging = staging,
             workspaceId = workspaceId,
             expectedExtractedBytes = analysis.requiredStorageBytes,
-            // UX-003: tar's headers/padding are part of the stream the
+            // tar's headers/padding are part of the stream the
             // checkpoints count, so they belong in the progress denominator.
             expectedEntryCount = analysis.totalEntries,
             stripComponents = analysis.stripComponents,
@@ -467,11 +536,16 @@ class StagedRootFsInstaller @Inject constructor(
                 onProgress(InstallProgress(0, null, entryName, InstallPhase.EXTRACTING))
             }
         )
-        if (extractFailure != null) {
-            return@withContext failAndCleanUp(staging, importCache, extractFailure)
+        if (extraction.failure != null) {
+            return@withContext failAndCleanUp(
+                staging,
+                importCache,
+                extraction.failure,
+                cleanupAllowed = extraction.cleanupAllowed
+            )
         }
 
-        // §1.168: PRoot's `--link2symlink` hardlink emulation writes symlinks
+        // PRoot's `--link2symlink` hardlink emulation writes symlinks
         // whose targets are ABSOLUTE staging paths, so every one of them
         // dangles the moment activateStagedRootfs() renames staging to
         // `rootfs` (Arch ships 1835 such members, Fedora 1353, Debian and
@@ -485,7 +559,7 @@ class StagedRootFsInstaller @Inject constructor(
             return@withContext failAndCleanUp(staging, importCache, linkRepairFailure)
         }
 
-        // RFS-03: the archive boundary is audited BEFORE any account chmod,
+        // the archive boundary is audited BEFORE any account chmod,
         // account write, resolv.conf replacement, or activation. Safe absolute
         // links are rewritten to relative targets; escaping links and
         // symlinked account files reject the archive. This is the last gate
@@ -495,7 +569,7 @@ class StagedRootFsInstaller @Inject constructor(
             return@withContext failAndCleanUp(staging, importCache, boundaryFailure)
         }
 
-        // §1.146: validated against the resolved profile's layout rules, not a
+        // validated against the resolved profile's layout rules, not a
         // hardcoded Debian directory list. Failure here still discards staging.
         val rootfsValidation = validateExtractedRootfs(
             staging = staging,
@@ -507,7 +581,7 @@ class StagedRootFsInstaller @Inject constructor(
             return@withContext failAndCleanUp(staging, importCache, rootfsValidation)
         }
 
-        // §1.146: the setup passes are the profile's ordered plan, not a fixed
+        // the setup passes are the profile's ordered plan, not a fixed
         // sequence. Each constant maps to code that already existed and was
         // already audited (see InstallStep) — the plan chooses whether and in
         // what order, never what.
@@ -547,7 +621,7 @@ class StagedRootFsInstaller @Inject constructor(
             Logger.w(TAG, "workspace directory provisioning failed during install for $workspaceId — continuing: $message")
         }
 
-        // §1.147: the last gate before activation — prove the extracted tree
+        // the last gate before activation — prove the extracted tree
         // can EXECUTE under the real PRoot launcher. Every earlier check is
         // static (directories exist, a shell path exists, links are safe), and
         // none of them can catch the failure users actually report: "the
@@ -570,7 +644,7 @@ class StagedRootFsInstaller @Inject constructor(
             return@withContext failAndCleanUp(staging, importCache, "Could not activate staged rootfs (rename failed)")
         }
 
-        // RF-031: config.yaml was staged before activation; promote it only
+        // config.yaml was staged before activation; promote it only
         // now that the live rootfs exists. A failure here is logged, not fatal:
         // the rootfs is already active and config is optional/defaulted.
         if (analysis.capturedConfig != null &&
@@ -579,17 +653,63 @@ class StagedRootFsInstaller @Inject constructor(
             Logger.w(TAG, "Rootfs activated for $workspaceId but config.yaml could not be promoted")
         }
 
+        // capture the integrity baseline for the newly active
+        // rootfs. Best-effort by design — a manifest failure must not undo a
+        // successful activation — but it leaves the workspace explicitly
+        // LEGACY_UNMANAGED for verification instead of silently trusted.
+        try {
+            val integrity = RootfsIntegrityManager(fileManager.getWorkspaceBasePath(workspaceId))
+            val capture = integrity.captureInstalled(
+                workspaceId = workspaceId,
+                rootfs = fileManager.getRootfsPath(workspaceId),
+                distribution = DistributionIdentity(
+                    id = analysis.identity.distroId.name.lowercase(),
+                    name = analysis.identity.distroName,
+                    version = analysis.identity.version.takeIf { it.isNotBlank() },
+                    architecture = analysis.identity.arch.label,
+                    source = if (analysis.identity.detected) {
+                        IdentitySource.DETECTED
+                    } else {
+                        IdentitySource.UNKNOWN
+                    }
+                ),
+                provenance = ImageProvenance(
+                    kind = ProvenanceKind.ARCHIVE_IMPORT,
+                    imageName = analysis.payloadFileName,
+                    sourceDigest = analysis.sha256,
+                    sourceDigestAlgorithm = "sha256",
+                    archiveSha256 = analysis.sha256
+                ),
+                source = GenerationSource.INSTALL,
+                policy = OwnershipPolicy.forRootfs(fileManager.getRootfsPath(workspaceId))
+            )
+            when (capture) {
+                is RootfsIntegrityManager.CaptureResult.Success -> Logger.i(
+                    TAG,
+                    "Integrity manifest ${capture.manifestSha256.take(12)} captured for " +
+                        "$workspaceId (generation ${capture.generation.generationId}, " +
+                        "level ${capture.level})"
+                )
+                is RootfsIntegrityManager.CaptureResult.Failure -> Logger.w(
+                    TAG,
+                    "Integrity baseline capture failed for $workspaceId: ${capture.reason}"
+                )
+            }
+        } catch (e: Exception) {
+            Logger.w(TAG, "Integrity baseline capture crashed for $workspaceId: ${e.message}")
+        }
+
         importCache.deleteRecursively()
         Logger.i(TAG, "Installed $workspaceId via native tar, sha256=${analysis.sha256}")
         InstallResult.Success(analysis.sha256)
     }
 
     /**
-     * §1.146 — runs the resolved profile's setup plan, in order.
+     * runs the resolved profile's setup plan, in order.
      *
      * ## Why the account fixup and resolv.conf are separate steps here
      *
-     * Before §1.146 `RootfsFixupService.fixUp` did both unconditionally, so a
+     * Before `RootfsFixupService.fixUp` did both unconditionally, so a
      * profile had no way to request one without the other. They are genuinely
      * independent: the account fixup writes `/etc/passwd`-family files that only
      * matter because PRoot emulates the app's uid, while `resolv.conf` is a
@@ -638,7 +758,7 @@ class StagedRootFsInstaller @Inject constructor(
                 InstallStep.SEED_RESOLV_CONF ->
                     rootfsFixupService.seedResolvConf(staging, workspaceId)
 
-                // §1.80: distro tarballs omit /tmp entirely (Debian's is a
+                // distro tarballs omit /tmp entirely (Debian's is a
                 // boot-time tmpfs mount), so it is created during installation
                 // rather than shipped broken. The runtime re-ensures it at every
                 // launch too; this makes fresh installs start clean. Idempotent,
@@ -648,7 +768,7 @@ class StagedRootFsInstaller @Inject constructor(
                     if (failure != null) return failure
                 }
 
-                // F-5: guest POSIX shm surface — created at install time so
+                // guest POSIX shm surface — created at install time so
                 // fresh workspaces start clean; the runtime re-ensures it on
                 // every launch so existing/imported workspaces self-heal.
                 // Idempotent: a distribution that ships its own /dev/shm
@@ -658,7 +778,7 @@ class StagedRootFsInstaller @Inject constructor(
                     if (failure != null) return failure
                 }
 
-                // R-5: guest /run surface — created at install time so fresh
+                // guest /run surface — created at install time so fresh
                 // workspaces start clean; the runtime re-ensures it on every
                 // launch so existing/imported workspaces self-heal. Same
                 // shape as ENSURE_DEV_SHM.
@@ -667,7 +787,7 @@ class StagedRootFsInstaller @Inject constructor(
                     if (failure != null) return failure
                 }
 
-                // R-6: /proc bind-over snapshots — written at install time
+                // /proc bind-over snapshots — written at install time
                 // so the first launch has them already in place; the runtime
                 // re-writes them on every launch so the values stay fresh
                 // across PRoot upgrades. Static content (the host's /proc is
@@ -678,7 +798,7 @@ class StagedRootFsInstaller @Inject constructor(
                     if (failure != null) return failure
                 }
 
-                // 2026-08-27 expansion (Phase 15): guest linexa-hostinfo
+                // 2026-08-27 expansion: guest linexa-hostinfo
                 // helper, installed 0755. Data flows through /run/linexa/
                 // hostinfo.conf at runtime; this only places the viewer.
                 InstallStep.ENSURE_HOSTINFO_BIN -> {
@@ -699,7 +819,7 @@ class StagedRootFsInstaller @Inject constructor(
      * byte through [digest] (SHA-256 of the *compressed* archive — what the
      * catalog hashes).
      *
-     * §1.147: this replaced the old "tee while tar-walking" pass. A tar walk
+     * this replaced the old "tee while tar-walking" pass. A tar walk
      * cannot inspect a ZIP container or a nested archive at all, and reopening
      * an arbitrary `content://` provider a second time is unreliable (the
      * provider may not be seekable, may revoke permission, or may be a
@@ -772,7 +892,7 @@ class StagedRootFsInstaller @Inject constructor(
     )
 
     /**
-     * §1.147 — resolves [archive] to the file that actually contains a rootfs.
+     * resolves [archive] to the file that actually contains a rootfs.
      *
      * The user's download is not always a rootfs tarball:
      *
@@ -878,7 +998,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.147 — scans one seekable archive file with the same tar walk a plain
+     * scans one seekable archive file with the same tar walk a plain
      * rootfs gets: every entry validated, metadata captured, root shape
      * observed, and nested archive members noted.
      */
@@ -905,7 +1025,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.147 — ZIP container resolution.
+     * ZIP container resolution.
      *
      * Members are candidates only when their first bytes sniff as a supported
      * archive; candidates are tried largest-first, because a rootfs archive is
@@ -983,7 +1103,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.147 — tries the container's nested archive members, largest and most
+     * tries the container's nested archive members, largest and most
      * rootfs-looking first. Returns null when there is nothing to try so the
      * caller can fall through to the ordinary generic result.
      */
@@ -1036,7 +1156,7 @@ class StagedRootFsInstaller @Inject constructor(
             ?: lastFailure?.let { PayloadOutcome.Failure(it) }
     }
 
-    /** §1.147: a name is a weak hint, used only to order candidates by size ties. */
+    /** a name is a weak hint, used only to order candidates by size ties. */
     private fun nestedNameScore(path: String): Int {
         val lower = path.lowercase()
         var score = 0
@@ -1050,7 +1170,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.147: copies one ZIP member to [target]. The target path is built by
+     * copies one ZIP member to [target]. The target path is built by
      * this class, never from [memberPath]; the member name is used only as an
      * exact lookup key, so a hostile `../../…` member cannot escape.
      */
@@ -1099,7 +1219,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.147: copies one tar member to [target] by normalized-name equality.
+     * copies one tar member to [target] by normalized-name equality.
      * The entry name is never used as a filesystem path.
      */
     private fun extractTarMember(container: File, memberPath: String, target: File): String? {
@@ -1148,7 +1268,7 @@ class StagedRootFsInstaller @Inject constructor(
     private class PayloadTooLarge(message: String) : Exception(message)
 
     /**
-     * §1.147: the payload's own declaration wins; the enclosing container's
+     * the payload's own declaration wins; the enclosing container's
      * metadata is a fallback for an image whose wrapper carries the
      * declaration (e.g. an OCI layout with a root-level `.linexa.yaml`).
      */
@@ -1164,10 +1284,10 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * Walks every tar entry: §1.14 safety check, archive-bomb accounting,
+     * Walks every tar entry: safety check, archive-bomb accounting,
      * metadata capture, root-shape observation, and nested archive detection.
      *
-     * §1.147 additions:
+     *  additions:
      *  - [EntryScan.topLevelSegments] records the archive's shape so
      *    [ArchiveRootDiscovery] can decide whether extraction must strip a
      *    wrapper directory. The decision is made after the whole walk, never
@@ -1187,7 +1307,8 @@ class StagedRootFsInstaller @Inject constructor(
     ): EntryScan {
         var totalUncompressed = 0L
         var totalEntries = 0L
-        // §1.119: every recognized root-level metadata file is collected during
+        var members = 0L
+        // every recognized root-level metadata file is collected during
         // the walk and the winner is chosen *after* it (see
         // RootFsMetadataFile.bestOf). Deciding inside the loop would make the
         // result depend on tar member order, so an image shipping both
@@ -1195,14 +1316,14 @@ class StagedRootFsInstaller @Inject constructor(
         // how it was packed. Bounded by construction: at most one entry per enum
         // constant, each capped at MAX_CONFIG_BYTES.
         val metadataCandidates = linkedMapOf<RootFsMetadataFile, ByteArray>()
-        // §1.147: a declaration one wrapper directory down is only the
+        // a declaration one wrapper directory down is only the
         // archive's declaration when its parent IS the wrapper. Keying by
         // parent segment keeps an ordinary guest file such as
         // `etc/config.yaml` from being mistaken for one: that parent is not
         // the archive's sole top-level directory.
         val nestedMetadataCandidates =
             linkedMapOf<String, MutableMap<RootFsMetadataFile, ByteArray>>()
-        // §1.146: the six per-distribution locals and the `when (lowerName)`
+        // the six per-distribution locals and the `when (lowerName)`
         // over hardcoded literals are gone. The collector derives which paths
         // matter from the loaded profiles, so a new distribution is a YAML file
         // and no change here.
@@ -1214,6 +1335,11 @@ class StagedRootFsInstaller @Inject constructor(
         var entry = tarStream.nextEntry
 
         while (entry != null) {
+            if (++members > maxArchiveEntries) {
+                throw InstallAbortException(
+                    "Archive bomb: more than $maxArchiveEntries entries"
+                )
+            }
             // SECURITY: runs on the RAW entry name, before any normalization —
             // see ArchiveEntryPath's kdoc. Normalizing first would hand the
             // validator `../etc/passwd` already laundered. The shared
@@ -1231,7 +1357,7 @@ class StagedRootFsInstaller @Inject constructor(
 
             val normalized = ArchiveEntryPath.normalize(entry.name)
             if (normalized.isNotEmpty()) {
-                // RF-001: an entry whose path traverses a link declared earlier
+                // an entry whose path traverses a link declared earlier
                 // in this same stream can be written through that link during
                 // extraction. Reject before tar ever sees the archive.
                 symlinkGuard.checkEntryPath(normalized, entry.name)?.let { reason ->
@@ -1246,7 +1372,7 @@ class StagedRootFsInstaller @Inject constructor(
                 linkTarget = entry.linkName
             )
 
-            // §1.146: presence is recorded for directories and symlinks too — a
+            // presence is recorded for directories and symlinks too — a
             // symlinked `etc/os-release` carries no data but still proves the
             // path exists, and an OCI layout is identified by entry names alone.
             val action = collector.inspectEntry(
@@ -1267,8 +1393,8 @@ class StagedRootFsInstaller @Inject constructor(
 
                 var consumed = false
 
-                // Root-level metadata capture (§1.26 config, §1.118 native
-                // metadata, §1.119 legacy `.tiny.yaml`) takes precedence over a
+                // Root-level metadata capture (config, native
+                // metadata, legacy `.tiny.yaml`) takes precedence over a
                 // signal read: it is the only thing whose bytes are persisted,
                 // and a `.linexa.yaml` is never also a marker file. Validation
                 // runs after the walk, on the winning candidate only.
@@ -1293,7 +1419,7 @@ class StagedRootFsInstaller @Inject constructor(
                     }
                 }
 
-                // §1.146 signal capture — profile-nominated markers, ELF headers
+                //  signal capture — profile-nominated markers, ELF headers
                 // and the small OCI JSON documents. Each branch reads the entry
                 // exactly once; the collector decided which, so the set of paths
                 // read on an untrusted archive is bounded by the profiles.
@@ -1356,7 +1482,7 @@ class StagedRootFsInstaller @Inject constructor(
         }
 
         val stripComponents = ArchiveRootDiscovery.stripComponents(shape)
-        // RF-001: the per-entry check above ran in raw archive coordinates.
+        // the per-entry check above ran in raw archive coordinates.
         // Extraction strips `stripComponents` leading segments, which makes
         // every symlink sit that many levels shallower, so re-evaluate each
         // declared link at its final on-disk path before any extraction runs.
@@ -1395,7 +1521,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.147: the metadata spelling exactly one wrapper directory below the
+     * the metadata spelling exactly one wrapper directory below the
      * archive root (`rootfs/.linexa.yaml`), as `(parentSegment, file)`.
      *
      * The parent is returned rather than discarded so the caller can require
@@ -1424,7 +1550,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.119 — picks the winning root-level metadata file and inspects it.
+     * picks the winning root-level metadata file and inspects it.
      *
      * Priority is [RootFsMetadataFile]'s, not tar order: `.linexa.yaml` beats
      * `linexa.yaml` beats `config.yaml` beats `.tiny.yaml`. An image that
@@ -1434,7 +1560,7 @@ class StagedRootFsInstaller @Inject constructor(
      * left alone as an ordinary guest file (Tiny Container can still read it).
      *
      * Only the winner is inspected. That matters for the failure semantics: a
-     * malformed *native* winner still fails the import (§1.26/§1.118 fail-hard,
+     * malformed *native* winner still fails the import (fail-hard,
      * unchanged), but a malformed loser cannot, and a malformed `.tiny.yaml`
      * never can (fail-open — see [TinyMetadataAdapter]).
      *
@@ -1482,7 +1608,7 @@ class StagedRootFsInstaller @Inject constructor(
         }
     }
 
-    /** §1.119: outcome of [resolveMetadata] — what to persist, and what was declared. */
+    /** outcome of [resolveMetadata] — what to persist, and what was declared. */
     private data class ResolvedMetadata(
         val capturedConfig: ByteArray?,
         val descriptor: RootFsDescriptor
@@ -1494,7 +1620,7 @@ class StagedRootFsInstaller @Inject constructor(
      * Validates that the extracted tree matches what the resolved profile says
      * a rootfs of this distribution looks like. Returns null when valid.
      *
-     * §1.146 replaced the hardcoded `listOf("bin", "etc", "lib", "usr", "var")`
+     *  replaced the hardcoded `listOf("bin", "etc", "lib", "usr", "var")`
      * — a Debian assumption presented as a universal one — with the profile's
      * own [com.fem.linexa.service.rootfs.profile.LayoutRules]. A usr-merged tree
      * with no top-level `lib` is a legitimate rootfs and used to be rejected
@@ -1541,7 +1667,7 @@ class StagedRootFsInstaller @Inject constructor(
 
     private fun writeWorkspaceConfig(workspaceId: String, configBytes: ByteArray?): String? {
         val bytes = configBytes ?: return null
-        // RF-031: write beside the real file, not at its final name; the
+        // write beside the real file, not at its final name; the
         // caller promotes it after activateStagedRootfs succeeds.
         val target = fileManager.getStagedConfigPath(workspaceId)
         return try {
@@ -1556,12 +1682,12 @@ class StagedRootFsInstaller @Inject constructor(
     // ── shared plumbing ────────────────────────────────────────────────
 
     /**
-     * §1.84/§1.88: intermediate tally returned by [scanEntries] — the
+     * intermediate tally returned by [scanEntries] — the
      * uncompressed-size estimate, the entry count (extraction progress
-     * denominator), and the captured root config bytes. §1.118 adds the
+     * denominator), and the captured root config bytes. adds the
      * archive's own declaration.
      *
-     * §1.146 replaced the five per-distribution signal fields (`osRelease`,
+     *  replaced the five per-distribution signal fields (`osRelease`,
      * `alpineRelease`, `archRelease`, `debianVersion`, `fedoraRelease`) plus
      * `archHints` with the [collector]. That is the point of the change: the
      * old shape had one field per distribution Linexa knew about, so adding a
@@ -1574,11 +1700,11 @@ class StagedRootFsInstaller @Inject constructor(
          * The winning **native** metadata file's bytes, persisted verbatim as
          * `{workspace}/config.yaml`. Null when the archive carried no native
          * file — including when it carried only a legacy `.tiny.yaml`, which is
-         * never written there (§1.119).
+         * never written there.
          */
         val capturedConfig: ByteArray?,
         /**
-         * §1.118/§1.119: the archive's declaration, from whichever metadata
+         * the archive's declaration, from whichever metadata
          * file won, or UNDECLARED.
          */
         val descriptor: RootFsDescriptor,
@@ -1587,26 +1713,26 @@ class StagedRootFsInstaller @Inject constructor(
         /** Non-directory entry count — extraction checkpoint denominator. */
         val totalEntries: Long,
         /**
-         * §1.146: everything the walk observed, ready to be resolved against
+         * everything the walk observed, ready to be resolved against
          * the profile set. Carried rather than pre-resolved because the
          * embedded declaration in [descriptor] must be folded in first (see
          * [resolveProfile]) and that needs both halves.
          */
         val collector: ArchiveSignalCollector,
         /**
-         * §1.147: leading components the extractor must strip. Non-zero only
+         * leading components the extractor must strip. Non-zero only
          * when every entry shares one wrapper directory and no file sits at
          * the archive root — see [ArchiveRootDiscovery].
          */
         val stripComponents: Int = 0,
         /**
-         * §1.147: the archive's first path segment for every entry, used only
+         * the archive's first path segment for every entry, used only
          * to decide whether the payload search should look inside it and to
          * keep the root-shape decision auditable.
          */
         val topLevelSegments: Set<String> = emptySet(),
         /**
-         * §1.147: members whose first bytes sniff as an archive. Only
+         * members whose first bytes sniff as an archive. Only
          * collected for a container that has no rootfs shape of its own, so
          * this stays empty for ordinary images.
          */
@@ -1621,7 +1747,7 @@ class StagedRootFsInstaller @Inject constructor(
             get() = topLevelSegments.any { it in ROOTFS_TOP_LEVEL_SEGMENTS }
     }
 
-    // ── §1.146: profile resolution ──────────────────────────────────────
+    // profile resolution ──────────────────────────────────────
 
     /**
      * The built-in profiles, or an empty list if the catalog cannot be read.
@@ -1639,10 +1765,10 @@ class StagedRootFsInstaller @Inject constructor(
             .getOrDefault(emptyList())
 
     /**
-     * §1.146 — resolves the scan into the profile that governs this install.
+     * resolves the scan into the profile that governs this install.
      *
      * Precedence is [RootFsProfileResolver]'s, with the embedded declaration
-     * folded in here because only this layer has both the descriptor (§1.118's
+     * folded in here because only this layer has both the descriptor ('s
      * validated `.linexa.yaml`) and the collected signals:
      *
      *  1. a **valid** embedded declaration → [EmbeddedProfileAdapter], which
@@ -1652,7 +1778,7 @@ class StagedRootFsInstaller @Inject constructor(
      *  3. the generic profile.
      *
      * An *invalid* embedded declaration never reaches here: [resolveMetadata]
-     * already failed the import for a malformed native file (§1.118's
+     * already failed the import for a malformed native file ('s
      * fail-hard rule), and a legacy `.tiny.yaml` yields no metadata at all, so
      * [EmbeddedProfileAdapter.from] returns null and resolution falls through
      * to the built-ins. Either way the outcome is deterministic and nothing
@@ -1709,7 +1835,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.146 — reads the first [maxBytes] of the current entry and drains the
+     * reads the first [maxBytes] of the current entry and drains the
      * rest, for the ELF header probe.
      *
      * Separate from [captureSmallText] because an ELF header is bytes, not
@@ -1731,18 +1857,29 @@ class StagedRootFsInstaller @Inject constructor(
         return CapturedHeader(header, filled)
     }
 
-    /** §1.146: [captureHeader]'s result — the buffer plus how much of it is real. */
+    /** [captureHeader]'s result — the buffer plus how much of it is real. */
     private class CapturedHeader(val bytes: ByteArray, val length: Int)
 
-    private fun failAndCleanUp(
+    internal fun failAndCleanUp(
         staging: File,
         importCache: File,
         reason: String,
+        cleanupAllowed: Boolean = true,
         // Staging is always {workspace}/.staging-rootfs, so its parent names
-        // the workspace whose staged config must also be discarded (RF-031).
+        // the workspace whose staged config must also be discarded.
         workspaceId: String = staging.parentFile?.name.orEmpty()
     ): InstallResult.Failure {
-        staging.deleteRecursivelyAllowingReadOnly()
+        // a typed `cleanupAllowed = false`, or the sibling marker a
+        // cancellation path leaves behind, forbids recursive deletion of a
+        // tree that may still be written to.
+        val removed = cleanupStagingAfterFailure(staging, cleanupAllowed)
+        if (!removed) {
+            Logger.e(
+                TAG,
+                "refusing to delete staging for ${workspaceId.ifEmpty { "<unknown>" }}: " +
+                    "extraction containment was not proven — staging left in place"
+            )
+        }
         importCache.deleteRecursively()
         if (workspaceId.isNotEmpty()) {
             fileManager.getStagedConfigPath(workspaceId).delete()
@@ -1761,7 +1898,7 @@ class StagedRootFsInstaller @Inject constructor(
     }
 
     /**
-     * §1.118: the device's supported ABIs, used only to *warn* about an
+     * the device's supported ABIs, used only to *warn* about an
      * archive whose declared architecture this device cannot execute. Read
      * through a helper so the surrounding scan logic stays pure enough to
      * reason about, and so a missing/empty list degrades to "skip the check"
@@ -1779,38 +1916,38 @@ class StagedRootFsInstaller @Inject constructor(
         /** Where the teed archive bytes land between the scan pass and the native pass. */
         private const val IMPORT_CACHE_DIR = ".import-cache"
 
-        /** §1.147: how deep a ZIP/nested/OCI payload may nest before refusing. */
+        /** how deep a ZIP/nested/OCI payload may nest before refusing. */
         private const val MAX_PAYLOAD_DEPTH = 3
 
-        /** §1.147: at most this many archive-shaped ZIP members are considered. */
+        /** at most this many archive-shaped ZIP members are considered. */
         private const val MAX_ZIP_CANDIDATES = 16
 
-        /** §1.147: at most this many payload candidates are actually extracted. */
+        /** at most this many payload candidates are actually extracted. */
         private const val MAX_PAYLOAD_ATTEMPTS = 4
 
-        /** §1.147: at most this many archive-shaped tar members are remembered. */
+        /** at most this many archive-shaped tar members are remembered. */
         private const val MAX_NESTED_CANDIDATES = 8
 
-        /** §1.147: a nested payload smaller than this is not a rootfs archive. */
+        /** a nested payload smaller than this is not a rootfs archive. */
         private const val MIN_NESTED_ARCHIVE_BYTES = 1024L
 
         /**
-         * §1.147: upper bound on a single nested payload. A rootfs archive is
+         * upper bound on a single nested payload. A rootfs archive is
          * tens to hundreds of MB; anything beyond this is a bomb or a mistake.
          */
         private const val MAX_NESTED_ARCHIVE_BYTES = 4L * 1024 * 1024 * 1024
 
-        /** §1.147: copy buffer for the tee and member extraction. */
+        /** copy buffer for the tee and member extraction. */
         private const val TEE_BUFFER_BYTES = 64 * 1024
 
         /**
-         * §1.147: top-level directories every supported base rootfs has. Used
+         * top-level directories every supported base rootfs has. Used
          * only as a negative signal for nested-payload search — never as a
          * substitute for profile detection.
          */
         private val ROOTFS_TOP_LEVEL_SEGMENTS = setOf("etc", "usr", "var", "bin", "sbin", "lib", "opt")
 
-        // §1.88: headroom added on top of the true storage requirement
+        // headroom added on top of the true storage requirement
         // (extracted + compressed archive) before the install is allowed to
         // proceed. Covers tar's padding, fixup copies, and filesystem
         // metadata that the entry-count-based estimate can't see.
@@ -1829,7 +1966,20 @@ class StagedRootFsInstaller @Inject constructor(
             return if (text.length > limit) "…${text.takeLast(limit)}" else text
         }
 
-        /** §1.88: single binary (1024-based) size formatter across the installer. */
+        /**
+         * the single staging-deletion policy. Returns true when the
+         * tree was deleted, false when it was preserved because the typed
+         * outcome or the sibling marker says containment was not proven.
+         */
+        internal fun cleanupStagingAfterFailure(staging: File, cleanupAllowed: Boolean): Boolean {
+            val marker = RootfsExtractor.containmentMarkerFor(staging)
+            if (!cleanupAllowed || marker?.exists() == true) return false
+            staging.deleteRecursivelyAllowingReadOnly()
+            marker?.delete()
+            return true
+        }
+
+        /** single binary (1024-based) size formatter across the installer. */
         private fun formatBytes(bytes: Long): String = FileSizeFormatter.format(bytes)
     }
 }

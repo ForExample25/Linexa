@@ -4,7 +4,7 @@ import com.fem.linexa.service.runtime.features.DesktopInstallPolicy
 import com.fem.linexa.service.runtime.features.DesktopPreset
 
 /**
- * 2026-09-02 (guided desktop installer, Phase 3): the state machine the
+ * 2026-09-02 (guided desktop installer,): the state machine the
  * Desktop settings panel renders for the guided Debian/Ubuntu + APT desktop
  * installation. Mirrors the install-flow's honest-progress conventions:
  * every field is backed by a real probe, a real apt quote, or real dpkg

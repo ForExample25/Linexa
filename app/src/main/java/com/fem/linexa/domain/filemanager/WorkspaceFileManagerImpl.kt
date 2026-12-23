@@ -1,8 +1,13 @@
 package com.fem.linexa.domain.filemanager
 
+import com.fem.linexa.core.filesystem.AtomicTreeWriter
 import com.fem.linexa.domain.runtime.CommandResult
 import com.fem.linexa.domain.runtime.CommandExecutor
+import java.io.IOException
 import java.util.Base64
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -10,7 +15,7 @@ import javax.inject.Singleton
  * Guest-side file operations, executed as one-shot commands inside the
  * workspace's PRoot rootfs.
  *
- * §1.115 changed two things about every method here:
+ *  changed two things about every method here:
  *
  * 1. **Failures are returned, not disguised.** Each operation used to map a
  *    non-zero exit to a plausible success value (`emptyList()`, `""`,
@@ -32,7 +37,7 @@ class WorkspaceFileManagerImpl @Inject constructor(
 ) : FileManager {
 
     /**
-     * F-003: the host-side fast path, or null when the workspace has no live
+     * the host-side fast path, or null when the workspace has no live
      * rootfs (or the caller is a JVM test). Every read-only operation tries
      * it first and falls back to the guest command on null.
      */
@@ -42,8 +47,28 @@ class WorkspaceFileManagerImpl @Inject constructor(
             ?.takeIf { it.available }
 
     /**
+     *  (LNX037-): runs a host-side fast-path [block] on
+     * [Dispatchers.IO], including the locator lookup.
+     *
+     * The callers of this class (e.g. `FileManagerViewModel`) launch on
+     * `viewModelScope`, i.e. Main. [hostAccess] itself touches the disk
+     * (`rootfs.isDirectory`, two `lastModified()` stamps, a possible
+     * `config.yaml` parse) and every [HostFileAccess] call does a directory
+     * stream plus several attribute reads per entry — all of it was running on
+     * the main thread, in the one place (large guest directories) where the
+     * work grows with the data. Only the guest-command fallback ran off-Main.
+     *
+     * Behaviour is otherwise identical: same null-means-fall-back contract,
+     * same exceptions, same cancellation (`withContext` is cooperative).
+     */
+    private suspend fun <T : Any> onHost(
+        workspaceId: String,
+        block: (HostFileAccess) -> T?
+    ): T? = withContext(Dispatchers.IO) { hostAccess(workspaceId)?.let(block) }
+
+    /**
      * Single-quote a path for safe interpolation into a shell command.
-     * Fixes a shell-injection gap found in the Phase 9 security audit: paths
+     * Fixes a shell-injection gap found in the security audit: paths
      * coming from file-manager navigation were previously interpolated
      * unescaped into `ls`/`cat`/`rm`/`mv`/`cp` commands.
      */
@@ -54,8 +79,8 @@ class WorkspaceFileManagerImpl @Inject constructor(
         workspaceId: String,
         path: String
     ): FileOpResult<List<FileInfo>> {
-        // F-003: an app-private rootfs needs no PRoot process to be listed.
-        hostAccess(workspaceId)?.list(path)?.let { return FileOpResult.Ok(it) }
+        // an app-private rootfs needs no PRoot process to be listed.
+        onHost(workspaceId) { it.list(path) }?.let { return FileOpResult.Ok(it) }
         // -A: include dotfiles but not `.`/`..`. The parser drops those two
         // anyway; asking `ls` not to emit them keeps the output honest.
         // LC_ALL=C: pins the date columns the parser matches to the POSIX
@@ -89,9 +114,31 @@ class WorkspaceFileManagerImpl @Inject constructor(
         runtimeBinder: CommandExecutor,
         workspaceId: String,
         path: String
-    ): FileOpResult<String> {
-        // F-003: byte-exact host read; no base64 round-trip needed.
-        hostAccess(workspaceId)?.read(path)?.let { return FileOpResult.Ok(it) }
+    ): FileOpResult<String> =
+        when (val result = readBytes(runtimeBinder, workspaceId, path)) {
+            is FileOpResult.Ok -> FileOpResult.Ok(result.value.decodeToString())
+            is FileOpResult.Failure -> result
+        }
+
+    override suspend fun readTextForEditing(
+        runtimeBinder: CommandExecutor,
+        workspaceId: String,
+        path: String
+    ): FileOpResult<String> =
+        when (val result = readBytes(runtimeBinder, workspaceId, path)) {
+            is FileOpResult.Ok -> StrictUtf8.decodeOrNull(result.value)
+                ?.let { FileOpResult.Ok(it) }
+                ?: FileOpResult.Failure(FileManager.EXIT_NOT_UTF8, "Not a UTF-8 text file: $path")
+            is FileOpResult.Failure -> result
+        }
+
+    private suspend fun readBytes(
+        runtimeBinder: CommandExecutor,
+        workspaceId: String,
+        path: String
+    ): FileOpResult<ByteArray> {
+        // byte-exact host read; no base64 round-trip needed.
+        onHost(workspaceId) { it.readBytes(path) }?.let { return FileOpResult.Ok(it) }
         val result = runtimeBinder.execCommand(workspaceId, "base64 -- ${sh(path)}")
         if (result.exitCode != 0) {
             return failure(result.exitCode, result, "Cannot read $path")
@@ -102,30 +149,25 @@ class WorkspaceFileManagerImpl @Inject constructor(
         } catch (_: IllegalArgumentException) {
             return FileOpResult.Failure(-2, "Cannot read $path: unreadable command output")
         }
-        return FileOpResult.Ok(bytes.decodeToString())
+        return FileOpResult.Ok(bytes)
     }
 
     /**
-     * Write [content] to [path] via a quoted heredoc.
+     * Write [content] to [path] byte-exactly, replacing the file atomically.
      *
-     * `printf`/`echo` were both wrong here: `echo` in dash interprets
-     * backslash escapes, so importing a file containing `\n` or `\t` silently
-     * corrupted it, and both would need the content escaped into an argument.
-     * A **quoted** heredoc delimiter (`<<'EOF'`) makes the shell pass the body
-     * through verbatim with no expansion of `$`, backticks or backslashes.
+     * The content never becomes part of a shell *word the runtime reads*: the
+     * previous heredoc put the whole buffer into one `sh -c` argument, so it
+     * failed above Linux's 128 KiB per-argument limit, added a newline to
+     * content that had none, truncated the destination before writing, and let
+     * text such as `apt update` inside a file push the save into the package
+     * queue (LIN-AUD-001..004).
      *
-     * The delimiter is chosen so it cannot appear at the start of a line in
-     * the content; if content somehow contains every candidate delimiter the
-     * write is refused rather than truncated.
-     *
-     * **Empty content writes an empty file.** The body used to be
-     * unconditionally newline-terminated, which turned an empty buffer into a
-     * one-`\n` file on disk: "the file is empty" in the editor and "the file
-     * has one blank line" in the filesystem. Trailing-line fidelity matters
-     * in the other direction too: content already ending in `\n` is passed
-     * through verbatim (never doubled), and content ending mid-line gets
-     * exactly one added — the heredoc requires the delimiter on its own line,
-     * so a final newline is the format's only legitimate addition.
+     * Two routes:
+     *  - **host**: a regular file (or a new one) inside the rootfs is staged
+     *    and renamed by [AtomicTreeWriter]; permissions are preserved and
+     *    symlinks are followed, so the link itself survives;
+     *  - **guest**: bind-mounted paths, hard-linked, read-only or special
+     *    files are written by [guestWriteScript] in bounded base64 chunks.
      */
     override suspend fun writeFile(
         runtimeBinder: CommandExecutor,
@@ -133,16 +175,104 @@ class WorkspaceFileManagerImpl @Inject constructor(
         path: String,
         content: String
     ): FileOpResult<Unit> {
-        val delimiter = pickHeredocDelimiter(content)
-            ?: return FileOpResult.Failure(-2, "Cannot write $path: unsupported file content")
-        val body = when {
-            content.isEmpty() -> ""
-            content.endsWith("\n") -> content
-            else -> content + "\n"
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        onHost(workspaceId) { hostWrite(it, path, bytes) }?.let { return it }
+        return guestWrite(runtimeBinder, workspaceId, path, bytes)
+    }
+
+    /** Null when this write has to go through the guest instead. */
+    private fun hostWrite(access: HostFileAccess, path: String, bytes: ByteArray): FileOpResult<Unit>? {
+        val target = access.atomicWriteTarget(path) ?: return null
+        val pending = AtomicTreeWriter.open(target.root, target.guestPath) ?: return null
+        return pending.use { write ->
+            try {
+                write.stream.write(bytes)
+                when (val committed = write.commit()) {
+                    is AtomicTreeWriter.Result.Committed -> FileOpResult.Ok(Unit)
+                    is AtomicTreeWriter.Result.Failed ->
+                        FileOpResult.Failure(-2, "Cannot write $path: ${committed.reason}")
+                    AtomicTreeWriter.Result.Cancelled ->
+                        FileOpResult.Failure(-2, "Cannot write $path: cancelled")
+                }
+            } catch (e: IOException) {
+                // The destination is untouched; `use` removes the staging file.
+                FileOpResult.Failure(-2, "Cannot write $path: ${e.message}")
+            }
         }
-        val command = "cat > ${sh(path)} <<'$delimiter'\n$body$delimiter\n"
-        val result = runtimeBinder.execCommand(workspaceId, command)
-        return unit(result, "Cannot write $path")
+    }
+
+    private suspend fun guestWrite(
+        runtimeBinder: CommandExecutor,
+        workspaceId: String,
+        path: String,
+        bytes: ByteArray
+    ): FileOpResult<Unit> {
+        // The staging name matches AtomicTreeWriter's, so a file left behind by
+        // a killed command is hidden and swept like any other staging file.
+        val temp = "${AtomicTreeWriter.TEMP_PREFIX}${UUID.randomUUID()}.tmp"
+        val encoder = Base64.getEncoder()
+        val pathArg = encoder.encodeToString(path.toByteArray(Charsets.UTF_8))
+        var offset = 0
+        do {
+            val end = minOf(offset + GUEST_WRITE_CHUNK_BYTES, bytes.size)
+            val command = guestWriteScript(
+                pathArg = pathArg,
+                tempName = temp,
+                chunk = encoder.encodeToString(bytes.copyOfRange(offset, end)),
+                first = offset == 0,
+                last = end == bytes.size,
+                totalBytes = bytes.size
+            )
+            val result = runtimeBinder.execCommand(workspaceId, command)
+            if (result.exitCode != 0) return failure(result.exitCode, result, "Cannot write $path")
+            offset = end
+        } while (offset < bytes.size)
+        return FileOpResult.Ok(Unit)
+    }
+
+    /**
+     * One POSIX-sh step of a staged write. The path and the data are only ever
+     * present as single-quoted base64, so neither can be expanded by the shell
+     * or recognised as a command by `PackageOperationClassifier`.
+     */
+    private fun guestWriteScript(
+        pathArg: String,
+        tempName: String,
+        chunk: String,
+        first: Boolean,
+        last: Boolean,
+        totalBytes: Int
+    ): String = buildString {
+        appendLine("p=\$(printf %s '$pathArg' | base64 -d; echo x); p=\${p%x}")
+        appendLine("if [ -L \"\$p\" ]; then p=\$(readlink -f -- \"\$p\") || exit 1; fi")
+        appendLine("[ -d \"\$p\" ] && { echo 'Is a directory' >&2; exit 1; }")
+        appendLine("d=\${p%/*}; t=\$d/$tempName")
+        if (first) {
+            appendLine("[ -e \"\$p\" ] && [ ! -w \"\$p\" ] && { echo 'Permission denied' >&2; exit 1; }")
+            // /tmp is the fallback when the folder itself cannot take a file
+            // (for example /proc/sys), where only an in-place write can work.
+            appendLine("( : > \"\$t\" ) 2>/dev/null || t=/tmp/$tempName")
+            // Copy first so that `>` below keeps the original mode and owner.
+            appendLine("if [ -f \"\$p\" ]; then cp -p -- \"\$p\" \"\$t\" 2>/dev/null; fi")
+            appendLine("printf %s '$chunk' | base64 -d > \"\$t\" || { rm -f -- \"\$t\"; exit 1; }")
+        } else {
+            appendLine("[ -f \"\$t\" ] || t=/tmp/$tempName")
+            appendLine("[ -f \"\$t\" ] || { echo 'Staging file is missing' >&2; exit 1; }")
+            appendLine("printf %s '$chunk' | base64 -d >> \"\$t\" || { rm -f -- \"\$t\"; exit 1; }")
+        }
+        if (last) {
+            appendLine("s=\$(wc -c < \"\$t\")")
+            appendLine("[ \$((s)) -eq $totalBytes ] || { rm -f -- \"\$t\"; echo 'Incomplete write' >&2; exit 1; }")
+            // Devices, hard-linked files and unwritable folders are written in
+            // place, as a shell redirect would; everything else is renamed.
+            appendLine(
+                "if [ -e \"\$p\" ] && { [ ! -f \"\$p\" ] || " +
+                    "[ \"\$(stat -c %h -- \"\$p\" 2>/dev/null || echo 1)\" -gt 1 ] || " +
+                    "[ \"\${t%/*}\" != \"\$d\" ]; }; then cat \"\$t\" > \"\$p\"; " +
+                    "else mv -f -- \"\$t\" \"\$p\"; fi"
+            )
+            appendLine("r=\$?; rm -f -- \"\$t\"; exit \$r")
+        }
     }
 
     override suspend fun createDirectory(
@@ -176,8 +306,8 @@ class WorkspaceFileManagerImpl @Inject constructor(
         workspaceId: String,
         path: String
     ): FileOpResult<FileInfo> {
-        // F-003: `ls -ld` without a guest process.
-        hostAccess(workspaceId)?.stat(path)?.let { return FileOpResult.Ok(it) }
+        // `ls -ld` without a guest process.
+        onHost(workspaceId) { it.stat(path) }?.let { return FileOpResult.Ok(it) }
         // Same listing machinery as [listFiles] with `-d` (the entry itself,
         // not its children) — one parser, one truth about the columns.
         val result = runtimeBinder.execCommand(workspaceId, "LC_ALL=C ls -ld -- ${sh(path)}")
@@ -206,7 +336,7 @@ class WorkspaceFileManagerImpl @Inject constructor(
         path: String
     ): FileOpResult<Unit> {
         // `rm -rf` exits 0 on a path that does not exist, so a wrong path
-        // reported a successful delete (the §1.115 listing bug made every path
+        // reported a successful delete (the listing bug made every path
         // wrong). Existence is asserted first so "Deleted" means it was there.
         if (!exists(runtimeBinder, workspaceId, path)) {
             return FileOpResult.Failure(-3, "No longer exists: $path")
@@ -245,8 +375,8 @@ class WorkspaceFileManagerImpl @Inject constructor(
     }
 
     override suspend fun exists(runtimeBinder: CommandExecutor, workspaceId: String, path: String): Boolean {
-        // F-003: host existence is authoritative for non-bind-mounted paths.
-        hostAccess(workspaceId)?.exists(path)?.let { return it }
+        // host existence is authoritative for non-bind-mounted paths.
+        onHost(workspaceId) { it.exists(path) }?.let { return it }
         // -e follows symlinks, so a dangling link would read as absent; -L
         // catches the link itself, which for delete/rename purposes exists.
         val result = runtimeBinder.execCommand(workspaceId, "test -e ${sh(path)} -o -L ${sh(path)}")
@@ -258,9 +388,9 @@ class WorkspaceFileManagerImpl @Inject constructor(
         workspaceId: String,
         path: String
     ): FileOpResult<Long> {
-        // F-003: regular files have an exact byte size on the host. Directories
+        // regular files have an exact byte size on the host. Directories
         // keep `du -sk` (guest block accounting) via the fallback below.
-        hostAccess(workspaceId)?.size(path)?.let { return FileOpResult.Ok(it) }
+        onHost(workspaceId) { it.size(path) }?.let { return FileOpResult.Ok(it) }
         // `du -sb` is GNU-only; busybox du has no -b. `du -sk` is POSIX and
         // present in both, and KiB * 1024 is an apparent-size approximation
         // that is at least correct about magnitude on every rootfs.
@@ -306,19 +436,12 @@ class WorkspaceFileManagerImpl @Inject constructor(
         )
     }
 
-    private fun pickHeredocDelimiter(content: String): String? =
-        HEREDOC_DELIMITERS.firstOrNull { delimiter ->
-            content.lineSequence().none { it.trimEnd() == delimiter }
-        }
-
     private companion object {
         /** `PRootContainerRuntime` reports a timed-out command as -1. */
         const val TIMEOUT_EXIT_CODE = -1
         const val MAX_ERROR_CHARS = 200
-        val HEREDOC_DELIMITERS = listOf(
-            "LINEXA_EOF",
-            "LINEXA_EOF_2",
-            "LINEXA_EOF_3_9f2c1b",
-        )
+
+        /** 64 KiB of base64 per step, half of Linux's per-argument limit. */
+        const val GUEST_WRITE_CHUNK_BYTES = 48 * 1024
     }
 }

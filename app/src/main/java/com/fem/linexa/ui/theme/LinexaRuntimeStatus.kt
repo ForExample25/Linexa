@@ -19,7 +19,7 @@ import com.fem.linexa.R
  * ViewModels and tested on a plain JVM classpath. The (color, icon, label)
  * triple lives in [LinexaRuntimeStatusPresentation] inside the UI layer.
  *
- * Phase 17 of the Linexa UI/UX 2026 redesign.
+ *  of the Linexa UI/UX 2026 redesign.
  */
 enum class LinexaRuntimeStatus {
     NOT_INSTALLED,

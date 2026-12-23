@@ -1,11 +1,11 @@
 package com.fem.linexa.ui.misc
 
 /**
- * Phase 08 (audit OPT-PERF-004): the ONE home of the app's `/proc` poll
+ * the ONE home of the app's `/proc` poll
  * cadence.
  *
- * The six screen pollers (`ActivityViewModel`, `SessionsViewModel`,
- * `TaskManagerViewModel`, `DeviceInfoViewModel`, `SessionTaskManagerViewModel`,
+ * The screen pollers (`ActivityViewModel`, `SessionsViewModel`,
+ * `DeviceInfoViewModel`, `SessionTaskManagerViewModel`,
  * `WorkspacePerformanceViewModel`) each used to declare their own
  * `POLL_INTERVAL_MS = 2_000L` companion constant; a cadence change meant six
  * coordinated edits and a drift risk. They now delegate to [INTERVAL_MS] —

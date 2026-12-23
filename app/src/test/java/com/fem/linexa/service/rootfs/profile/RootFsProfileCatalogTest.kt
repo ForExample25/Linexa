@@ -9,7 +9,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * §1.146 — the shipped profile assets are parsed by the real parser here.
+ * the shipped profile assets are parsed by the real parser here.
  *
  * The point of this test is that it reads `app/src/main/assets/rootfs/profiles`
  * **from disk**, not a fixture copy. [AssetRootFsProfileCatalog.load] on device
@@ -78,7 +78,7 @@ class RootFsProfileCatalogTest {
         // A profile with neither hints nor ELF probe paths can be identified but
         // never fully detected, because RootFsProfileResolver requires an
         // architecture before it calls detection successful. That is exactly the
-        // Arch Linux ARM failure §1.146 exists to fix, so it must not recur.
+        // Arch Linux ARM failure exists to fix, so it must not recur.
         profiles.forEach { profile ->
             assertTrue(
                 "profile '${profile.id}' has no way to determine architecture",

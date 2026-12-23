@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 5B — the workspace's process tree, derived from parent links.
+ * UI/UX — the workspace's process tree, derived from parent links.
  *
  * The cases that matter are the ones a device cannot be made to produce on
  * demand: a cycle in the parent map, a pid that is its own parent, an orphan

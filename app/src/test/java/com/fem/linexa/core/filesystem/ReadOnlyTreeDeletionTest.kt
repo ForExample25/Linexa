@@ -74,7 +74,7 @@ class ReadOnlyTreeDeletionTest {
      * A directory symlink must be unlinked, never traversed. Kotlin's
      * `deleteRecursively()` walks with `File.isDirectory`/`listFiles`, both of
      * which follow links, so this is the out-of-sandbox data-loss case from
-     * RF-020.
+     *
      */
     @Test
     fun aDirectorySymlinkIsUnlinkedWithoutDeletingItsTarget() {

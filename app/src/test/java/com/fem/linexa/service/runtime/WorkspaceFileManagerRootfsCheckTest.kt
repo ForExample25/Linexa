@@ -15,7 +15,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * RF-003 — launch-time rootfs validation must agree with the installer.
+ * launch-time rootfs validation must agree with the installer.
  *
  * The old check asked only whether five directory names existed. A rootfs
  * whose shell had been removed by a package operation or a storage fault still

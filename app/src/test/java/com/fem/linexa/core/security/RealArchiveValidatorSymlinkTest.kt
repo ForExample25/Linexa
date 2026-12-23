@@ -5,12 +5,12 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * Unit tests for symlink validation in [RealArchiveValidator] (§1.35, Phase 9).
+ * Unit tests for symlink validation in [RealArchiveValidator].
  *
  * The validator allows absolute symlinks that resolve inside the extracted
  * rootfs boundary, while rejecting symlinks that escape it.
  *
- * Test matrix (see issue §5 §1.26 finding):
+ * Test matrix (see issue finding):
  * 1. `./usr/bin/yes -> /bin/busybox` — allowed (absolute, stays inside rootfs)
  * 2. `./bin/sh -> ../../etc/passwd` — rejected (relative traversal escapes rootfs)
  * 3. `./a/b/file -> ../../../outside` — rejected (relative traversal escapes rootfs)
@@ -217,7 +217,7 @@ class RealArchiveValidatorSymlinkTest {
 
     @Test
     fun `symlink whose own name carries systemd escaping is allowed`() {
-        // §1.147: target-side backslash handling was already covered; the
+        // target-side backslash handling was already covered; the
         // symlink *name* was not. A systemd-escaped unit name with two
         // "\xNN" escapes is one ordinary path segment and must not be
         // rejected just because it is the name of a symlink.

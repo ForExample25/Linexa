@@ -135,7 +135,7 @@ class HomeSearchWiringSourceTest {
     @Test
     fun theEnrichmentPipelineIsStillTheSameChain() {
         val pipeline = between(viewModel, "val workspacesUi: StateFlow<List<Workspace>> =", "// ── Search / sort / filter (P3)")
-        // Phase 1 (2026-11-24): the pipeline derives from the ViewModel's single
+        // the pipeline derives from the ViewModel's single
         // Room upstream (`workspaceRows`) instead of opening a second
         // `repository.observeAll()` collector, and the first non-empty list
         // bypasses the install-burst debounce.

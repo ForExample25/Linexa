@@ -10,7 +10,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * F-003 — the production [WorkspaceRootfsLocator].
+ * the production [WorkspaceRootfsLocator].
  *
  * It lives in the service layer because the workspace layout and the config
  * parser are service concerns; the file manager only sees the domain port.
@@ -34,11 +34,22 @@ class WorkspaceRootfsViewLocator @Inject constructor(
     override fun viewFor(workspaceId: String): RootfsView? {
         val base = File(File(application.filesDir, "workspaces"), workspaceId)
         val rootfs = File(base, "rootfs")
-        if (!rootfs.isDirectory) return null
+        if (!rootfs.isDirectory) {
+            // Workspace was deleted or is mid-rename: do not keep a stale view
+            // (and its parsed bind-mount prefixes) forever.
+            cache.remove(workspaceId)
+            return null
+        }
         val configFile = File(base, "config.yaml")
-        val stamp = listOf(rootfs.lastModified(), configFile.lastModified())
+        val rootfsModified = rootfs.lastModified()
+        val configModified = configFile.lastModified()
         cache[workspaceId]?.let { cached ->
-            if (cached.stamp == stamp && cached.view.rootfs.isDirectory) return cached.view
+            if (cached.rootfsModified == rootfsModified &&
+                cached.configModified == configModified &&
+                cached.view.rootfs.isDirectory
+            ) {
+                return cached.view
+            }
         }
         val extraBinds = runCatching {
             configParser.load(configFile)
@@ -51,11 +62,15 @@ class WorkspaceRootfsViewLocator @Inject constructor(
             rootfs = rootfs,
             excludedGuestPrefixes = BUILTIN_EXCLUDES + extraBinds
         )
-        cache[workspaceId] = Cached(stamp, view)
+        cache[workspaceId] = Cached(rootfsModified, configModified, view)
         return view
     }
 
-    private data class Cached(val stamp: List<Long>, val view: RootfsView)
+    private data class Cached(
+        val rootfsModified: Long,
+        val configModified: Long,
+        val view: RootfsView
+    )
 
     private val cache = ConcurrentHashMap<String, Cached>()
 

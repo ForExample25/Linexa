@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * 10B (OPT-TEST-002) smoke row 4: the §1.74 SAF DocumentsProvider answers a
+ * 10B smoke row 4: the SAF DocumentsProvider answers a
  * roots query for its manifest authority (`${applicationId}.docs` →
  * `com.fem.linexa.docs`). Read-only by contract: the query only READS the
  * roots cursor; nothing is created, modified, or deleted.

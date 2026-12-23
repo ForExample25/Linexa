@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * PKG-1 — the UI projection of the coordinator's queue.
+ * the UI projection of the coordinator's queue.
  *
  * The domain owns scheduling; these tests only pin how its snapshot becomes
  * the small strip/panel line. No test here creates a second queue.

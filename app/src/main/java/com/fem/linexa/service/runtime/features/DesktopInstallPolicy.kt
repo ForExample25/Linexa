@@ -4,7 +4,7 @@ import com.fem.linexa.service.installer.DesktopEnvironmentProbe
 import java.io.File
 
 /**
- * 2026-09-02 (guided desktop installer, Phase 3): pure prerequisite logic
+ * 2026-09-02 (guided desktop installer,): pure prerequisite logic
  * for the guided Debian/Ubuntu + APT desktop installation — JVM-testable,
  * no Android, no exec. The ViewModel (FeaturesViewModel) composes these
  * with file reads and guest execs; every decision the *user sees* is made
@@ -15,7 +15,7 @@ object DesktopInstallPolicy {
 
     /**
      * The os-release `ID=` values the guided installer accepts. Scope is
-     * Debian + Ubuntu + APT ONLY (phase spec §5): every other distribution
+     * Debian + Ubuntu + APT ONLY (phase spec): every other distribution
      * stays on its existing manual/preset path and is refused here with a
      * clear reason — unsupported stays unsupported.
      */

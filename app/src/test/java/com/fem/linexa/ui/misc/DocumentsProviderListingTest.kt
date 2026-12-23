@@ -1,8 +1,11 @@
 package com.fem.linexa.ui.misc
 
+import com.fem.linexa.core.filesystem.AtomicTreeWriter
 import java.io.File
 import java.nio.file.Files
+import java.util.UUID
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Rule
@@ -10,7 +13,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * P0-4 (2026-11-23 performance remediation): the SAF child-listing order.
+ *  (2026-11-23 performance remediation): the SAF child-listing order.
  *
  * The provider used to sort with `compareBy({ !it.isDirectory }, { it.name })`
  * directly on `File`, so every comparison statted the filesystem. The
@@ -101,4 +104,41 @@ class DocumentsProviderListingTest {
     fun `an empty directory has no rows`() {
         assertTrue(orderChildRows(emptyArray()).isEmpty())
     }
+
+    @Test
+    fun `staging files are hidden and stale staging is reclaimed`() {
+        val visible = tmp.newFile("visible.txt")
+        val live = File(tmp.root, stagingName()).apply { writeText("in flight") }
+        val stale = File(tmp.root, stagingName()).apply { writeText("partial") }
+        stale.setLastModified(System.currentTimeMillis() - 2 * 60 * 60 * 1000L)
+        val nearMiss = File(tmp.root, AtomicTreeWriter.TEMP_PREFIX + "notes.tmp")
+            .apply { writeText("keep me") }
+        nearMiss.setLastModified(System.currentTimeMillis() - 2 * 60 * 60 * 1000L)
+
+        val children = providerVisibleChildren(tmp.root)
+
+        assertEquals(
+            "only exact UUID staging names are hidden; the near-miss user file stays visible",
+            listOf(nearMiss.name, visible.name).sorted(),
+            children.map { it.name }.sorted()
+        )
+        assertFalse("a stale staging file is removed", stale.exists())
+        assertTrue("an in-flight staging file is hidden but kept", live.exists())
+        assertTrue("a user file that resembles staging is never removed", nearMiss.exists())
+        assertEquals("keep me", nearMiss.readText())
+    }
+
+    @Test
+    fun `provider children include real folders and files but never staging files`() {
+        tmp.newFolder("real-dir")
+        tmp.newFile("real.txt")
+        File(tmp.root, stagingName()).apply { writeText("partial") }
+
+        val names = providerVisibleChildren(tmp.root).map { it.name }.sorted()
+
+        assertEquals(listOf("real-dir", "real.txt"), names)
+    }
+
+    private fun stagingName(): String =
+        AtomicTreeWriter.TEMP_PREFIX + UUID.randomUUID() + ".tmp"
 }

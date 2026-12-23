@@ -62,12 +62,12 @@ class WorkspaceCapabilitiesTest {
         )
     }
 
-    // ── 2026-09-02 desktop prerequisites (Phase 2): intent AND capability ──
+    // ── 2026-09-02 desktop prerequisites: intent AND capability ──
 
     @Test
     fun desktopUsableRequiresBothIntentAndCapability() {
         // Intent without capability (toggle on, rootfs probe false) is the
-        // exact fake-ready case Phase 2 removes — the button must stay off.
+        // exact fake-ready case removes — the button must stay off.
         assertFalse(
             WorkspaceCapabilities.desktopUsable(
                 featureToggles = mapOf("desktop" to true),
@@ -125,6 +125,28 @@ class WorkspaceCapabilitiesTest {
                 featureToggles = mapOf("desktop" to true),
                 attributes = emptyMap()
             )
+        )
+    }
+
+    @Test
+    fun catalogCapabilityKeysUseTheSharedVocabulary() {
+        // catalog `meta.requires` tokens map onto these stable keys.
+        // Desktop deliberately reuses the existing capability attribute key.
+        org.junit.Assert.assertEquals(
+            WorkspaceCapabilities.ATTR_DESKTOP,
+            WorkspaceCapabilities.Capability.DESKTOP.key
+        )
+        org.junit.Assert.assertEquals(
+            "network", WorkspaceCapabilities.Capability.NETWORK.key
+        )
+        org.junit.Assert.assertEquals(
+            "account", WorkspaceCapabilities.Capability.ACCOUNT.key
+        )
+        org.junit.Assert.assertEquals(
+            "gpu", WorkspaceCapabilities.Capability.GPU.key
+        )
+        org.junit.Assert.assertEquals(
+            "storage", WorkspaceCapabilities.Capability.STORAGE.key
         )
     }
 }

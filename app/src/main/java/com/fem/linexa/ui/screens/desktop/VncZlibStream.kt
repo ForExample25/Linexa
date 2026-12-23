@@ -4,11 +4,11 @@ import java.util.zip.DataFormatException
 import java.util.zip.Inflater
 
 /**
- * §1.151 — the ZRLE zlib stream of one VNC connection.
+ * the ZRLE zlib stream of one VNC connection.
  *
  * ## Why this is a class and not two lines in [VncClient]
  *
- * RFB 3.8 §7.7.6 makes the ZRLE zlib stream **continuous for the lifetime of the
+ * RFB 3.8 makes the ZRLE zlib stream **continuous for the lifetime of the
  * connection**: the server flushes at each rectangle boundary (`Z_SYNC_FLUSH`) but
  * never resets the dictionary, and each rectangle's payload is a *slice* of that
  * one stream rather than a self-contained zlib document. A per-rectangle
@@ -17,7 +17,7 @@ import java.util.zip.Inflater
  *
  * That is the whole reason this is a named, testable type. The defect it guards
  * against compiles, negotiates, connects, and draws a correct first frame — the
- * §1.114 failure shape, where everything looks right until it doesn't — and it is
+ *  failure shape, where everything looks right until it doesn't — and it is
  * unreachable from a test as long as the inflate lives inline in the socket loop.
  * Here it can be driven from a `Deflater` in [VncZlibStreamTest] with the same
  * flush discipline a real server uses.
@@ -41,7 +41,7 @@ internal class VncZlibStream {
      * Reused and grown rather than reallocated per rectangle: ZRLE does not
      * transmit the *inflated* length (only the compressed one), so the size cannot
      * be known in advance, and reallocating a few MB per framebuffer update would
-     * hand the per-frame cost straight back to the allocator that §1.150 exists to
+     * hand the per-frame cost straight back to the allocator that exists to
      * take work away from. Exposed rather than copied out for the same reason
      * [VncFrame.pixels] is the live array.
      */
@@ -92,7 +92,7 @@ internal class VncZlibStream {
                 inflater.inflate(buffer, produced, buffer.size - produced)
             } catch (e: DataFormatException) {
                 // The stream is shared by every rectangle of the session, so a
-                // corrupt one cannot be recovered from by skipping it — §1.114
+                // corrupt one cannot be recovered from by skipping it
                 // settled that a lost framing is fatal rather than something to
                 // decode through.
                 throw IllegalStateException("ZRLE zlib stream corrupt: ${e.message}", e)

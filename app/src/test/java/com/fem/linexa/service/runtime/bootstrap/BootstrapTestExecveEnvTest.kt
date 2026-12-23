@@ -1,6 +1,7 @@
 package com.fem.linexa.service.runtime.bootstrap
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -13,9 +14,12 @@ import org.junit.Test
  * found`), i.e. a false negative for the probe plus a native crash entry for a
  * binary that works perfectly with the normal bootstrap environment.
  *
- * The subject is a process launch (not JVM-observable), so the pin is
- * source-level, consistent with the other bootstrap wiring tests: the probe must
- * install [BootstrapManager.processEnv] into the child before starting it.
+ *  moved the launch itself into the shared `ProcessRunner`, so the pin is
+ * now what the source hands the runner: the **complete** [BootstrapManager]
+ * `processEnv()` (a non-null spec env replaces the inherited environment) and
+ * no hand-rolled `ProcessBuilder`/executor left behind. The runtime behaviour
+ * of the same contract is exercised with a fake runner in
+ * `BootstrapProcessRunnerMigrationTest`.
  */
 class BootstrapTestExecveEnvTest {
 
@@ -38,12 +42,35 @@ class BootstrapTestExecveEnvTest {
     fun `the execve probe runs with the real bootstrap environment`() {
         val body = testExecveBody()
         assertTrue(
-            "testExecve must put processEnv() into the child environment",
-            body.contains("environment().putAll(processEnv())")
+            "testExecve must pass the complete processEnv() to the runner",
+            body.contains("env = processEnv()")
         )
         assertTrue(
-            "the probe must not start a dynamic binary without LD_LIBRARY_PATH",
-            body.indexOf("putAll(processEnv())") < body.indexOf(".start()")
+            "the probe must keep its documented 5 s bound",
+            body.contains("Duration.ofSeconds(5)")
         )
+        assertTrue(
+            "the probe must keep merged stdout+stderr reporting",
+            body.contains("mergeErrorStream = true")
+        )
+    }
+
+    @Test
+    fun `no bootstrap process launch bypasses the shared runner`() {
+        val source = bootstrapSource()
+        assertFalse(
+            "BootstrapManager must not hand-roll ProcessBuilder anymore",
+            source.contains("ProcessBuilder(")
+        )
+        assertFalse(
+            "no unnamed single-thread executor may remain",
+            source.contains("newSingleThreadExecutor")
+        )
+        listOf("busybox-install", "busybox-list", "execve-probe").forEach { purpose ->
+            assertTrue(
+                "missing a ProcessSpec purpose for $purpose",
+                source.contains("purpose = \"$purpose\"")
+            )
+        }
     }
 }

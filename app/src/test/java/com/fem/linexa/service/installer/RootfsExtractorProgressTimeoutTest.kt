@@ -14,7 +14,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * RF-012 — the extraction limit is progress-aware.
+ * the extraction limit is progress-aware.
  *
  * The old 30-minute wall clock failed a large rootfs on slow storage even
  * while tar was reading, and allowed a wedged child to burn the full half

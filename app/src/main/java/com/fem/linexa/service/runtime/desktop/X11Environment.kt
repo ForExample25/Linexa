@@ -2,12 +2,12 @@ package com.fem.linexa.service.runtime.desktop
 
 /**
  * Pure builder for the X11 guest environment provisioning (transformation
- * spec §14). Installs an idempotent profile script so EVERY guest shell —
+ * spec). Installs an idempotent profile script so EVERY guest shell
  * not only the desktop session daemon — can address the workspace's X
  * server: `DISPLAY` from the workspace's allocated display, `XKB_CONFIG_ROOT`
  * at the guest's standard xkb location, and a deterministic `TMPDIR`.
  * Resolved at *guest* runtime, so nothing here hardcodes a host-specific
- * path (§14's rule).
+ * path ('s rule).
  *
  * Moved from `ui.screens.desktop` (as `X11Environment`, internal) to the
  * runtime layer so the same builder serves the desktop UI, the daemon
@@ -34,7 +34,7 @@ object X11Environment {
 
     /**
      * The env-assignment prefix the desktop-session daemon command carries
-     * (§14: TMPDIR, DISPLAY, XKB_CONFIG_ROOT — the same key set Tiny
+     * (TMPDIR, DISPLAY, XKB_CONFIG_ROOT — the same key set Tiny
      * Container passes through EXTRA_ENV_KEYS/EXTRA_ENV_VALUES, resolved to
      * guest-native paths). The daemon host runs commands under `/bin/sh -c
      * exec …`, so a leading `env K=V …` sets exactly these variables for the

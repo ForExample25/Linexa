@@ -2,7 +2,7 @@ package com.fem.linexa.domain.resource
 
 /**
  * The set of processes belonging to one workspace, derived from parent links
- * (UI/UX Phase 5B).
+ * (UI/UX).
  *
  * Pure and separate from the `/proc` reader because the interesting cases are
  * the degenerate ones — a cycle, a pid that is its own parent, a tree deeper

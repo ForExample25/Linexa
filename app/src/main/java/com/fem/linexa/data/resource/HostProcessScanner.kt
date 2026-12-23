@@ -12,7 +12,7 @@ import javax.inject.Singleton
 
 /**
  * How often the inaccessible-PID cache is discarded and every `/proc` entry is
- * probed again (PERF-006). Short enough that a recycled pid becomes visible
+ * probed again. Short enough that a recycled pid becomes visible
  * again quickly; long enough that the per-tick cost is dominated by the few
  * readable processes.
  */
@@ -48,7 +48,7 @@ class HostProcessScanner @Inject constructor(
     /**
      * PIDs whose `stat` was unreadable at the last probe.
      *
-     * PERF-006: on the test device `/proc` lists ~1 069 pid directories and the
+     * on the test device `/proc` lists ~1 069 pid directories and the
      * overwhelming majority are denied to this UID, so a naive scan opened
      * ~1 000 files that could only ever fail, every 2 s. A denied PID stays
      * denied for its lifetime, so its verdict is cached. Entries for pids that
@@ -127,9 +127,9 @@ class HostProcessScanner @Inject constructor(
                     ?: status?.let(ProcMetricParsers::vmRssKb)
 
                 // Shared with every other /proc consumer; see ProcessCpuTracker.
-                // The global Task Manager and the workspace panels therefore read
-                // the same percentage for the same pid instead of stealing each
-                // other's baseline.
+                // The Activity host-process tab and the workspace panels therefore
+                // read the same percentage for the same pid instead of stealing
+                // each other's baseline.
                 val cpu = processCpuTracker.observe(
                     pid = pid,
                     startTimeTicks = stat.startTimeTicks,

@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 — the theme preference's persistence and resolution rules.
+ * UI/UX — the theme preference's persistence and resolution rules.
  *
  * Two properties carry real risk and both are asserted here rather than trusted:
  * that the stored representation is the [ThemeMode.key] (an ordinal would silently

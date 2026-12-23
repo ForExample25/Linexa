@@ -17,15 +17,15 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.50 — Roadmap Item 3: JVM tests for the native-extraction seccomp
+ * Roadmap Item 3: JVM tests for the native-extraction seccomp
  * fallback in [RootfsExtractor.extract].
  *
  * The REAL [RootfsExtractor] runs against the fake PRoot stand-in
  * ([FakeProot]) substituted at `nativeLibraryDir`, so these assert the
  * actual failure-handling code — not a mock of it:
  *
- *  - a genuine §1.50 marker failure on the first extraction attempt retries
- *    exactly ONCE, with a fresh §1.48 tmp scope and `PROOT_NO_SECCOMP=1`,
+ *  - a genuine marker failure on the first extraction attempt retries
+ *  exactly ONCE, with a fresh tmp scope and `PROOT_NO_SECCOMP=1`,
  *  - a clean extraction runs exactly once with no fallback env,
  *  - an EPERM/`Operation not permitted` exit 70 (the "tar exit 70" bug
  *    class) never retries — no false positives,
@@ -45,17 +45,17 @@ class RootfsExtractorSeccompFallbackTest {
 
     @Before
     fun setUp() {
-        // §1.50 memoization is process-global in production; reset so one
+        //  memoization is process-global in production; reset so one
         // test's detection doesn't leak into the next.
         ProotRuntimeTestHarness.resetSeccompMemo()
-        // RF-013: SECCOMP_BUG_ON_3RD counts the two debug-only proot
+        // SECCOMP_BUG_ON_3RD counts the two debug-only proot
         // preflights before the extraction attempt; enable capture so that
         // contract remains the one under test.
         DebugCapture.setEnabled(true)
         val root = tmp.newFolder("fake-proot-root")
         prootDir = FakeProot.install(root, FakeProot.Scenario.CLEAN_ALWAYS)
         // Provide the applib-side bootstrap artifacts the extractor's
-        // §1.46/§1.47 validators require (tar, loader, busybox, …).
+        //  validators require (tar, loader, busybox, …).
         // libproot.so is the FakeProot script; the others are inert
         // executables that must never touch the fake's invocation log.
         for (name in listOf(
@@ -98,7 +98,7 @@ class RootfsExtractorSeccompFallbackTest {
         }
     }
 
-    /** The fake launches that were actual extraction attempts (not §1.46 preflights). */
+    /** The fake launches that were actual extraction attempts (not preflights). */
     private fun extractionInvocations(): List<FakeProot.Invocation> =
         FakeProot.invocations(prootDir).filter { "--link2symlink" in it.argv }
 
@@ -120,7 +120,7 @@ class RootfsExtractorSeccompFallbackTest {
     @Test
     fun markerOnFirstExtractionRetriesOnceWithFallbackAndSucceeds() {
         // Invocation #3 = the first extraction ProcessBuilder attempt (the
-        // §1.46/§1.52 forensics launch the fake twice before it).
+        //  forensics launch the fake twice before it).
         FakeProot.setScenario(prootDir, FakeProot.Scenario.SECCOMP_BUG_ON_3RD)
 
         assertNull(extractOnce())
@@ -150,7 +150,7 @@ class RootfsExtractorSeccompFallbackTest {
 
         val failure = extractOnce()
 
-        // §1.50: an EPERM "Operation not permitted" exit 70 is NOT the
+        // an EPERM "Operation not permitted" exit 70 is NOT the
         // seccomp marker, so the retry must not fire — retrying with
         // PROOT_NO_SECCOMP on an unrelated failure would mask a real bug.
         assertNotNull(failure)
@@ -219,7 +219,7 @@ class RootfsExtractorSeccompFallbackTest {
 
     @Test
     fun extractionKeepsHostEnvironmentForItsBionicTarTracee() {
-        // F-8 (2026-08-25 audit): guest launches set PROOT_GUEST_ENV_FILTER so
+        //  (2026-08-25 audit): guest launches set PROOT_GUEST_ENV_FILTER so
         // the vendored proot scrubs host-only variables from the tracee's
         // environment. The EXTRACTION path must NOT: its tracee is the
         // bundled bionic `tar`, which needs the host LD_LIBRARY_PATH to

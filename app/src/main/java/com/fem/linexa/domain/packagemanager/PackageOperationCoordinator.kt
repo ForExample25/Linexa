@@ -1,9 +1,12 @@
 package com.fem.linexa.domain.packagemanager
 
 import com.fem.linexa.core.logging.Logger
+import java.io.File
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,193 +16,369 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 /**
- * The ONE package-operation queue (issue #2, 2026-09-03 rework).
+ * The ONE package-operation queue (issue #2, 2026-09-03 rework;
+ * canonical-rootfs extension).
  *
- * ## The problem this replaces
+ * ## Identity
  *
- * Linexa starts guest package operations from many surfaces — the Package
- * Manager UI, feature provisioners (SSH, Xvnc, desktop presets), declared
- * first-boot, the recovery preflight, metadata/shortcut commands — and all
- * of them mutate the SAME dpkg database of the SAME rootfs. Two running at
- * once is the reported "E: Could not get lock /var/lib/apt/lists/lock. It
- * is held by process NNNN (apt-get)" failure. The previous fix serialized
- * the runtime's one-shot execs, but the Commands tab typed its package
- * commands into an interactive terminal, so half of Linexa's own package
- * traffic never passed a lock at all.
+ * The queue used to be keyed by `workspaceId`. keys it by the
+ * **canonical rootfs path** ([RootfsOperationIdentity]) because the package
+ * manager mutates a directory, not a UI row. Two workspace IDs that resolve
+ * to the same real rootfs now serialize; two genuinely independent rootfs
+ * directories still run concurrently.
  *
- * ## The design
+ * ## Layers
  *
- * A single [Singleton] owns the per-workspace [Mutex] set (moved verbatim
- * out of `PRootContainerRuntime` — there is exactly one lock
- * implementation, and every mutating surface funnels through it):
+ *  - [runExclusive] is the compatibility entry point: in-process mutex only,
+ *  exactly the pre- semantics.
+ *  - [runExclusiveControlled] adds operation identity, cancellation, and an
+ *    optional cross-process [RootfsPackageLock]. It is what the runtime uses.
  *
- *  - the runtime's one-shot exec path wraps classified package commands
- *    in [runExclusive] — unchanged semantics, plus observability;
- *  - the Shortcuts tab routes package-operation leaf commands through the
- *    same `execCommandStreaming` bridge (which locks here) instead of
- *    typing them into a terminal — so "two Linexa package operations"
- *    becomes a queue by construction, whatever surface each came from;
- *  - user-typed terminal commands are NOT queueable (Linexa cannot see
- *    them) — native apt/dpkg locking plus the guest's
- *    `APT::Lock::Timeout` drop-in remain the authority there, so a
- *    queued Linexa op and a terminal op wait on each other instead of
- *    failing.
+ * The cross-process lock is acquired **after** the in-process mutex. That
+ * ordering is deliberate: queued in-process callers stay visible to the UI
+ * (WAITING), and only the elected owner can contend for the rootfs lock
+ * (ACQUIRING_LOCK). Both are leaves: nothing holds either while taking an
+ * integrity lock.
  *
- * ## Observability (requirement: "log the process that currently owns")
+ * ## Cancellation
  *
- * Every transition publishes a [Snapshot] ([activeCommand], since when,
- * how many waiters). A waiter that is still queued after [CONTENDED_LOG_MS]
- * logs the current owner — the diagnostic the APT error message used to
- * force the user to guess. `snapshotOf` also feeds the UI's "queued"
- * state without any module keeping its own bookkeeping.
+ * [PackageOperationControl] is the handle. A waiting operation is cancelled
+ * before it starts; a running operation is signalled and the runtime's
+ * process wait terminates the recorded process tree. This class never kills a
+ * process by name and never deletes a native package-manager lock.
  *
- * ## Failure, cancellation and restart semantics
+ * ## Restart
  *
- *  - success/failure: ownership is released in `finally` — the result
- *    itself never changes queue behavior;
- *  - cancellation: `Mutex.lock()` is cancellable; a cancelled waiter
- *    never becomes the owner, and a cancelled owner releases its slot;
- *    the guest process it may have already started is handled by the
- *    runtime's existing timeout + orphan sweep, as before;
- *  - app restart: the queue is in-process state; a restart drops it by
- *    design. Interrupted *guest* work is recovered by the existing
- *    `dpkg --configure -a` idle-recovery preflight and stale-lock
- *    handling (F-6), which do not depend on this object;
- *  - deadlock: the mutex is a leaf — nothing holds it while taking
- *    another lock; `runExclusive` wraps execution only.
+ * The queue is in-process state; a restart drops it by design. The durable
+ * record is the package-operation journal (`PackageOperationJournal`), which
+ * reconciliation consumes on the next start/operation.
  *
- * Pure coroutines + JDK, no Android imports, so the serialization
- * behavior is unit-testable on the JVM.
+ * Pure coroutines + JDK, no Android imports, so the serialization behavior is
+ * unit-testable on the JVM.
  */
 @Singleton
 class PackageOperationCoordinator @Inject constructor() {
 
-    /** One workspace's queue state, published for UI + diagnostics. */
+    /** One rootfs scope's queue state, published for UI + diagnostics. */
     data class Snapshot(
         val workspaceId: String,
         /** [PackageOperationClassifier.shortLabel] of the running command, or null when idle. */
         val activeCommand: String? = null,
+        val activeOperationId: String? = null,
+        val activeState: PackageOperationState? = null,
         val activeSinceElapsedMs: Long? = null,
         val waiting: Int = 0,
+        val waitingOperationIds: List<String> = emptyList(),
         val completedOk: Long = 0,
         val completedFailed: Long = 0
     ) {
         val isBusy: Boolean get() = activeCommand != null
     }
 
+    /** Result of [runExclusiveControlled]. */
+    sealed interface ControlledResult<out T> {
+        data class Completed<T>(val value: T, val control: PackageOperationControl) : ControlledResult<T>
+        data class Cancelled(val control: PackageOperationControl) : ControlledResult<Nothing>
+        data class LockFailed(val control: PackageOperationControl, val reason: String) : ControlledResult<Nothing>
+        data class Rejected(val control: PackageOperationControl?, val reason: String) : ControlledResult<Nothing>
+        data class Failed(val control: PackageOperationControl, val error: Throwable) : ControlledResult<Nothing>
+    }
+
     private val locks = ConcurrentHashMap<String, Mutex>()
-    private val states = ConcurrentHashMap<String, MutableStateFlow<Snapshot>>()
+    private val snapshots = ConcurrentHashMap<String, MutableStateFlow<Snapshot>>()
+    private val scopeWorkspaceId = ConcurrentHashMap<String, String>()
+    private val active = ConcurrentHashMap<String, PackageOperationControl>()
+    private val waiting = ConcurrentHashMap<String, ConcurrentHashMap<String, PackageOperationControl>>()
+    private val pending = ConcurrentHashMap<String, PackageOperationControl>()
+    private val byId = ConcurrentHashMap<String, PackageOperationControl>()
     private val ownerSince = ConcurrentHashMap<String, Long>()
+    private val ownerWatchers = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     private val watchScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** Monotonic clock source — JDK-only so JVM unit tests run this class as-is. */
     internal var clock: () -> Long = { System.nanoTime() / 1_000_000L }
 
+    /** Poll interval for mutex acquisition; tests can shorten it. */
+    internal var waitPollMs: Long = WAIT_POLL_MS
+
     /**
-     * Runs [block] as the exclusive package operation of [workspaceId].
-     * Concurrent callers queue; each publishes its wait in the snapshot.
-     * The lock is NOT re-entrant — never call this while already holding
-     * the workspace's package lock (the runtime guarantees that: the lock
-     * wraps the process run only).
+     * bounded wait for the cross-process rootfs lock. Tests shorten
+     * it to exercise LockFailed deterministically; production keeps the
+     * operation-length default.
+     */
+    internal var packageLockWaitMs: Long = RootfsPackageLock.DEFAULT_WAIT_MS
+    internal var packageLockPollMs: Long = RootfsPackageLock.DEFAULT_POLL_MS
+
+    /**
+     * Registers an operation before the UI launches its provider. This is
+     * what makes an early cancel (before the runtime is reached) effective.
+     */
+    fun registerPending(
+        operationId: String,
+        workspaceId: String,
+        command: String
+    ): PackageOperationControl {
+        val label = PackageOperationClassifier.shortLabel(command)
+        val created = PackageOperationControl(operationId, workspaceId, label)
+        val existing = byId.putIfAbsent(operationId, created)
+        if (existing != null) return existing
+        pending[operationId] = created
+        return created
+    }
+
+    /**
+     * Requests cancellation by operation id. Works for a pending, waiting,
+     * acquiring, or running operation; a terminal operation is a no-op.
+     */
+    fun cancelOperation(operationId: String): Boolean {
+        val control = byId[operationId] ?: pending[operationId] ?: return false
+        val accepted = control.requestCancel()
+        if (accepted) {
+            Logger.i(TAG, "package operation $operationId cancel requested (${control.state.value})")
+        }
+        return accepted
+    }
+
+    /** Drops the operation from the in-process maps after its owner is done. */
+    fun forgetOperation(operationId: String) {
+        val control = byId.remove(operationId)
+        pending.remove(operationId)
+        if (control != null && control.state.value.isActive) {
+            control.finish(PackageOperationOutcome.CANCELLED)
+        }
+    }
+
+    /**
+     * Runs [block] as the exclusive package operation of [scopeKey].
+     *
+     * Compatibility overload: no cross-process lock, no cancellation handle,
+     * and a generated operation id. It preserves the exact pre-
+     * contract for existing callers and tests.
      */
     suspend fun <T> runExclusive(
-        workspaceId: String,
+        scopeKey: String,
         command: String,
         block: suspend () -> T
     ): T {
+        val result = runExclusiveControlled(
+            workspaceId = scopeKey,
+            scopeKey = scopeKey,
+            operationId = "local-${UUID.randomUUID()}",
+            command = command,
+            lockFile = null
+        ) { block() }
+        return when (result) {
+            is ControlledResult.Completed -> result.value
+            is ControlledResult.Failed -> throw result.error
+            is ControlledResult.Cancelled -> throw CancellationException(
+                "package operation ${result.control.operationId} was cancelled"
+            )
+            is ControlledResult.LockFailed -> throw IllegalStateException(result.reason)
+            is ControlledResult.Rejected -> throw IllegalStateException(result.reason)
+        }
+    }
+
+    /**
+     * The entry point. [scopeKey] is the canonical rootfs path;
+     * [workspaceId] is retained for diagnostics and journal facts.
+     */
+    suspend fun <T> runExclusiveControlled(
+        workspaceId: String,
+        scopeKey: String,
+        operationId: String,
+        command: String,
+        lockFile: File?,
+        block: suspend (PackageOperationControl) -> T
+    ): ControlledResult<T> {
         val label = PackageOperationClassifier.shortLabel(command)
-        val mutex = lockFor(workspaceId)
-        publish(workspaceId) { it.copy(waiting = it.waiting + 1) }
-        val waiterEpoch = clock()
+        val existing = byId[operationId]
+        if (existing != null && existing.state.value.isActive &&
+            existing.rootfsKey.isNotEmpty() && existing.rootfsKey != scopeKey
+        ) {
+            return ControlledResult.Rejected(
+                existing,
+                "operation $operationId is already active for another rootfs"
+            )
+        }
+        val control = existing ?: pending.remove(operationId)
+            ?: PackageOperationControl(operationId, workspaceId, label)
+        if (control.rootfsKey.isEmpty()) control.rootfsKey = scopeKey
+        byId[operationId] = control
+        pending.remove(operationId)
+        scopeWorkspaceId[scopeKey] = workspaceId
+
+        if (control.isCancelRequested) {
+            control.finish(PackageOperationOutcome.CANCELLED)
+            byId.remove(operationId, control)
+            return ControlledResult.Cancelled(control)
+        }
+
+        addWaiter(scopeKey, control)
+        publish(scopeKey)
+        val mutex = lockFor(scopeKey)
         try {
-            mutex.lock()
-        } catch (e: Throwable) {
-            publish(workspaceId) { it.copy(waiting = (it.waiting - 1).coerceAtLeast(0)) }
+            while (!mutex.tryLock()) {
+                if (control.isCancelRequested) {
+                    control.finish(PackageOperationOutcome.CANCELLED)
+                    byId.remove(operationId, control)
+                    return ControlledResult.Cancelled(control)
+                }
+                delay(waitPollMs)
+            }
+        } catch (e: CancellationException) {
+            control.finish(PackageOperationOutcome.CANCELLED)
+            byId.remove(operationId, control)
             throw e
-        }
-        // Contended-wait diagnostics: a queued op older than the threshold
-        // means some owner is holding the queue — say WHICH, at the moment
-        // the waiter gets in (so the log names both sides of the wait).
-        val waitedMs = clock() - waiterEpoch
-        if (waitedMs >= CONTENDED_LOG_MS) {
-            Logger.w(
-                TAG,
-                "package queue: '$label' entered after ${waitedMs}ms for $workspaceId — " +
-                    "previous owner held the queue; check runtime trace for its completion"
-            )
-        }
-        publish(workspaceId) {
-            it.copy(
-                activeCommand = label,
-                activeSinceElapsedMs = 0,
-                waiting = (it.waiting - 1).coerceAtLeast(0)
-            )
-        }
-        val startedAt = clock()
-        ownerSince[workspaceId] = startedAt
-        watchActive(workspaceId, startedAt)
-        try {
-            return block()
         } finally {
-            val busyWatch = ownerSince.remove(workspaceId)
-            ownerWatchers.remove(workspaceId)?.cancel()
-            if (busyWatch != null && (clock() - busyWatch) >= CONTENDED_LOG_MS) {
-                // Long-owned operations get a completion line: diagnostics can
-                // pair "who owned it" with "how long it kept the queue".
-                Logger.i(
-                    TAG,
-                    "package queue: '$label' released the queue for $workspaceId " +
-                        "after ${(clock() - busyWatch)}ms"
+            removeWaiter(scopeKey, control)
+            publish(scopeKey)
+        }
+
+        var packageLock: RootfsPackageLock? = null
+        try {
+            if (control.isCancelRequested) {
+                control.finish(PackageOperationOutcome.CANCELLED)
+                return ControlledResult.Cancelled(control)
+            }
+            control.markAcquiringLock()
+            active[scopeKey] = control
+            publish(scopeKey)
+
+            if (lockFile != null) {
+                val candidate = RootfsPackageLock(lockFile)
+                when (candidate.acquireBounded(
+                    timeoutMs = packageLockWaitMs,
+                    pollMs = packageLockPollMs,
+                    isCancelled = control::isCancelRequested
+                )) {
+                    RootfsPackageLock.AcquireResult.ACQUIRED -> {
+                        packageLock = candidate
+                        candidate.writeOwner(ownerMetadata(control, scopeKey))
+                    }
+                    RootfsPackageLock.AcquireResult.CANCELLED -> {
+                        candidate.close()
+                        control.finish(PackageOperationOutcome.CANCELLED)
+                        return ControlledResult.Cancelled(control)
+                    }
+                    RootfsPackageLock.AcquireResult.TIMEOUT,
+                    RootfsPackageLock.AcquireResult.ERROR -> {
+                        candidate.close()
+                        control.finish(PackageOperationOutcome.FAILED)
+                        return ControlledResult.LockFailed(
+                            control,
+                            "another Linexa package operation holds this rootfs (bounded wait expired)"
+                        )
+                    }
+                }
+            }
+
+            if (control.isCancelRequested) {
+                control.finish(PackageOperationOutcome.CANCELLED)
+                return ControlledResult.Cancelled(control)
+            }
+
+            control.markRunning()
+            val startedAt = clock()
+            ownerSince[scopeKey] = startedAt
+            watchActive(scopeKey, startedAt)
+            publish(scopeKey)
+
+            val value = try {
+                block(control)
+            } catch (e: CancellationException) {
+                control.finish(PackageOperationOutcome.CANCELLED)
+                throw e
+            } catch (e: Throwable) {
+                control.finish(PackageOperationOutcome.FAILED)
+                return ControlledResult.Failed(control, e)
+            }
+
+            if (control.outcome == null) {
+                control.finish(
+                    if (control.isCancelRequested) PackageOperationOutcome.CANCELLED
+                    else PackageOperationOutcome.COMPLETED
                 )
             }
-            publish(workspaceId) {
-                it.copy(
-                    activeCommand = null,
-                    activeSinceElapsedMs = null,
-                    waiting = it.waiting
-                )
-            }
+            return ControlledResult.Completed(value, control)
+        } finally {
+            packageLock?.close()
+            ownerSince.remove(scopeKey)
+            ownerWatchers.remove(scopeKey)?.cancel()
+            active.remove(scopeKey, control)
+            byId.remove(operationId, control)
+            publish(scopeKey)
             mutex.unlock()
         }
     }
 
-    /** The workspace's queue snapshot as a cold-start-safe [StateFlow]. */
-    fun snapshotOf(workspaceId: String): StateFlow<Snapshot> = states(workspaceId).asStateFlow()
+    /** The scope's queue snapshot as a cold-start-safe [StateFlow]. */
+    fun snapshotOf(scopeKey: String): StateFlow<Snapshot> = states(scopeKey).asStateFlow()
 
     /** Current snapshot value without installing a flow (diagnostics path). */
-    fun currentOf(workspaceId: String): Snapshot = states(workspaceId).value
+    fun currentOf(scopeKey: String): Snapshot = states(scopeKey).value
 
-    fun lockFor(workspaceId: String): Mutex = locks.computeIfAbsent(workspaceId) { Mutex() }
+    fun lockFor(scopeKey: String): Mutex = locks.computeIfAbsent(scopeKey) { Mutex() }
+
+    /**
+     * Cold-start-safe flow for one scope. Installing a flow is also what
+     * registers the scope's workspace id for diagnostics before an operation
+     * has published its first snapshot.
+     */
+    private fun states(scopeKey: String): MutableStateFlow<Snapshot> =
+        snapshots.computeIfAbsent(scopeKey) {
+            MutableStateFlow(Snapshot(workspaceId = scopeWorkspaceId[scopeKey] ?: scopeKey))
+        }
+
+    private fun addWaiter(scopeKey: String, control: PackageOperationControl) {
+        waiting.computeIfAbsent(scopeKey) { ConcurrentHashMap() }[control.operationId] = control
+    }
+
+    private fun removeWaiter(scopeKey: String, control: PackageOperationControl) {
+        waiting[scopeKey]?.remove(control.operationId)
+    }
+
+    private fun publish(scopeKey: String) {
+        val workspaceId = scopeWorkspaceId[scopeKey] ?: scopeKey
+        val activeControl = active[scopeKey]
+        val waiterMap = waiting[scopeKey]
+        val since = ownerSince[scopeKey]
+        states(scopeKey).value = Snapshot(
+            workspaceId = workspaceId,
+            activeCommand = activeControl?.commandLabel,
+            activeOperationId = activeControl?.operationId,
+            activeState = activeControl?.state?.value,
+            activeSinceElapsedMs = since?.let { clock() - it },
+            waiting = waiterMap?.size ?: 0,
+            waitingOperationIds = waiterMap?.keys?.toList().orEmpty()
+        )
+    }
 
     /**
      * Starts the elapsed-time ticker for the active owner (kept out of the
-     * hot path: one coroutine per BUSY workspace, cancelled on release).
+     * hot path: one coroutine per BUSY scope, cancelled on release).
      */
-    private fun watchActive(workspaceId: String, startedAt: Long) {
+    private fun watchActive(scopeKey: String, startedAt: Long) {
         val job = watchScope.launch {
             while (true) {
                 delay(SNAPSHOT_TICK_MS)
-                val since = ownerSince[workspaceId] ?: break
-                publish(workspaceId) { it.copy(activeSinceElapsedMs = clock() - since) }
+                if (ownerSince[scopeKey] == null) break
+                publish(scopeKey)
             }
         }
-        ownerWatchers[workspaceId]?.cancel()
-        ownerWatchers[workspaceId] = job
+        ownerWatchers[scopeKey]?.cancel()
+        ownerWatchers[scopeKey] = job
     }
 
-    private val ownerWatchers = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
-
-    private fun publish(workspaceId: String, transform: (Snapshot) -> Snapshot) {
-        states(workspaceId).value = transform(states(workspaceId).value)
-    }
-
-    private fun states(workspaceId: String): MutableStateFlow<Snapshot> =
-        states.computeIfAbsent(workspaceId) {
-            MutableStateFlow(Snapshot(workspaceId = workspaceId))
+    private fun ownerMetadata(control: PackageOperationControl, scopeKey: String): String =
+        buildString {
+            append("operationId=").append(control.operationId).append('\n')
+            append("workspaceId=").append(control.workspaceId).append('\n')
+            append("rootfs=").append(scopeKey).append('\n')
+            append("command=").append(control.commandLabel).append('\n')
+            append("startedAt=").append(System.currentTimeMillis()).append('\n')
         }
 
     companion object {
@@ -210,5 +389,8 @@ class PackageOperationCoordinator @Inject constructor() {
 
         /** Snapshot elapsed-time tick while an owner is active. */
         const val SNAPSHOT_TICK_MS = 1_000L
+
+        /** In-process mutex poll while waiting (cancellable, no busy spin). */
+        internal const val WAIT_POLL_MS = 25L
     }
 }

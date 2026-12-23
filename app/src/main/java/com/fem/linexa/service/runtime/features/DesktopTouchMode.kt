@@ -12,7 +12,7 @@ package com.fem.linexa.service.runtime.features
  *   cursor; its position is ignored. Precision-oriented: the finger never
  *   covers the thing being clicked, and small targets are reachable by moving
  *   the cursor in small strokes. This is Linexa's historical behaviour
- *   (§1.138/§1.139) and stays the default, so the upgrade cannot change how
+ *  and stays the default, so the upgrade cannot change how
  *   anyone's desktop feels.
  *
  * - [DIRECT] — absolute. The finger's *position* is where the click means

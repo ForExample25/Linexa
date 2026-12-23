@@ -3,14 +3,14 @@ package com.fem.linexa.ui.screens.desktop
 import android.view.MotionEvent
 
 /**
- * 10D (Phase 10) — the touch-relevant kind of a [MotionEvent], extracted from
+ * 10D — the touch-relevant kind of a [MotionEvent], extracted from
  * [VncSurfaceView.onTouchEvent]'s dispatch so the action→kind mapping is
  * asserted behaviourally in [VncTouchKindTest] instead of being pinned as
  * source text in DesktopInputWiringSourceTest.
  *
  * The mapping must stay total over every action a device can deliver: a kind
  * that silently fell into a wrong branch would drop the behaviour its branch
- * carries — the §1.138 defect class, where a missing ACTION_POINTER_UP
+ * carries — the defect class, where a missing ACTION_POINTER_UP
  * silently removed the right click and a missing ACTION_CANCEL left the
  * remote button held after the window took the gesture away. An action that is
  * not a touch at all (hover, scroll, stylus buttons) maps to

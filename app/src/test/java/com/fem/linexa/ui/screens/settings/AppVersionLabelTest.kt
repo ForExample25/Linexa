@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * UI/UX Phase 4 (3) — the version line in the About footer.
+ * UI/UX — the version line in the About footer.
  *
  * The plan asks for "the real version from the build configuration", and the failure mode
  * this guards is not a wrong number but a *dishonest* one: a version line is the single

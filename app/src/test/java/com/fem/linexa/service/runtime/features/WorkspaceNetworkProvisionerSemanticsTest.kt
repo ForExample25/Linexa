@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Transformation spec §19/§20 — boot-time network provisioning semantics,
+ * Transformation spec — boot-time network provisioning semantics,
  * plus the 2026-08-29 custom-DNS-as-an-optional-feature redesign:
  *
  * - custom DNS disabled (SYSTEM, the default) follows the HOST's live
@@ -206,6 +206,20 @@ class WorkspaceNetworkProvisionerSemanticsTest {
     fun `hosts write carries root ownership parity with resolv conf`() {
         val command = DnsResolvConfCommand.writeHostsCommand("content")
         assertTrue("hosts write must chown 0:0 like resolv.conf", command.contains("chown 0:0 /etc/hosts.linexa"))
+        // the app umask produced 0600; the install baseline is 0644.
+        assertTrue(
+            "hosts write must restore the world-readable mode",
+            command.contains("chmod 0644 /etc/hosts.linexa")
+        )
+    }
+
+    @Test
+    fun `resolv conf write restores the standard 0644 mode`() {
+        val command = DnsResolvConfCommand.build("nameserver 1.1.1.1")
+        assertTrue(
+            "resolv.conf write must not leave a root-only file",
+            command.contains("chmod 0644 /etc/resolv.conf.linexa")
+        )
     }
 
     @Test

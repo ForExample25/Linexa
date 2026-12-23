@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Transformation spec §9/F — per-terminal tmux persistence: every terminal
+ * Transformation spec — per-terminal tmux persistence: every terminal
  * of a workspace owns its OWN tmux session on the workspace socket, so the
  * second terminal no longer reattaches to the first one's session, and a
  * re-opened terminal id reattaches to its own session.

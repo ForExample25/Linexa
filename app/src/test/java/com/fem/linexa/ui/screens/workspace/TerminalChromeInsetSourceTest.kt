@@ -12,7 +12,7 @@ import org.junit.Test
  *
  * Why a source test: the requirement is about layout topology, window-inset
  * ownership and the *absence* of system-bar manipulation — structural
- * properties this repo's JVM-only harness (§1.124(a): no Robolectric, no
+ * properties this repo's JVM-only harness ((a): no Robolectric, no
  * Compose UI test) can only pin on the source.
  *
  * The contract pinned here (the exact defects this closes):

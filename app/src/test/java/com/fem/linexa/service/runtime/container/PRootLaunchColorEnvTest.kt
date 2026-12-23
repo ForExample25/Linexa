@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §26.2 (terminal audit) — the guest launch env must advertise truecolour.
+ *  (terminal audit) — the guest launch env must advertise truecolour.
  *
  * ## Why this needs a test at all
  *
@@ -48,12 +48,12 @@ import org.junit.rules.TemporaryFolder
  *  - **`TERM` is unchanged.** `COLORTERM` supplements it; a future change that
  *    "upgraded" `TERM` to something truecolour-flavoured would break guests
  *    whose terminfo database only has `xterm-256color` — and Alpine has no
- *    terminfo at all (device report §18.6), so `TERM` is the more fragile of
+ *  terminfo at all (device report), so `TERM` is the more fragile of
  *    the two and must not drift as a side effect of this one.
  *
  *  - **`COLORTERM` is NOT host-protected.** It is deliberately absent from
  *    [BootstrapManager.HOST_ENV_KEYS] — those exist to stop guest-authored
- *    `config.yaml` from hijacking Linexa's own proot/tmux plumbing (§1.49), and
+ *  `config.yaml` from hijacking Linexa's own proot/tmux plumbing, and
  *    a colour hint is not plumbing. An imported image whose tooling misbehaves
  *    on truecolour must be able to override or clear it. The override path is
  *    asserted end-to-end rather than by reading the constant, because a key

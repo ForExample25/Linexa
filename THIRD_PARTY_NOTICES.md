@@ -1,6 +1,6 @@
 # Third-Party Notices and Corresponding Source
 
-**Linexa 0.1.0-beta** (`versionCode` 1)
+**Linexa 0.3.0** (`versionCode` 1003)
 
 Copyright (C) 2026 ForExample25.
 
@@ -209,10 +209,10 @@ available as follows:
   recipes for the pinned versions. The recipes are public at
   <https://github.com/termux/termux-packages/tree/master/packages>.
 - **Linexa's own source** — the repository that contains this file, which is
-  the complete source of the GPL-3.0-or-later application.
+  the complete source of the GPL-3.0-only application.
 
 **Written offer.** Linexa hereby offers, valid for at least three years from
-the date of the 0.1.0-beta release (2026-11-13), to give any third party a
+the date of the 0.3.0 release (2026-12-23), to give any third party a
 complete machine-readable copy of the corresponding source code for the
 GPL- and LGPL-licensed binaries listed above, on a medium customarily used
 for software interchange, for a charge no more than the cost of physically

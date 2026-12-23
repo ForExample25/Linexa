@@ -2,7 +2,7 @@ package com.fem.linexa.domain.resource
 
 /**
  * One point-in-time reading of a **single workspace's** resource usage
- * (UI/UX Phase 5B).
+ * (UI/UX).
  *
  * Every field is nullable, and that is the design rather than laziness: the
  * plan's constraint for this panel is "if a metric cannot reliably be calculated

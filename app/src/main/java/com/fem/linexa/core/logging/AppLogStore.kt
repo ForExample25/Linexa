@@ -3,14 +3,14 @@ package com.fem.linexa.core.logging
 import java.io.File
 
 /**
- * UI/UX Phase 4 — read and clear the app-wide log ([AppLogFiles]).
+ * UI/UX — read and clear the app-wide log ([AppLogFiles]).
  *
- * The log has been written since Phase 0 and read by **nothing**: no viewer, no
- * share, no clear, and it is deliberately not part of diagnostic export (§1.18).
+ * The log has been written since and read by **nothing**: no viewer, no
+ * share, no clear, and it is deliberately not part of diagnostic export.
  * So the app accumulated up to ~1.5 MB of rotating logs that the user could
  * neither see the existence of nor reclaim. This is the missing half.
  *
- * Scope is exactly the app log. A workspace's own `{workspace}/logs/` (§1.53) is
+ * Scope is exactly the app log. A workspace's own `{workspace}/logs/` is
  * *evidence about an install* — it is what the Broken-workspace diagnostics route
  * reads, and it is preserved across failures on purpose — so clearing the app log
  * must not touch it. That is enforced by construction: this only ever visits names

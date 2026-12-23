@@ -1,6 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 import com.fem.linexa.domain.runtime.CommandExecutor
+import com.fem.linexa.domain.runtime.CommandOutcome
 import com.fem.linexa.domain.runtime.CommandResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -11,9 +12,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.92 — Arch Linux package provider, backed by pacman.
+ * Arch Linux package provider, backed by pacman.
  *
- * §1.146 — reworked against real pacman output (Arch Linux ARM, pacman
+ * reworked against real pacman output (Arch Linux ARM, pacman
  * v7.1.0 / libalpm v16.0.1):
  *
  * - Installed: `pacman -Q` for name/version, `pacman -Qi` (batch) for size +
@@ -63,7 +64,7 @@ class PacmanProvider @Inject constructor() : PackageProvider {
             .takeIf { it.exitCode == 0 }
             ?.let { PacmanOutputParser.parseRepoMap(it.output) }
             .orEmpty()
-        // §1.147: `-Qu` is pacman's own upgrade report and exits 1 when there
+        // `-Qu` is pacman's own upgrade report and exits 1 when there
         // is nothing to upgrade, so a non-zero exit is an empty map (no UP
         // actions), not a failure.
         val upgradable = PacmanOutputParser.parseUpgradable(
@@ -82,7 +83,7 @@ class PacmanProvider @Inject constructor() : PackageProvider {
                 // group shows its repository instead (handled by the model).
                 section = groups.firstOrNull(),
                 updateVersion = upgradable[name]?.takeIf { it != version },
-                // §1.147: `base` is the group pacman itself defines as the
+                // `base` is the group pacman itself defines as the
                 // minimal system set, and pacman is in it — removing any of it
                 // breaks the workspace. That membership is pacman's own
                 // declaration, read from `-Qi`, not an app-side list.
@@ -105,7 +106,7 @@ class PacmanProvider @Inject constructor() : PackageProvider {
         if (result.exitCode != 0) {
             return PackageSearchPage(total = 0, packages = emptyList())
         }
-        // F-038 / R-27: page while parsing.
+        // page while parsing.
         val parsed = PacmanOutputParser.parseSearchPage(result.output, offset, limit)
         val page = parsed.packages
         if (page.isEmpty()) return PackageSearchPage(total = parsed.total, packages = page)
@@ -174,10 +175,14 @@ class PacmanProvider @Inject constructor() : PackageProvider {
         val result = runtimeBinder.execCommandStreaming(workspaceId, command) { line ->
             trySend(OperationEvent.Progress(line))
         }
-        if (result.exitCode == 0) {
-            send(OperationEvent.Success(result.output))
-        } else {
-            send(OperationEvent.Failure(messageFor(result, operation), result.output))
+        when (result.outcome) {
+            CommandOutcome.CANCELLED -> send(OperationEvent.Cancelled(result.output))
+            CommandOutcome.TIMED_OUT -> send(OperationEvent.TimedOut(result.output))
+            CommandOutcome.COMPLETED -> if (result.exitCode == 0) {
+                send(OperationEvent.Success(result.output))
+            } else {
+                send(OperationEvent.Failure(messageFor(result, operation), result.output))
+            }
         }
         close()
     }.flowOn(Dispatchers.IO)

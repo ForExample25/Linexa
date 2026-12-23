@@ -1455,7 +1455,7 @@ public final class TerminalView extends View {
                     mCursorVisible = !mCursorVisible;
                     //mClient.logVerbose(LOG_TAG, "Toggling cursor blink state to " + mCursorVisible);
                     mEmulator.setCursorBlinkState(mCursorVisible);
-                    // LINEXA-PERF-004: a blink changes exactly one cell, so
+                    // a blink changes exactly one cell, so
                     // invalidate that cell instead of the whole (full-screen)
                     // view. The geometry mirrors TerminalRenderer.render():
                     // row y grows from mFontLineSpacingAndAscent by one
@@ -1603,7 +1603,7 @@ public final class TerminalView extends View {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
 
-        // LINEXA-PERF-004: a detached view must never keep its blink callback
+        // a detached view must never keep its blink callback
         // posted — the runnable would keep waking the main Looper (and redraw
         // an unattached view) for as long as the process lives.
         stopTerminalCursorBlinker();

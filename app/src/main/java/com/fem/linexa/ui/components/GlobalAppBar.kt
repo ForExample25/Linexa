@@ -2,7 +2,6 @@ package com.fem.linexa.ui.components
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -11,9 +10,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.fem.linexa.R
+import com.fem.linexa.ui.theme.haven.HavenTheme
+import com.fem.linexa.ui.theme.haven.HavenType
 
 /**
- * § global-bar pass: ONE app bar structure for the whole app.
+ *  pass: ONE app bar structure for the whole app.
  *
  * Every screen renders through [AppScaffold] with a [GlobalAppBarState] that
  * describes what the bar shows in *that context* — title, back button,
@@ -30,7 +31,7 @@ data class GlobalAppBarState(
     val navigationContentDescription: String? = null,
     val onNavigationClick: (() -> Unit)? = null,
     /**
-     * §1.133: an arbitrary composable for the leading slot, used *instead of*
+     * an arbitrary composable for the leading slot, used *instead of*
      * [navigationIconRes] when non-null.
      *
      * It exists because the workspace bar's leading slot now holds the
@@ -76,8 +77,8 @@ fun GlobalAppBar(
         onNavigationClick = state.onNavigationClick,
         navigationContent = state.navigationContent,
         actions = state.actions,
-        containerColor = state.containerColor ?: MaterialTheme.colorScheme.background,
-        titleColor = state.titleColor ?: MaterialTheme.colorScheme.onSurface,
+        containerColor = state.containerColor ?: HavenTheme.colors.bg,
+        titleColor = state.titleColor ?: HavenTheme.colors.text,
         titleStyle = state.titleStyle
     )
 }
@@ -104,7 +105,7 @@ fun AppScaffold(
         bottomBar = bottomBar,
         snackbarHost = snackbarHost,
         floatingActionButton = floatingActionButton,
-        containerColor = containerColor ?: MaterialTheme.colorScheme.background,
+        containerColor = containerColor ?: HavenTheme.colors.bg,
         content = content
     )
 }
@@ -117,7 +118,7 @@ fun AppScaffold(
  * [terminalSelected]/[desktopSelected] mark which of those the current surface
  * is, so the active one reads with the primary accent.
  *
- * §1.133 — this now takes a [WorkspaceChromeState]-shaped set of parameters
+ * this now takes a [WorkspaceChromeState]-shaped set of parameters
  * rather than a handful of booleans each caller assembles, and the two additions
  * are what make the terminal overlay possible:
  *
@@ -143,13 +144,13 @@ fun workspaceAppBarState(
     terminalSelected: Boolean = false,
     desktopSelected: Boolean = false,
     sessionOverviewSelected: Boolean = false,
-    // §1.104: the Workspace main screen drops the leading back arrow — leaving
+    // the Workspace main screen drops the leading back arrow — leaving
     // the workspace is now gated by the system-back exit confirmation
     // (WorkspaceNavGraph), so a one-tap top-bar back button is removed there.
-    // §1.133: while an overlay is open the arrow returns, and it dismisses
+    // while an overlay is open the arrow returns, and it dismisses
     // exactly ONE layer (overview → terminal → workspace) rather than exiting.
     showBackIcon: Boolean = true,
-    // §1.133: what the leading arrow *does*, for a screen reader. It defaults to
+    // what the leading arrow *does*, for a screen reader. It defaults to
     // "Back to Home" for the surfaces where that is true (Desktop pops out of the
     // workspace's inner graph), but an overlay's arrow dismisses one layer and
     // stays in the workspace, so it must be able to say so.
@@ -162,9 +163,9 @@ fun workspaceAppBarState(
 ): GlobalAppBarState = GlobalAppBarState(
     title = workspaceName,
     subtitle = subtitle,
-    // §1.104: the Workspace bar presents the session as the top-level surface —
+    // the Workspace bar presents the session as the top-level surface
     // title is larger and bold. The default titleMedium is used everywhere else.
-    titleStyle = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+    titleStyle = HavenType.titleLg.copy(fontWeight = FontWeight.Bold),
     navigationIconRes = if (showBackIcon && leadingContent == null) {
         R.drawable.ic_custom_arrow_back
     } else {
@@ -183,7 +184,7 @@ fun workspaceAppBarState(
             )
         )
         if (onOpenSessionOverview != null) {
-            // §1.133: takes the Desktop action's slot while a terminal surface
+            // takes the Desktop action's slot while a terminal surface
             // is on top — replace, don't add.
             add(
                 TopBarAction(

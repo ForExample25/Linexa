@@ -1,5 +1,6 @@
 package com.fem.linexa.service.runtime.features
 
+import com.fem.linexa.domain.packagemanager.PackageManagerDetector
 import com.fem.linexa.domain.runtime.CommandResult
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -41,6 +42,36 @@ class DesktopInstallationServiceTest {
         )
         assertEquals(DesktopInstallationService.Result.Installed("usr/bin/startxfce4"), result)
         assertEquals(listOf(DesktopPreset.installCommand(DesktopPreset.XFCE, "apt")), seen)
+    }
+
+    /**
+     * package-manager resolution goes through the canonical
+     * [PackageManagerDetector], so a rootfs shipping two managers resolves to
+     * the distro's own one (os-release), not to probe order.
+     */
+    @Test
+    fun `a rootfs with two package managers is resolved by os-release not probe order`() = runTest {
+        val root = tmp.newFolder()
+        val probed = mutableListOf<String>()
+        val streamed = mutableListOf<String>()
+        val result = DesktopInstallationService().install(
+            "ws", DesktopPreset.XFCE, root,
+            exec = { cmd ->
+                probed += cmd
+                when (cmd) {
+                    PackageManagerDetector.PROBE_COMMAND -> CommandResult(0, "/usr/bin/apt-get\n/usr/bin/dnf\n")
+                    PackageManagerDetector.OS_RELEASE_COMMAND -> CommandResult(0, "ID=fedora\n")
+                    else -> CommandResult(1, "")
+                }
+            },
+            execStreaming = { cmd, _ -> streamed += cmd; createLauncher(root); CommandResult(0, "") }
+        )
+        assertEquals(DesktopInstallationService.Result.Installed("usr/bin/startxfce4"), result)
+        assertEquals(
+            listOf(PackageManagerDetector.PROBE_COMMAND, PackageManagerDetector.OS_RELEASE_COMMAND),
+            probed
+        )
+        assertEquals(listOf(DesktopPreset.installCommand(DesktopPreset.XFCE, "dnf")), streamed)
     }
 
     @Test

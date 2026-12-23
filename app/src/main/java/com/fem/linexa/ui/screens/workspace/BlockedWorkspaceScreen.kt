@@ -5,7 +5,7 @@ import com.fem.linexa.data.Workspace
 import com.fem.linexa.domain.workspace.WorkspaceReadiness
 
 /**
- * §1.53: Error/diagnostic report screen — delegates to DiagnosticViewerScreen.
+ * Error/diagnostic report screen — delegates to DiagnosticViewerScreen.
  *
  * This is the routing layer that decides what to show based on readiness:
  * - Installing → progress bar (in DiagnosticViewerScreen)
@@ -13,7 +13,7 @@ import com.fem.linexa.domain.workspace.WorkspaceReadiness
  * - Blocked → full diagnostic viewer (in DiagnosticViewerScreen)
  * - Ready → unreachable (never rendered here)
  *
- * §1.52 diagnostics are fully preserved — DiagnosticViewerScreen only adds
+ *  diagnostics are fully preserved — DiagnosticViewerScreen only adds
  * presentation and export capabilities. Every existing diagnostic section
  * remains intact.
  */

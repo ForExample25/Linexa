@@ -6,7 +6,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
 /**
- * §1.113 — a recording [AudioSink] for the JVM tests.
+ * a recording [AudioSink] for the JVM tests.
  *
  * Lives next to [RecordingGuestFeatureHost]/[RecordingHostClipboard] for the same
  * reason: it fakes a *seam* of the feature layer (the Android playback half), so
@@ -44,7 +44,7 @@ open class RecordingAudioSink(
     val closedCount: Int get() = synchronized(streams) { streams.count { it.closed } }
 }
 
-/** §1.113 — one recorded playback stream. */
+/** one recorded playback stream. */
 class RecordingAudioStream : AudioStream {
 
     private val buffer = java.io.ByteArrayOutputStream()
@@ -69,7 +69,7 @@ class RecordingAudioStream : AudioStream {
 }
 
 /**
- * §1.113 — a scripted [AudioSource].
+ * a scripted [AudioSource].
  *
  * A FIFO's defining behavior is that [open] **blocks** until a writer appears and
  * that the returned stream ends when that writer closes — which a temp file cannot

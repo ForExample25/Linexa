@@ -7,15 +7,15 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.100 / §P0 — structural source-invariant test pinning the clarified
+ *  / — structural source-invariant test pinning the clarified
  * Workspace lifecycle contract:
  *
  *   "Workspace lifecycle is controlled only by entering/leaving the Workspace
  *    and by the FGS notification's Stop action. There is NO Start/Stop/
  *    Restart control inside the Workspace UI."
  *
- * The §1.32 `SettingsTab` "Session" group (Start/Stop/Restart) was removed in
- * §P0. This test reads the *source* of the UI + runtime wiring and asserts the
+ * The `SettingsTab` "Session" group (Start/Stop/Restart) was removed in
+ *  This test reads the *source* of the UI + runtime wiring and asserts the
  * invariant structurally, so a future reintroduction fails the build on the
  * JVM even if no UI test ever renders the tab.
  *
@@ -65,12 +65,12 @@ class LifecycleConformanceSourceTest {
     @Test
     fun settingsTabHasNoSessionGroup() {
         val src = source("src/main/java/com/fem/linexa/ui/screens/workspace/HavenWorkspaceSettingsTab.kt")
-        // The §1.32 group was `SettingsGroup(title = stringResource(R.string.settings_session))`.
+        // The group was `SettingsGroup(title = stringResource(R.string.settings_session))`.
         assertFalse(
             "HavenWorkspaceSettingsTab must not reference the settings_session group title",
             src.contains("settings_session")
         )
-        // The §1.32 group title was `stringResource(R.string.settings_session)`.
+        // The group title was `stringResource(R.string.settings_session)`.
         // A *literal* `SettingsGroup(title = "Session")` is just as forbidden —
         // match the composable call shape, not prose comments.
         assertFalse(
@@ -150,7 +150,7 @@ class LifecycleConformanceSourceTest {
 
     @Test
     fun enterLeaveLifecycleStillIntact() {
-        // Entering the workspace must still start the runtime (§1.2).
+        // Entering the workspace must still start the runtime.
         val vm = source("src/main/java/com/fem/linexa/service/runtime/RuntimeViewModel.kt")
         assertTrue(
             "RuntimeViewModel must still expose startWorkspace (enter path)",
@@ -186,11 +186,11 @@ class LifecycleConformanceSourceTest {
         )
     }
 
-    // ── Transformation spec §9/§10: UI destruction ≠ runtime termination ──
+    // ── Transformation spec: UI destruction ≠ runtime termination ──
 
     @Test
     fun leavingTheGraphMustNotStopTheRuntime() {
-        // §9: the runtime continues when the user backs out of the workspace;
+        // the runtime continues when the user backs out of the workspace;
         // explicit stop lives in the leave-dialog's "Stop workspace" choice,
         // the FGS notification Stop action, and workspace deletion.
         val vm = source("src/main/java/com/fem/linexa/service/runtime/RuntimeViewModel.kt")

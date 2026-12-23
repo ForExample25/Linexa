@@ -1,6 +1,9 @@
 package com.fem.linexa.domain.launcher
 
 import com.fem.linexa.service.commands.QuickActionKind
+import com.fem.linexa.service.commands.QuickAppKind
+import com.fem.linexa.service.commands.QuickAppRequirement
+import com.fem.linexa.service.commands.QuickCommandMeta
 import com.fem.linexa.service.commands.QuickCommandNode
 import com.fem.linexa.service.commands.QuickNodeType
 import org.junit.Assert.assertEquals
@@ -44,6 +47,10 @@ class LauncherAppTest {
         val apps = LauncherApps.fromCatalog(tree)
         assertEquals("Langs", apps[0].category)
         assertEquals("Dev", apps[1].category)
+        // the stable key follows the same winner — the group inside a
+        // category is the more specific label, so its id is the translation key.
+        assertEquals("langs", apps[0].categoryId)
+        assertEquals("dev", apps[1].categoryId)
     }
 
     @Test
@@ -103,5 +110,147 @@ class LauncherAppTest {
     fun `remove commands are not mined for verification`() {
         val pkgs = InstallCommandParser.packagesOf("apt-get autoremove --purge -y python3")
         assertTrue(pkgs.isEmpty())
+    }
+
+    @Test
+    fun `option values are skipped so the package after them is mined`() {
+        // EX-2026-12-14-1: jammy's Firefox command puts the PPA release between
+        // -t and the package. The release is not a package name, and treating
+        // it as one ended the scan before firefox-esr was seen.
+        assertEquals(
+            listOf("firefox-esr"),
+            InstallCommandParser.packagesOf(
+                "apt-get install -y -t 'o=LP-PPA-mozillateam' firefox-esr"
+            )
+        )
+        // -o takes a value; the value starts with a dash and is not a package.
+        assertEquals(
+            listOf("curl"),
+            InstallCommandParser.packagesOf(
+                "apt-get install -y -o Dpkg::Options::=--force-confnew curl"
+            )
+        )
+        // --opt=value needs no separate skip; the flag itself is skipped.
+        assertEquals(
+            listOf("vim"),
+            InstallCommandParser.packagesOf(
+                "apt-get install -y --target-release=jammy-backports vim"
+            )
+        )
+        assertEquals(
+            listOf("git"),
+            InstallCommandParser.packagesOf("apt-get install -y -c /tmp/apt.conf git")
+        )
+    }
+
+    @Test
+    fun `jammy firefox verifies only the app package not its prerequisite`() {
+        val command =
+            "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y " +
+                "software-properties-common && add-apt-repository -y ppa:mozillateam/ppa && " +
+                "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y " +
+                "-t 'o=LP-PPA-mozillateam' firefox-esr"
+
+        assertEquals(
+            listOf("firefox-esr"),
+            InstallCommandParser.verificationPackagesOf(command)
+        )
+        assertEquals(
+            "the install-time view still includes the prerequisite",
+            listOf("software-properties-common", "firefox-esr"),
+            InstallCommandParser.packagesOf(command)
+        )
+    }
+
+    @Test
+    fun `launcher verification packages come from the last install segment`() {
+        val command =
+            "apt-get install -y software-properties-common && " +
+                "apt-get install -y -t 'o=LP-PPA-mozillateam' firefox-esr"
+        val app = LauncherApps.fromCatalog(listOf(
+            app("firefox-esr", listOf(
+                action("firefox-esr-install", QuickActionKind.INSTALL, command)
+            ))
+        )).single()
+
+        assertEquals(listOf("firefox-esr"), app.verificationPackages)
+    }
+
+    @Test
+    fun `catalog prerequisites are carried verbatim and default empty`() {
+        val withPrerequisites = QuickCommandNode(
+            id = "claude",
+            name = "Claude",
+            type = QuickNodeType.APPLICATION,
+            children = listOf(
+                action("claude-install", QuickActionKind.INSTALL, "npm install -g @anthropic-ai/claude-code")
+            ),
+            prerequisites = listOf("nodejs>=18", "npm")
+        )
+        assertEquals(
+            listOf("nodejs>=18", "npm"),
+            LauncherApps.fromCatalog(listOf(withPrerequisites)).single().prerequisites
+        )
+
+        val without = app(
+            "plain",
+            listOf(action("plain-install", QuickActionKind.INSTALL, "apt-get install -y plain"))
+        )
+        assertTrue(LauncherApps.fromCatalog(listOf(without)).single().prerequisites.isEmpty())
+    }
+
+    @Test
+    fun `update action supplies the update command and defaults to null`() {
+        val withUpdate = LauncherApps.fromCatalog(listOf(
+            app("claude", listOf(
+                action("claude-launch", QuickActionKind.LAUNCH, "claude"),
+                action("claude-install", QuickActionKind.INSTALL, "npm install -g @anthropic-ai/claude-code"),
+                action("claude-update", QuickActionKind.UPDATE, "npm install -g @anthropic-ai/claude-code@latest"),
+                action("claude-remove", QuickActionKind.REMOVE, "npm uninstall -g @anthropic-ai/claude-code")
+            ))
+        )).single()
+        assertEquals(
+            "npm install -g @anthropic-ai/claude-code@latest",
+            withUpdate.updateCommand
+        )
+
+        val without = LauncherApps.fromCatalog(listOf(
+            app("plain", listOf(action("plain-install", QuickActionKind.INSTALL, "apt-get install -y plain")))
+        )).single()
+        assertNull("an app without an update action must not invent one", without.updateCommand)
+    }
+
+    @Test
+    fun `update commands are not mined for verification packages`() {
+        // The update command in the fixture installs the same npm package; a
+        // mistaken fallback to it must not change the verification packages.
+        val pkgs = InstallCommandParser.packagesOf("npm install -g @anthropic-ai/claude-code@latest")
+        assertTrue("npm is not a package-manager install the parser knows", pkgs.isEmpty())
+    }
+
+    @Test
+    fun `catalog metadata is carried verbatim and v1 entries stay null`() {
+        val meta = QuickCommandMeta(
+            kind = QuickAppKind.CLI,
+            publisher = "Anthropic",
+            sizeEstimateMb = 12.5,
+            requires = listOf(QuickAppRequirement.NETWORK)
+        )
+        val withMeta = QuickCommandNode(
+            id = "claude",
+            name = "Claude",
+            type = QuickNodeType.APPLICATION,
+            children = listOf(
+                action("claude-install", QuickActionKind.INSTALL, "apt-get install -y claude")
+            ),
+            meta = meta
+        )
+        assertEquals(meta, LauncherApps.fromCatalog(listOf(withMeta)).single().meta)
+
+        val v1 = app(
+            "plain",
+            listOf(action("plain-install", QuickActionKind.INSTALL, "apt-get install -y plain"))
+        )
+        assertNull(LauncherApps.fromCatalog(listOf(v1)).single().meta)
     }
 }

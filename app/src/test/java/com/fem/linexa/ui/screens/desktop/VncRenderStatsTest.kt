@@ -8,17 +8,17 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.153 — JVM tests for [VncRenderStats].
+ * JVM tests for [VncRenderStats].
  *
  * Instrumentation is worth testing for one specific reason: a counter that is
- * silently wrong is worse than no counter, because the audit's §16 recommendations
+ * silently wrong is worse than no counter, because the audit's recommendations
  * are meant to be judged by these numbers. A mean that divides by the wrong count,
  * or a fraction that saturates at 1.0 for the wrong reason, would make a
  * pessimisation look like an improvement — and unlike a rendering defect there is
  * nothing on screen to contradict it.
  *
- * The gate is asserted too. Capture is off in a fresh process (Phase 7's fail-closed
- * default), and "the counters run anyway" is exactly the condition Phase 7 exists to
+ * The gate is asserted too. Capture is off in a fresh process ('s fail-closed
+ * default), and "the counters run anyway" is exactly the condition exists to
  * forbid — silent background work with the user's switch off.
  */
 class VncRenderStatsTest {
@@ -59,9 +59,9 @@ class VncRenderStatsTest {
 
     @Test
     fun captureIsOffByDefaultInAFreshProcess() {
-        // Phase 7's fail-closed default, restated here because this class is on the
+        // 's fail-closed default, restated here because this class is on the
         // frame path: if it ever ran unconditionally it would be a new instance of the
-        // cost the §1.153 audit was investigating.
+        // cost the audit was investigating.
         assertEquals(false, DebugCapture.DEFAULT_ENABLED)
     }
 
@@ -138,7 +138,7 @@ class VncRenderStatsTest {
     @Test
     fun aFullFrameUploadIsCountedSeparately() {
         // The mean can sit at a comfortable 0.3 while every third upload is a full
-        // framebuffer copy, which is the §7.2 degradation the audit predicts.
+        // framebuffer copy, which is the degradation the audit predicts.
         val stats = stats()
         stats.recordUpload(pixels = 1000L, total = 1000L)
         stats.recordUpload(pixels = 10L, total = 1000L)
@@ -150,7 +150,7 @@ class VncRenderStatsTest {
     @Test
     fun anUploadLargerThanTheFrameStillCountsAsFullAndNotAsMoreThanOne() {
         // The copied region is the published one union'd with the back buffer's debt
-        // (§1.150), so it is bounded by the framebuffer — but a fraction above 1.0
+        // , so it is bounded by the framebuffer — but a fraction above 1.0
         // would be nonsense to read, and clamping is cheaper than arguing about it.
         val stats = stats()
         stats.recordUpload(pixels = 2000L, total = 1000L)
@@ -192,10 +192,10 @@ class VncRenderStatsTest {
 
     @Test
     fun aStaleRateAndAFullFrameRateAreReadableTogether() {
-        // The §7.2 mechanism is not "acks are stale" and not "uploads are full" — it
+        // The mechanism is not "acks are stale" and not "uploads are full" — it
         // is both at once, and either alone is benign. A snapshot that could not show
         // them consistently would leave the mechanism unfalsifiable, which is the
-        // state §1.153 exists to end.
+        // state exists to end.
         val stats = stats()
         repeat(10) {
             stats.recordAcknowledge(applied = false)

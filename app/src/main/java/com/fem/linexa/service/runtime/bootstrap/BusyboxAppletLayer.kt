@@ -7,19 +7,19 @@ import java.nio.file.LinkOption
 import java.nio.file.Paths
 
 /**
- * §1.57: Explicit BusyBox applet compatibility layer.
+ * Explicit BusyBox applet compatibility layer.
  *
  * tiny_container's bin dir exposes busybox applet symlinks (its termux
  * package runs `busybox --install`); Linexa originally relied on the same
  * mechanism via [BootstrapManager]'s `installBusyboxApplets()`, but
  * `busybox --install -s` is non-fatal by design and can silently produce
  * NOTHING on device — the observed failure: `Cannot run program
- * ".../bootstrap/bin/sed": error=2 No such file or directory` (§1.57).
+ * ".../bootstrap/bin/sed": error=2 No such file or directory`.
  *
  * This layer creates the REQUIRED applet symlinks directly
  * (`binDir/<applet> -> busybox`, a relative target resolved at execve
  * time through `binDir/busybox` → `applib/lib__bin__busybox__.so` →
- * nativeLibraryDir, the §1.45 chain), idempotently, and repairs stale
+ * nativeLibraryDir, the chain), idempotently, and repairs stale
  * real files and dangling/wrong links left by earlier layouts.
  *
  * Pure java.io/java.nio — no Android APIs — so the entire layer is
@@ -30,14 +30,14 @@ import java.nio.file.Paths
 object BusyboxAppletLayer {
 
     /**
-     * §1.57: Applets the app itself executes through `binDir`. The §1.56
+     * Applets the app itself executes through `binDir`. The
      * fixup instrumentation found `binDir/sed` missing (error=2 ENOENT);
      * `id` is required by `StagedRootFsInstaller.runRootfsFixups`
      * (`id -un/-u/-g/-Gn/-G`) and was added to the requested set for that
      * reason — same busybox applet mechanism, and tiny_container executes
      * the identical `id` applet from its bin dir.
      *
-     * §1.66: `ls`, `clear`, `whoami` added for the Management Terminal —
+     * `ls`, `clear`, `whoami` added for the Management Terminal
      * its host `/system/bin/sh` (mksh) has none of these as builtins and
      * its PATH starts with binDir, so the commands were `not found` when
      * the (silently-failing) `busybox --install -s` produced no links.
@@ -51,7 +51,7 @@ object BusyboxAppletLayer {
      * vendored binary (`BIN_ALIASES`), but `gzip`/`xz` existed only as a
      * side effect of `busybox --install -s` — the very mechanism this
      * layer exists to replace, because it silently produces nothing on
-     * device (§1.57). Without them `RootfsExtractor` fails with `tar:
+     * device. Without them `RootfsExtractor` fails with `tar:
      * gzip: Cannot exec: No such file or directory`, and every distro in
      * `DistroManifest` ships `.tar.gz` or `.tar.xz` — none ship
      * `.tar.zst`. Both applets are compiled into the termux busybox
@@ -72,7 +72,7 @@ object BusyboxAppletLayer {
      */
     val TAR_DECOMPRESSION_APPLETS: List<String> = listOf("gzip", "xz")
 
-    /** §1.57: what one [installAppletLinks] pass did. */
+    /** what one [installAppletLinks] pass did. */
     data class InstallResult(
         val created: List<String>,
         val repaired: List<String>,
@@ -88,7 +88,7 @@ object BusyboxAppletLayer {
     }
 
     /**
-     * §1.57: Ensure every [REQUIRED_APPLETS] entry in [binDir] is a
+     * Ensure every [REQUIRED_APPLETS] entry in [binDir] is a
      * symlink to [busyboxName] (relative — resolves within binDir, so it
      * keeps working if the app's filesDir moves between app updates).
      * Idempotent: an existing valid link is kept; a stale real file or a
@@ -134,7 +134,7 @@ object BusyboxAppletLayer {
     }
 
     /**
-     * §1.57: per-required-applet diagnostic lines: existence (NOFOLLOW —
+     * per-required-applet diagnostic lines: existence (NOFOLLOW
      * a dangling link still shows as present), symlink target, validity
      * (points to [busyboxName]), the resolved real path through the whole
      * chain, and canExecute. Never throws.

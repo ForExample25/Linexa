@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
  * using for the networks the device is actually on
  * ([ConnectivityManager.getAllNetworks] → [LinkProperties.dnsServers]).
  *
- * Transformation spec §19/§20: this is what `DnsMode.SYSTEM` means — the
+ * Transformation spec: this is what `DnsMode.SYSTEM` means — the
  * host's live resolver topology (VPN DNS, Private DNS, carrier DNS), read at
  * provision time, never a compiled-in constant. Validation happens on the
  * consumer side (the same IP-literal gate every DNS write already passes);

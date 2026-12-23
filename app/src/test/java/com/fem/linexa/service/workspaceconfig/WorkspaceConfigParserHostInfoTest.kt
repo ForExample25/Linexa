@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * `linexa.host_info` parsing: the §15 selection surface must be strict —
+ * `linexa.host_info` parsing: the selection surface must be strict
  * malformed structure fails import exactly like every other config block,
  * and unknown KEY NAMES fail loudly instead of silently thinning what a
  * rootfs receives forever.

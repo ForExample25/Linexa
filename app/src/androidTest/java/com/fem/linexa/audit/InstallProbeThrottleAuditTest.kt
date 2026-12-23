@@ -13,6 +13,7 @@ import com.fem.linexa.domain.runtime.RuntimeState
 import com.fem.linexa.service.commands.QuickCommandsResolver
 import com.fem.linexa.service.installer.AppInstallCoordinator
 import com.fem.linexa.service.installer.AppInstallProbe
+import com.fem.linexa.service.installer.AppPendingMarkerStore
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.RuntimeService
 import com.fem.linexa.ui.screens.workspace.AppInstallTracker
@@ -35,7 +36,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * DRA-004 closure: device-verifies the install-state probe scheduler against
+ * device-verifies the install-state probe scheduler against
  * the REAL guest package manager, without UI automation.
  *
  * Asserts:
@@ -57,6 +58,7 @@ class InstallProbeThrottleAuditTest {
     interface AuditEntryPoint {
         fun installCoordinator(): AppInstallCoordinator
         fun installProbe(): AppInstallProbe
+        fun pendingMarkerStore(): AppPendingMarkerStore
         fun quickCommandsResolver(): QuickCommandsResolver
     }
 
@@ -81,7 +83,7 @@ class InstallProbeThrottleAuditTest {
             awaitWorkspaceRunning(binder, workspaceId)
         }
 
-        val tracker = AppInstallTracker(ep.installCoordinator(), ep.installProbe())
+        val tracker = AppInstallTracker(ep.installCoordinator(), ep.installProbe(), ep.pendingMarkerStore())
         try {
             tracker.attach(workspaceId, binder)
             tracker.setApps(apps)

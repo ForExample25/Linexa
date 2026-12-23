@@ -13,6 +13,7 @@ import com.fem.linexa.core.i18n.linexaQuantityString
 import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.data.resource.HostProcessScanner
 import com.fem.linexa.data.resource.HostResourceSampler
+import com.fem.linexa.domain.process.OperationRegistry
 import com.fem.linexa.domain.resource.HostProcessSample
 import com.fem.linexa.domain.resource.HostProcessSnapshot
 import com.fem.linexa.domain.resource.ResourceMonitor
@@ -76,7 +77,7 @@ import javax.inject.Inject
  * at all when nothing is running. A tick is idempotent: it overwrites readings,
  * it never appends sessions or processes, so refreshing cannot duplicate rows.
  *
- * **PERF-003 (performance remediation 2026-11-23):** the bind is gated on an
+ * ** (performance remediation 2026-11-23):** the bind is gated on an
  * actual session. `start()` used to `startService(RuntimeService)` as well as
  * bind, so merely opening this tab created the service and left it *started*
  * (`startRequested=true`) with no workspace running — and its `onCreate`
@@ -93,8 +94,27 @@ class ActivityViewModel @Inject constructor(
     private val hostScanner: HostProcessScanner,
     private val resourceMonitor: ResourceMonitor,
     private val workspaceRepository: WorkspaceRepository,
-    private val sessionManager: SessionManager
+    private val sessionManager: SessionManager,
+    /**
+     * The same process registry the install/download/package owners publish
+     * into. The Activity tab observes it; it never owns an operation.
+     */
+    private val operationRegistry: OperationRegistry
 ) : AndroidViewModel(application) {
+
+    /** Live operations, newest owner first. */
+    val operations: StateFlow<List<OperationRegistry.OperationSnapshot>> = operationRegistry.active
+
+    /** Bounded recent terminal operations (newest first). */
+    val operationHistory: StateFlow<List<OperationRegistry.OperationSnapshot>> =
+        operationRegistry.history
+
+    /** Routes a safe cancellation request to the operation's real owner. */
+    fun cancelOperation(operationId: String): Boolean =
+        operationRegistry.requestCancel(operationId)
+
+    fun dismissHistory(operationId: String) =
+        operationRegistry.dismissHistory(operationId)
 
     /** Whether a figure is present, still being measured, or cannot be measured here. */
     enum class Availability { AVAILABLE, MEASURING, UNAVAILABLE }
@@ -199,7 +219,7 @@ class ActivityViewModel @Inject constructor(
 
     /**
      * Whether the process section is expanded on screen. Collapsed is the
-     * default and composes no rows, so PERF-006 skips the `smaps_rollup`
+     * default and composes no rows, so skips the `smaps_rollup`
      * page-table walk until the user actually opens the section.
      */
     private var hostProcessesExpanded = false
@@ -218,7 +238,7 @@ class ActivityViewModel @Inject constructor(
     /**
      * The two collectors opened by [connection]'s `onServiceConnected`.
      *
-     * PERF-003: because the bind is now session-gated, a bind/unbind cycle can
+     * because the bind is now session-gated, a bind/unbind cycle can
      * happen every time the screen is backgrounded while a workspace runs.
      * These collectors must die with the connection — left in
      * `viewModelScope` they would accumulate, one pair per cycle, each
@@ -318,7 +338,7 @@ class ActivityViewModel @Inject constructor(
     /**
      * Stop sampling and detach (screen left the foreground).
      *
-     * PERF-003: the bind is now session-gated, so leaving it in place while the
+     * the bind is now session-gated, so leaving it in place while the
      * tab is off-screen would keep a connection — and, with it, a live service
      * reference and two collectors — alive for a screen nobody is looking at.
      * `onServiceConnected` re-establishes everything on the next [start].
@@ -344,7 +364,7 @@ class ActivityViewModel @Inject constructor(
     /**
      * The process section's expansion, reported by the screen.
      *
-     * PERF-006: collapsed composes no rows at all, so collecting PSS for them
+     * collapsed composes no rows at all, so collecting PSS for them
      * was a page-table walk per readable process for figures nobody saw. The
      * next scheduled tick includes PSS once this is true; rows rendered in the
      * meantime carry the status-derived RSS with `memoryIsProportional=false`,
@@ -382,7 +402,7 @@ class ActivityViewModel @Inject constructor(
         val intent = Intent(context, RuntimeService::class.java)
         try {
             // BIND_AUTO_CREATE alone cannot make an idle service outlive the
-            // connection, and it never sets startRequested — the leak PERF-003
+            // connection, and it never sets startRequested — the leak
             // fixed was the explicit startService, not this call.
             bindRequested = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
         } catch (_: Exception) {
@@ -565,7 +585,7 @@ class ActivityViewModel @Inject constructor(
      * aggregator dedupes by pid.
      */
     private fun rootPidsOf(workspaceId: String): List<Int> {
-        val workspacePid = (workspaceStates[workspaceId] as? RuntimeState.Running)?.pid
+        val workspacePid = (workspaceStates[workspaceId] as? RuntimeState.Running)?.processId
         val terminalPids = terminalRecords[workspaceId].orEmpty().values
             .filter { it.state is TerminalState.Running || it.state is TerminalState.Starting }
             .mapNotNull { runCatching { it.ptySession.pid }.getOrNull() }
@@ -674,7 +694,7 @@ class ActivityViewModel @Inject constructor(
     }
 
     companion object {
-        /** 2 s — Phase 08 (OPT-PERF-004): the one shared [ProcessPolling] constant. */
+        /** 2 s —: the one shared [ProcessPolling] constant. */
         const val POLL_INTERVAL_MS = ProcessPolling.INTERVAL_MS
 
         fun formatDuration(duration: Duration): String {

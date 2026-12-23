@@ -39,6 +39,68 @@ object FileTypes {
         "gitignore", "dockerfile", "makefile", "profile", "bashrc", "zshrc", "vimrc", "htaccess"
     )
 
+    /** How a file can be previewed without risking a binary/text mismatch. */
+    enum class PreviewKind { TEXT, IMAGE, VIDEO, AUDIO, ARCHIVE, DOCUMENT, BINARY }
+
+    private val IMAGE_EXTENSIONS = setOf(
+        "png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "heif", "avif",
+        "ico", "tif", "tiff"
+    )
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp", "ogv", "ts"
+    )
+    private val AUDIO_EXTENSIONS = setOf(
+        "mp3", "wav", "flac", "aac", "ogg", "oga", "opus", "m4a", "amr", "mid", "midi"
+    )
+    private val ARCHIVE_EXTENSIONS = setOf(
+        "zip", "tar", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar", "iso",
+        "img", "deb", "rpm", "apk", "jar", "whl"
+    )
+    private val DOCUMENT_EXTENSIONS = setOf(
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
+        "odp", "epub", "mobi", "rtf"
+    )
+
+    /**
+     * Chooses the preview pipeline for [fileName] before any bytes are read.
+     *
+     * This is the fix for the old behavior where every non-editable file was
+     * read through a String API and rendered as text: a PNG, a ZIP or an ELF
+     * binary produced either mojibake or a crash. `BINARY` is the honest
+     * default for an unknown extension.
+     */
+    fun previewKind(fileName: String): PreviewKind {
+        val name = fileName.substringAfterLast('/').lowercase()
+        val extension = name.substringAfterLast('.', missingDelimiterValue = "")
+        return when {
+            isEditable(name) -> PreviewKind.TEXT
+            extension in IMAGE_EXTENSIONS -> PreviewKind.IMAGE
+            extension in VIDEO_EXTENSIONS -> PreviewKind.VIDEO
+            extension in AUDIO_EXTENSIONS -> PreviewKind.AUDIO
+            extension in ARCHIVE_EXTENSIONS -> PreviewKind.ARCHIVE
+            extension in DOCUMENT_EXTENSIONS -> PreviewKind.DOCUMENT
+            else -> PreviewKind.BINARY
+        }
+    }
+
+    /**
+     * A row icon that communicates the file type at a glance. Only icons the
+     * Haven kit already ships are used, so the list stays visually consistent
+     * with the rest of the app instead of introducing an icon pack.
+     */
+    fun iconFor(fileName: String, isDirectory: Boolean): Int {
+        if (isDirectory) return R.drawable.ic_haven_folder
+        return when (previewKind(fileName)) {
+            PreviewKind.IMAGE -> R.drawable.ic_haven_grid
+            PreviewKind.VIDEO -> R.drawable.ic_haven_play
+            PreviewKind.AUDIO -> R.drawable.ic_haven_audio
+            PreviewKind.ARCHIVE -> R.drawable.ic_haven_box
+            PreviewKind.DOCUMENT -> R.drawable.ic_haven_file
+            PreviewKind.TEXT -> R.drawable.ic_haven_file
+            PreviewKind.BINARY -> R.drawable.ic_haven_ext
+        }
+    }
+
     /** Whether the built-in editor should open [fileName]. */
     fun isEditable(fileName: String): Boolean {
         val name = fileName.substringAfterLast('/').lowercase()

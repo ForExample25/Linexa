@@ -4,7 +4,7 @@ import android.view.KeyEvent
 
 /**
  * Maps Android [KeyEvent.keyCode]s to X11 keysyms for the RFB/VNC client
- * (§1.79, Phase 4 Path B).
+ * (Path B).
  *
  * Previous behavior passed the Android keycode straight through as the RFB
  * keysym field, which only coincidentally matched the X keysym for A–Z
@@ -136,7 +136,7 @@ object XKeysyms {
     }
 
     /**
-     * §1.125 — the keysym for a **typed character**, as opposed to a physical key.
+     * the keysym for a **typed character**, as opposed to a physical key.
      *
      * [androidKeysym] deliberately maps the *unshifted base* key and lets the X
      * server apply modifiers, which is right for a hardware keyboard: the device

@@ -1,7 +1,9 @@
 package com.fem.linexa.ui.screens.desktop
 
+import com.fem.linexa.domain.packagemanager.PackageManagerDetector
+
 /**
- * §1.85 — Pure (JVM-testable) Xvnc provisioning logic for audit item 4.5.
+ * Pure (JVM-testable) Xvnc provisioning logic for audit item 4.5.
  *
  * When `command -v Xvnc` fails in a workspace, the Desktop feature
  * auto-installs Xvnc through the guest's package manager instead of only
@@ -11,14 +13,17 @@ package com.fem.linexa.ui.screens.desktop
  * mapping can be asserted in a plain JUnit test.
  *
  * Design notes:
- * - Detection reuses the same `command -v` probe as
- *   [com.fem.linexa.domain.packagemanager.PackageManagerDetector] (its
- *   [com.fem.linexa.domain.packagemanager.PackageManagerDetector.PROBE_COMMAND]),
- *   so a workspace's real package manager (apt/apk/pacman/dnf/zypper)
- *   decides the package name and install command — a distro can't get the
- *   wrong one.
+ * - Detection is NOT implemented here. The probe commands and the
+ *   probe-output → key decision are delegated to
+ *   [PackageManagerDetector] (same as `SshdProvisioner`), so a workspace's
+ *   real package manager (apt/apk/pacman/dnf/zypper) is resolved by exactly
+ *   one implementation — including its os-release tie-break when a rootfs
+ *   ships several managers — and the Package Manager screen, the SSH
+ *  feature and the Desktop feature can never disagree. removed this
+ *   object's former private probe/mapper. Only the key → Xvnc package
+ *   mapping ([installCommand]) lives here.
  * - Every command is fully typed here (constant per distro, never user
- *   input), so nothing reaches `exec` unvalidated (§1.14 shell-hardening:
+ *  input), so nothing reaches `exec` unvalidated (shell-hardening:
  *   no string is ever built from a user-supplied value).
  * - The package names are the distro's actual Xvnc-providing package:
  *   Debian/Ubuntu `tigervnc-standalone-server`, Alpine `tigervnc-server`,
@@ -27,37 +32,25 @@ package com.fem.linexa.ui.screens.desktop
 object XvncProvisioner {
 
     /**
-     * The probe run inside the guest to find its package manager. Mirrors
-     * [com.fem.linexa.domain.packagemanager.PackageManagerDetector]'s
-     * detection so the runtime and the installer agree on which package
-     * manager a workspace uses.
-     *
-     * `command -v` (not `which`) is a POSIX builtin, and each invocation names
-     * exactly one binary; `||` stops at the first hit, preserving the old
-     * `| head -1` behavior without an external binary (finding 036).
+     * Probe that locates the guest's package managers (delegated to
+     * [PackageManagerDetector.PROBE_COMMAND]; one `command -v` per supported
+     * manager, `which`-free for BusyBox/Alpine — finding 036).
      */
-    const val DETECT_PACKAGE_MANAGER_COMMAND =
-        "command -v apt-get 2>/dev/null || command -v apk 2>/dev/null || " +
-            "command -v pacman 2>/dev/null || command -v dnf 2>/dev/null || " +
-            "command -v zypper 2>/dev/null"
+    const val DETECT_PACKAGE_MANAGER_COMMAND = PackageManagerDetector.PROBE_COMMAND
+
+    /** Probe that breaks ties when the guest ships several package managers. */
+    const val DETECT_OS_RELEASE_COMMAND = PackageManagerDetector.OS_RELEASE_COMMAND
 
     /**
-     * Maps the package-manager probe's stdout to a canonical key, or null
-     * when no supported package manager was found. Accepts the full
-     * `command -v` output (e.g. `/usr/bin/apt-get`) — only the basename is
-     * compared, so both a bare and an absolute path resolve.
+     * Resolves the canonical package-manager key from the two probe outputs,
+     * or null when the guest has no supported package manager. Thin, pure
+     * delegation to [PackageManagerDetector.resolve].
+     *
+     * Both outputs are required (no default for [osReleaseOutput]) so a
+     * caller cannot silently skip the os-release tie-break.
      */
-    fun packageManagerKey(probeOutput: String): String? {
-        val basename = probeOutput.trim().substringAfterLast('/')
-        return when {
-            basename.contains("apt-get") -> KEY_APT
-            basename.contains("apk") -> KEY_APK
-            basename.contains("pacman") -> KEY_PACMAN
-            basename.contains("dnf") -> KEY_DNF
-            basename.contains("zypper") -> KEY_ZYPPER
-            else -> null
-        }
-    }
+    fun packageManagerKey(probeOutput: String, osReleaseOutput: String): String? =
+        PackageManagerDetector.resolve(probeOutput, osReleaseOutput)
 
     /**
      * The one-shot install command that brings Xvnc into the guest for the
@@ -75,10 +68,10 @@ object XvncProvisioner {
         else -> null
     }
 
-    /** Canonical package-manager keys. */
-    const val KEY_APT = "apt"
-    const val KEY_APK = "apk"
-    const val KEY_PACMAN = "pacman"
-    const val KEY_DNF = "dnf"
-    const val KEY_ZYPPER = "zypper"
+    /** Canonical package-manager keys — aliases of [PackageManagerDetector]'s, never redefined. */
+    const val KEY_APT = PackageManagerDetector.KEY_APT
+    const val KEY_APK = PackageManagerDetector.KEY_APK
+    const val KEY_PACMAN = PackageManagerDetector.KEY_PACMAN
+    const val KEY_DNF = PackageManagerDetector.KEY_DNF
+    const val KEY_ZYPPER = PackageManagerDetector.KEY_ZYPPER
 }

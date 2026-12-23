@@ -1,9 +1,13 @@
 package com.fem.linexa.service.runtime.container
 
+import com.fem.linexa.core.filesystem.ProcessSignal
+import com.fem.linexa.core.filesystem.ProcessSignalSender
+import com.fem.linexa.core.filesystem.ProcessTreeTerminator
 import com.fem.linexa.test.support.FakeProot
 import com.fem.linexa.test.support.ProotRuntimeTestHarness
 import com.fem.linexa.test.support.buildWorkspaceMetadata
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
@@ -14,10 +18,10 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.83 — the guest-daemon host: a daemon must OUTLIVE the call that launched
+ * the guest-daemon host: a daemon must OUTLIVE the call that launched
  * it, which a one-shot `exec` can never provide (its PRoot runs with
  * `--kill-on-exit`, so the moment the `/bin/sh -c 'Xvnc ... &'` shell exits,
- * the backgrounded Xvnc is reaped — audit §4.2). These tests prove, through
+ * the backgrounded Xvnc is reaped — audit). These tests prove, through
  * the REAL [PRootContainerRuntime] against the fake-PRoot stand-in, that:
  *
  *  - a daemon launched as the foreground command of its own PRoot host stays
@@ -27,7 +31,7 @@ import org.junit.rules.TemporaryFolder
  *  - [startDaemon]/[stopDaemon]/[isDaemonAlive] round-trip,
  *  - restart is idempotent (same name → old host replaced),
  *  - [stopAllDaemons] stops every daemon for a workspace,
- *  - the Shared Storage toggle (§1.82) is honored by daemon argv too.
+ *  - the Shared Storage toggle is honored by daemon argv too.
  *
  * The seccomp probe is marked done before each start ([markSeccompProbeDone])
  * so `resolveSeccompFallback` short-circuits instead of launching the
@@ -41,6 +45,32 @@ class PRootGuestDaemonHostTest {
     private lateinit var prootDir: File
     private lateinit var harness: ProotRuntimeTestHarness
 
+    private val selfPid: Int by lazy { File("/proc/self").canonicalFile.name.toInt() }
+    private val selfUid: Int by lazy {
+        File("/proc/self/status").readLines()
+            .first { it.startsWith("Uid:") }
+            .removePrefix("Uid:").trim().split(Regex("\\s+")).first().toInt()
+    }
+
+    /** Real-signal terminator: the only substitution is `Os.kill`. */
+    private val hostTerminator: ProcessTreeTerminator by lazy {
+        ProcessTreeTerminator(
+            expectedUid = selfUid,
+            sender = ProcessSignalSender { target, signal ->
+                if (target <= 0) {
+                    false
+                } else {
+                    val sig = if (signal == ProcessSignal.TERM) "TERM" else "KILL"
+                    runCatching {
+                        val p = ProcessBuilder("/bin/sh", "-c", "kill -$sig $target").start()
+                        p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0
+                    }.getOrDefault(false)
+                }
+            },
+            selfPid = selfPid
+        )
+    }
+
     @Before
     fun setUp() {
         ProotRuntimeTestHarness.resetSeccompMemo()
@@ -52,20 +82,21 @@ class PRootGuestDaemonHostTest {
             cacheDir = tmp.newFolder("cache")
         )
         harness.create()
+        harness.runtime.processTerminatorForTest = hostTerminator
         ProotRuntimeTestHarness.markSeccompProbeDone()
     }
 
     @After
     fun tearDown() {
         // Don't leak long-lived fake daemons across tests in this JVM.
-        runBlocking { harness.runtime.stopAllDaemons("ws-1") }
+        runCatching { runBlocking { harness.runtime.stopAllDaemons("ws-1") } }
         ProotRuntimeTestHarness.resetSeccompMemo()
     }
 
     private val rootfsPath: String by lazy { harness.fakeRootfs().absolutePath }
 
     /**
-     * §1.83: the fake proot is a child process — its invocation is recorded in
+     * the fake proot is a child process — its invocation is recorded in
      * the log asynchronously after [ProcessBuilder.start] returns, so reading
      * it immediately can race the spawn. Poll with a bounded timeout until at
      * least [n] invocations are on disk, then return them.

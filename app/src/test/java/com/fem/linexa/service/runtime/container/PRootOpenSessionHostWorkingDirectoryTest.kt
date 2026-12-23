@@ -19,7 +19,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.75 regression tests for the `chdir("/root"): No such file or
+ *  regression tests for the `chdir("/root"): No such file or
  * directory` + `can't find terminfo database` PTY-launch failure, through
  * the REAL [PRootContainerRuntime] against the fake PRoot stand-in
  * ([FakeProot]).
@@ -31,7 +31,7 @@ import org.junit.rules.TemporaryFolder
  * directory (`filesDir`). And the host-side tmux needs the vendored
  * host terminfo (TERMINFO from `prootEnv`), which is a HOST-side value —
  * `TERMINFO_DIRS` stays unset so the guest keeps resolving its own
- * terminfo from inside the rootfs (§1.75 must-not-break).
+ * terminfo from inside the rootfs (must-not-break).
  */
 class PRootOpenSessionHostWorkingDirectoryTest {
 
@@ -92,7 +92,7 @@ class PRootOpenSessionHostWorkingDirectoryTest {
         )
         assertEquals("guest HOME must be the normal-user home", "/home/linexa", call.env["HOME"])
 
-        // §1.75: host-side TERMINFO wired through prootEnv for the host tmux.
+        // host-side TERMINFO wired through prootEnv for the host tmux.
         assertEquals(
             "TERMINFO must point at the vendored host DB",
             File(harness.filesDir, "terminfo").absolutePath,

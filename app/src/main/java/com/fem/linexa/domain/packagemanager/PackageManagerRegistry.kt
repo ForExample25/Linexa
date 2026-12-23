@@ -4,7 +4,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.92 — Lookup of a concrete [PackageProvider] by its canonical key.
+ * Lookup of a concrete [PackageProvider] by its canonical key.
  *
  * The detector produces a key; the registry resolves it to the provider
  * instance. The UI / ViewModel only ever sees the [PackageProvider]

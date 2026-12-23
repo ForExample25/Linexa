@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * ACT-2 — host-process presentation rules.
+ * host-process presentation rules.
  *
  * The section is a monitor of the Android process table, so "collapsed" must
  * only stop composing rows: ordering, identity and the full sample set stay

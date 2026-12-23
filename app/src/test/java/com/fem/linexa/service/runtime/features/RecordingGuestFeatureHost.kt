@@ -3,7 +3,7 @@ package com.fem.linexa.service.runtime.features
 import com.fem.linexa.domain.runtime.CommandResult
 
 /**
- * §1.110 — a scripted [GuestFeatureHost] shared by the feature-layer tests and
+ * a scripted [GuestFeatureHost] shared by the feature-layer tests and
  * by [com.fem.linexa.service.runtime.WorkspaceSessionSupervisorTest] (whose
  * launch path now reconciles feature toggles).
  *

@@ -213,11 +213,23 @@ class TerminalPtyHardeningSourceTest {
             methodBody(ptySession, "override fun destroy()").contains("finishGracefully()")
         )
         val close = methodBody(containerRuntime, "override suspend fun closeTerminal")
-        assertTrue("bounded wait for exit", close.contains("withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS)"))
         assertTrue(
-            "scratch is released only after the wait",
-            close.indexOf("withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS)") <
+            "closeTerminal retires the session tree",
+            close.contains("retireSessionTree(session)")
+        )
+        assertTrue(
+            "scratch is released only after the tree retirement (which waits)",
+            close.indexOf("retireSessionTree(session)") <
                 close.indexOf("releaseProotTmpDir(prootTmpScope(workspaceId, terminalId))")
+        )
+        val retire = methodBody(containerRuntime, "private suspend fun retireSessionTree")
+        assertTrue(
+            "the retirement helper terminates the component tree before destroy()",
+            retire.indexOf("terminatePtyTree(session)") < retire.indexOf("session.destroy()")
+        )
+        assertTrue(
+            "bounded wait for exit",
+            retire.contains("withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS) { session.awaitExit() }")
         )
         assertTrue(
             "workspace teardown waits before releasing every scratch scope",
@@ -279,7 +291,16 @@ class TerminalPtyHardeningSourceTest {
             .substringBefore("runtimeTrace.record(workspaceId, \"openTerminal EXIT")
         assertTrue(body.contains("catch (e: Exception)"))
         assertTrue(body.contains("sessions.remove(key, session)"))
-        assertTrue(body.contains("session.destroy()"))
+        assertTrue(
+            "a failed open retires the whole component tree, not just the host",
+            body.contains("retireSessionTree(session)")
+        )
+        val retire = methodBody(containerRuntime, "private suspend fun retireSessionTree")
+        assertTrue("the retirement helper destroys the session", retire.contains("session.destroy()"))
+        assertTrue(
+            "the retirement helper waits (bounded) for the pty to exit",
+            retire.contains("withTimeoutOrNull(TERMINAL_EXIT_GRACE_MS)")
+        )
     }
 
     @Test
@@ -323,8 +344,9 @@ class TerminalPtyHardeningSourceTest {
     @Test
     fun ts002PreviewSnapshotsRunOnTheEmulatorWriteThread() {
         val body = methodBody(terminalsViewModel, "private suspend fun refreshPreviews()")
-        val mainBlock = body.substringAfter("withContext(Dispatchers.Main.immediate)")
-            .substringBefore("withContext(Dispatchers.IO)")
+        val afterMain = body.substringAfter("withContext(Dispatchers.Main.immediate)")
+        val mainBlock = afterMain.substringBefore("withContext(ioDispatcher)")
+        val foregroundBlock = afterMain.substringAfter("withContext(ioDispatcher)")
         assertTrue(
             "TS-002: preview text must be snapshotted on the Main looper thread",
             mainBlock.contains("pty.previewText(")
@@ -338,8 +360,11 @@ class TerminalPtyHardeningSourceTest {
             mainBlock.contains("foregroundProcessName()")
         )
         assertTrue(
-            "the /proc foreground probe still runs on IO",
-            body.contains("foregroundProcessName()")
+            "the /proc foreground probe still runs on the injected IO dispatcher",
+            foregroundBlock.contains("foregroundProcessName()") &&
+                terminalsViewModel.contains(
+                    "internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO"
+                )
         )
     }
 }

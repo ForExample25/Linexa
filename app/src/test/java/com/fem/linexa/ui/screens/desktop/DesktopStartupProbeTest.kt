@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §16.3.1 — [DesktopStartupProbe]: the combined `command -v Xvnc` + session-probe
+ * [DesktopStartupProbe]: the combined `command -v Xvnc` + session-probe
  * exec, and its framing.
  *
  * The whole point of the merge is that two lookups now share one stdout, so the
@@ -39,7 +39,7 @@ class DesktopStartupProbeTest {
 
     @Test
     fun theCandidateListIsNotRestatedHere() {
-        // §16.3.1's constraint: one source of truth for the 19 candidates. The
+        // 's constraint: one source of truth for the 19 candidates. The
         // command must be built FROM DesktopSessionProvisioner, so a candidate
         // added there appears here with no second edit.
         val command = DesktopStartupProbe.command()
@@ -84,7 +84,7 @@ class DesktopStartupProbeTest {
 
     @Test
     fun theCommandDoesNotKillAnything() {
-        // §16.3.1's central constraint: pkill is NOT part of the merge. A pkill
+        // 's central constraint: pkill is NOT part of the merge. A pkill
         // here would fire before the session-null check and kill an X server in
         // exactly the case the start path refuses to touch anything.
         val command = DesktopStartupProbe.command()
@@ -94,8 +94,8 @@ class DesktopStartupProbeTest {
 
     @Test
     fun aDeclaredSessionReachesTheProbeThroughTheProvisionerOnly() {
-        // §1.118's declared binary must still be probed, and must arrive via
-        // detectSessionCommand — the function that validates it (§1.14).
+        // 's declared binary must still be probed, and must arrive via
+        // detectSessionCommand — the function that validates it.
         val command = DesktopStartupProbe.command("my-session")
         assertTrue(command.contains("'my-session'"))
         assertTrue(command.contains(DesktopSessionProvisioner.detectSessionCommand("my-session")))
@@ -335,7 +335,7 @@ class DesktopStartupProbeTest {
 
     @Test
     fun theSessionSectionIsHandedOverVerbatim() {
-        // parseSessionPath owns all filtering and ordering (§1.114/§1.118); the
+        // parseSessionPath owns all filtering and ordering; the
         // probe must not pre-filter, or the two would drift.
         val result = DesktopStartupProbe.parse(
             output(listOf("/usr/bin/Xvnc"), 0, listOf("/usr/bin/twm", "/usr/bin/startxfce4"))
@@ -345,7 +345,7 @@ class DesktopStartupProbeTest {
 
     @Test
     fun theResolvedSessionPathIsUnchangedFromASeparateProbe() {
-        // The §16.3.1 equivalence claim: for the same guest, the combined probe
+        // The equivalence claim: for the same guest, the combined probe
         // must select exactly what a standalone session probe would have.
         val sessionOnly = "/usr/bin/twm\n/usr/bin/startxfce4\n/usr/bin/openbox\n"
         val combined = DesktopStartupProbe.parse(

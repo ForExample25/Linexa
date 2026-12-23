@@ -33,7 +33,7 @@ byte-identical to the pinned commit. Bumping the vendored sources without
 updating the commit hash above is caught by
 `TerminalStackLicenseGuardTest`.
 
-## Prebuilt binary pin (F-045 / R-11)
+## Prebuilt binary pin
 
 `src/main/jniLibs/{arm64-v8a,armeabi-v7a}/libtermux.so` are prebuilt and
 pinned by `src/main/jniLibs/SHA256SUMS`:

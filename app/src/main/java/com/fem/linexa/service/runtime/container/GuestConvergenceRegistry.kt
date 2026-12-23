@@ -9,7 +9,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * P0-1 (2026-11-23 performance remediation): the ONE process-scoped record of
+ *  (2026-11-23 performance remediation): the ONE process-scoped record of
  * "the idempotent guest repair battery has already succeeded for this
  * workspace's current rootfs."
  *
@@ -19,7 +19,7 @@ import javax.inject.Singleton
  * immediately overwritten by five host overlays, an `id -G` spawn, dpkg/apt
  * scans and permission windows. `exec` is the File Manager, Package Manager,
  * feature-provisioner and installer-verification path, so that battery was
- * the dominant per-operation overhead (PERF-005 / IND-01).
+ * the dominant per-operation overhead (/ IND-01).
  *
  * ## What the stamp means
  *

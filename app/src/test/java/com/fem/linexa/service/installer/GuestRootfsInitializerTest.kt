@@ -24,13 +24,13 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.80 unit tests for [GuestRootfsInitializer.ensureGuestTmp] — the guest
+ *  unit tests for [GuestRootfsInitializer.ensureGuestTmp] — the guest
  * `/tmp` (drwxrwxrwt) guarantee. Runs the REAL initializer against a real
  * fake busybox `chmod` applet that forwards to the host's `/bin/chmod`, so
  * the sticky bit genuinely lands on disk and the mode is verified through
  * `unix:mode`.
  *
- * Phase 2E-2: every test runs with [GuestRootfsInitializer.LstatTestSeam]
+ * every test runs with [GuestRootfsInitializer.LstatTestSeam]
  * wired to the JVM's no-follow `unix:mode` reader (android.system.Os cannot
  * execute in plain JVM unit tests), so the steady-state skip gate decides on
  * REAL filesystem states — real 1777 dirs skip, symlinks/files/wrong modes
@@ -43,7 +43,7 @@ class GuestRootfsInitializerTest {
     val tmp = TemporaryFolder()
 
     /**
-     * UI/UX Phase 7: [DebugCapture] is a process-wide flag, so a test that enables
+     * UI/UX: [DebugCapture] is a process-wide flag, so a test that enables
      * it must put it back or it leaks into every test running afterwards in this
      * JVM — including the ones above, which assert the *absence* of a log file.
      */
@@ -54,7 +54,7 @@ class GuestRootfsInitializerTest {
     }
 
     /**
-     * Phase 2E-2: substitutes android.system.Os.lstat (unavailable in JVM
+     * substitutes android.system.Os.lstat (unavailable in JVM
      * unit tests) with the java.nio NOFOLLOW equivalent — same st_mode
      * semantics (dir 41777, symlink 120777, ENOENT → null).
      */
@@ -221,7 +221,7 @@ class GuestRootfsInitializerTest {
         assertTrue("failure message must name the chmod step", failure!!.contains("chmod"))
     }
 
-    // ── UI/UX Phase 7: the routine success line is gated, failures are not ──
+    // ── UI/UX: the routine success line is gated, failures are not ──
 
     /**
      * The initializer's own log file, or null when it was never created.
@@ -262,7 +262,7 @@ class GuestRootfsInitializerTest {
         val rootfs = tmp.newFolder("rootfs")
         val tmpDir = File(rootfs, "tmp")
         require(tmpDir.mkdirs())
-        // Phase 2E-2: an already-1777 /tmp is now a SILENT skip (the steady-
+        // an already-1777 /tmp is now a SILENT skip (the steady-
         // state gate returns before any logging), so the trace-bearing case
         // is a repair — a wrong-mode dir still runs the full body below and
         // writes the ready line when the user asked for the trace.
@@ -324,7 +324,7 @@ class GuestRootfsInitializerTest {
         )
     }
 
-    // ── Phase 2E-2: the steady-state lstat gate — correctness matrix ──────
+    // the steady-state lstat gate — correctness matrix ──────
     //
     // skip   = steady state: no chmod subprocess spawned at all (the spawn IS
     //          the ~100 ms cost being removed; the recording applet counts it).
@@ -445,10 +445,10 @@ class GuestRootfsInitializerTest {
     private fun tmpFileAt(rootfs: File): File = File(rootfs, "tmp")
 
     /**
-     * Matrix E: a symlink at /tmp is REPLACED, never followed (Phase 3).
+     * Matrix E: a symlink at /tmp is REPLACED, never followed.
      * The gate cannot skip a symlink (lstat type is S_IFLNK, not S_IFDIR), so
      * the repair body runs; it must unlink the link itself, create a real
-     * directory, and leave the link target's mode untouched. Before Phase 3
+     * directory, and leave the link target's mode untouched. Before
      * `File.isDirectory` followed the link and `chmod 1777` landed on the
      * target.
      */

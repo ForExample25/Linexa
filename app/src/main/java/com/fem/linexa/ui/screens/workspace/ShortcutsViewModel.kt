@@ -23,7 +23,7 @@ import javax.inject.Inject
 /**
  * Per-command state, keyed by [Shortcut.id].
  *
- * Two groups, because UI/UX Phase 5C's correction split the two ways a command
+ * Two groups, because UI/UX 's correction split the two ways a command
  * can run:
  *
  *  - [Opening] / [Launched] / [Failed] — a **leaf command tapped in the
@@ -70,7 +70,7 @@ sealed interface ShortcutRunState {
  * The Commands section's actions: launching a declared command, and running the
  * header's one-off command.
  *
- * ### Leaf commands run in a new terminal session (UI/UX Phase 5C, corrected)
+ * ### Leaf commands run in a new terminal session (UI/UX, corrected)
  *
  * Tapping a leaf **opens a new terminal session and executes the command
  * there** — it does not execute inside the card. The card was the wrong place
@@ -82,7 +82,7 @@ sealed interface ShortcutRunState {
  * The session comes from the **existing** terminal infrastructure — the same
  * [RuntimeBinder.openTerminal] hop that the session overview's "new terminal"
  * card uses, which allocates through [com.fem.linexa.service.runtime.WorkspaceTerminalManager]'s
- * §9.1 id allocator and therefore never re-opens a live session (in particular
+ *  id allocator and therefore never re-opens a live session (in particular
  * never T0). Nothing here starts a pty by itself.
  *
  * Why this lives here rather than delegating to
@@ -112,7 +112,7 @@ class ShortcutsViewModel @Inject constructor(
 
         /**
          * Run-state key for commands entered through the Commands header's `+`
-         * (UI/UX Phase 5C). Not a [Shortcut.id] from any catalog — matching
+         * (UI/UX). Not a [Shortcut.id] from any catalog — matching
          * `WorkspaceShortcuts.CUSTOM_ID`, which declared ids are namespaced away
          * from, so an image cannot collide with this key and hijack the row.
          */
@@ -254,7 +254,7 @@ class ShortcutsViewModel @Inject constructor(
         if (command != null && command.any { it == '\n' || it.isISOControl() }) {
             // Defence in depth. Both metadata paths already guarantee a single-line,
             // control-character-free command (the native validator rejects the entry,
-            // §1.120(c); the legacy flattener skips the leaf, §1.122) precisely so a
+            // (c); the legacy flattener skips the leaf,) precisely so a
             // card can show the user the whole thing before they consent to it. That
             // guarantee is what makes writing this straight to a shell safe — an
             // embedded newline would be a second command the card never displayed —
@@ -330,7 +330,7 @@ class ShortcutsViewModel @Inject constructor(
             _runStates.update { it + (key to ShortcutRunState.Opening) }
             var openedTerminalId: String? = null
             try {
-                // The existing allocator + open path (§9.1, §1.97/W2) — the same
+                // The existing allocator + open path — the same
                 // one the session overview's "+" card uses.
                 val terminalId = b.openTerminal(ws)
                 openedTerminalId = terminalId
@@ -393,7 +393,7 @@ class ShortcutsViewModel @Inject constructor(
      * Clears the custom run's result.
      *
      * Needed because that run has no card of its own to re-run and thereby
-     * replace its state (UI/UX Phase 5C): without this its report row would
+     * replace its state (UI/UX): without this its report row would
      * persist for the lifetime of the ViewModel. A run in progress is left alone
      * — dropping its state would orphan the streaming job's updates.
      */

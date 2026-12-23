@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.111: [NotifySendProvisioner] — the pure half of the Notifications feature.
+ * [NotifySendProvisioner] — the pure half of the Notifications feature.
  *
  * Two things are pinned here. First the *contract with the guest*: the shim
  * script's shape (POSIX-only, write-then-rename, never fails the caller) and the
@@ -241,7 +241,7 @@ class NotifySendProvisionerTest {
         assertEquals("Summary", n!!.summary)
     }
 
-    // ── hardening: guest content is untrusted (§1.14) ──
+    // ── hardening: guest content is untrusted ──
 
     @Test
     fun controlCharactersAreStrippedFromGuestText() {

@@ -15,7 +15,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * RF-013 — the extraction's full argv/environment dumps are behind
+ * the extraction's full argv/environment dumps are behind
  * [DebugCapture], exactly like the runtime's launch forensics.
  *
  * Behavioural, not structural: the recording sink observes whether the

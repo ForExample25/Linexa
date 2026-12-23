@@ -13,14 +13,14 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.70 — Roadmap Item 1: JVM tests for the one-shot exec path's
+ * Roadmap Item 1: JVM tests for the one-shot exec path's
  * seccomp-fallback retry logic in [PRootContainerRuntime.exec].
  *
  * The REAL [PRootContainerRuntime] runs against the fake PRoot stand-in
  * ([FakeProot]) substituted at `nativeLibraryDir`, so these assert the
  * actual failure-handling code — not a mock of it:
  *
- *  - a genuine §1.50 marker failure retries exactly ONCE with
+ *  - a genuine marker failure retries exactly ONCE with
  *    `PROOT_NO_SECCOMP=1`,
  *  - a clean exit never retries,
  *  - an EPERM/`Operation not permitted` exit 70 (the "tar exit 70" bug
@@ -42,7 +42,7 @@ class PRootExecSeccompRetryTest {
 
     @Before
     fun setUp() {
-        // §1.50 memoization is process-global in production; reset so one
+        //  memoization is process-global in production; reset so one
         // test's detection doesn't leak into the next.
         ProotRuntimeTestHarness.resetSeccompMemo()
         val root = tmp.newFolder("fake-proot-root")
@@ -67,7 +67,7 @@ class PRootExecSeccompRetryTest {
         assertEquals(0, result.exitCode)
         assertEquals("", result.error)
         assertEquals(1, FakeProot.invocationCount(prootDir))
-        // §1.193: one-shot execs are always fake-root, so the workaround is
+        // one-shot execs are always fake-root, so the workaround is
         // pre-applied by launch construction rather than discovered by a
         // failure. This is the policy the cross-distro audit pinned.
         assertTrue(
@@ -114,7 +114,7 @@ class PRootExecSeccompRetryTest {
 
         val result = execOnce()
 
-        // Roadmap Item 3 / §1.50: an EPERM "Operation not permitted" exit 70
+        // Roadmap Item 3: an EPERM "Operation not permitted" exit 70
         // is NOT the seccomp marker, so the retry must not fire — retrying
         // on an unrelated failure would mask a real bug.
         assertEquals(70, result.exitCode)

@@ -46,30 +46,64 @@ access to another app's data. No setuid bit or host privilege change is used.
 guarantees the `linexa` account, so `id`, `whoami`, `$USER`, `$HOME`, and the
 shell prompt all resolve through `/etc/passwd` to the same account.
 
+### 2.1 Permission profile gate
+
+Root emulation is a **profile decision**, not a guest toggle and not a
+UI-only restriction. The runtime re-reads the workspace's access profile at
+launch time (`WorkspaceAccessPolicy.rootEmulationAllowed`):
+
+| Profile | Root Shell | sudo bridge |
+|---|---|---|
+| Restricted | refused | not started |
+| Recommended (default) | refused | not started |
+| Extended | allowed | started |
+| Legacy (pre-profile workspaces) | allowed (historic trust) | started |
+
+The gate is enforced in the operation layer: `PRootContainerRuntime.openTerminal`
+refuses `asRoot` launches with a `SecurityException`, and
+`ensureRootExecBridge` withholds the mailbox for the same profiles. A live
+terminal keeps its launch-time policy; closing/reopening the terminal (or
+restarting the workspace) is the documented boundary at which a changed profile
+takes effect. A terminal restart preserves `asRoot`, but cannot bypass the
+launch-time check.
+
+The guest `sudo` shim may still be installed in the image (idempotent repair
+runs at every launch); without the app-side bridge it reports "root bridge is
+not running" instead of executing anything. The profile gate is independent of
+Android permissions: it never grants host root, SELinux exemptions, or access
+to other apps' data.
+
 ---
 
 ## 3. Root Shell
 
 ### 3.1 Entry point
 
-The Apps segment renders a full-width **Root shell** button beneath the
-Packages/Files toolbar.
+Root shell is opened from the terminal surface: open **Recent Sessions**
+(the terminal overview) and choose **Root shell** from the header's
+`⋯` menu. The menu item carries the explicit subtitle **“Emulated root — no
+Android privileges”**, because this is uid 0 inside the PRoot guest, not
+Android root. Keeping the action in the overflow menu means a
+rarely used action does not compete with the app catalog.
 
 ```
-AppLauncherSegment (Root shell button)
-  → AppLauncherViewModel.launchRootShell(title)
-    → RuntimeBinder.openRootTerminal(workspaceId)
-      → WorkspaceTerminalManager.openTerminal(asRoot = true)
-        → PRootContainerRuntime.openTerminal(asRoot = true)
-          → PRootLauncher.buildLaunchSpec(identity = GuestIdentity.root(...))
-            → proot -0 …
+TerminalSessionOverview (⋯ menu → Root shell)
+  → WorkspaceScreen (terminal overlay)
+    → AppLauncherViewModel.launchRootShell(title)
+      → RuntimeBinder.openRootTerminal(workspaceId)
+        → WorkspaceTerminalManager.openTerminal(asRoot = true)
+          → PRootContainerRuntime.openTerminal(asRoot = true)
+            → PRootLauncher.buildLaunchSpec(identity = GuestIdentity.root(...))
+              → proot -0 …
 ```
 
-The window is registered with a `TerminalWindowIdentity`
+The terminal overlay, not the Apps segment, consumes the successful launch
+and focuses the new window, so the entry works even when the Apps segment is
+not composed. The window is registered with a `TerminalWindowIdentity`
 (`appId = linexa:root-shell`) so the window overlay titles it "Root shell"
-from the first frame. A launch failure is reported inline under the button; a
-launch that produces no PTY closes the provisional session and reports that
-the terminal did not start.
+from the first frame. A launch failure is reported in a dialog on the terminal
+surface; a launch that produces no PTY closes the provisional session and
+reports that the terminal did not start.
 
 ### 3.2 Relationship to sudo
 
@@ -99,11 +133,26 @@ distribution's own `sudo`.
 
 ### 4.2 Why not a setuid binary
 
-A setuid-root `sudo` requires the kernel to honor the setuid bit. Under PRoot
-the kernel sees the app's UID for every tracee, and PRoot's fake-ID emulation
-rejects `setuid(0)` from an emulated non-root identity with `EPERM`. A setuid
-binary would either do nothing or lie about the result. The bridge uses the
-mechanism the runtime already owns: a separate `-0` PRoot process.
+A setuid-root `sudo` requires the kernel to honor the setuid bit. A direct
+`setuid(0)` from an emulated non-root identity returns `EPERM`, which is why
+the bridge uses a separate app-owned `-0` PRoot process rather than a setuid
+`sudo`.
+
+**Important limitation:** the EPERM result does **not** cover every setuid
+binary. A host-PRoot test with the app's normal-user launch shape showed that
+util-linux `su` with a known root password reaches `uid=0(root)` — and a
+**copied** `su` with mode `4755` does the same. Therefore:
+
+- a profile gate in the app cannot stop a guest from running a setuid `su`
+  binary, and wrapping or deleting `/usr/bin/su` is not an authorization
+  boundary;
+- `/etc/shadow` is not profile-aware authorization — a root password set in
+  one profile remains usable after a profile change;
+- profile-gated passwordless `su` is not implemented and remains blocked
+  until UID-changing syscalls and setuid-binary exec are denied at the
+  kernel/seccomp boundary for profiles that deny root emulation.
+
+Guest UID 0 here is still not Android host root; no host privilege is gained.
 
 ### 4.3 Mailbox layout
 
@@ -135,7 +184,7 @@ needed:
 2. It creates the request directory with `mktemp -d`, `umask 077`.
 3. It writes `token`, then `cmd`, then waits up to 15 s for `claimed`.
 4. `RootExecBridge` polls `<rootfs>/tmp` at 500 ms in steady state (100 ms for
-   a short burst after a request was served; F-025).
+   a short burst after a request was served).
 5. It rejects symlinked request directories, commands larger than 64 KiB, and
    requests whose token does not match the current session.
 6. It claims the request with an atomic `createNewFile()` before reading the
@@ -193,7 +242,7 @@ has been claimed but sees no heartbeat change for 30 s prints:
 
 ```
 linexa: the root bridge stopped responding (the Linexa app may have been restarted)
-linexa: open Apps → Root shell to run privileged commands, or restart the workspace and retry
+linexa: open Recent Sessions → Root shell to run privileged commands, or restart the workspace and retry
 ```
 
 and exits `125`. The marker check covers a workspace closed while a request
@@ -268,6 +317,9 @@ environment filter and is not visible to guest programs.
 
 This is a performance trade-off confined to privileged operations and is
 distro-neutral because the corruption is in PRoot's fake-root interception.
+Removing or narrowing this workaround is deferred pending on-device
+measurement and a reproducer; `PROOT_NO_SECCOMP=1` therefore remains set for
+every fake-root launch.
 
 ---
 
@@ -338,7 +390,7 @@ Observable limits:
 | Runtime hardlink families | A hardlink family created after extraction can get an absolute host-path symlink target from PRoot. Emulated root resolves it; UID 1000 gets `ENOENT`. | `sudo <command>` or Root Shell until the rootfs is repaired |
 | No sudo timestamp or password cache | `sudo -v`/`-k` are no-ops; every command runs directly. | — |
 | Root is emulated | A workspace "root" has exactly the app's filesystem access. | — |
-| Workspace-level trust | Any process that can execute `/usr/local/bin/sudo` can run root-emulated commands. | — |
+| Workspace-level trust | Within the profiles that allow root emulation (Extended, Legacy), any process that can execute `/usr/local/bin/sudo` can run root-emulated commands. Restricted/Recommended do not start the bridge. | — |
 
 ---
 

@@ -3,7 +3,7 @@ package com.fem.linexa.domain.filemanager
 import java.io.File
 
 /**
- * F-003 — the host-side facts the file manager needs to answer a read-only
+ * the host-side facts the file manager needs to answer a read-only
  * operation without launching PRoot.
  *
  * @property rootfs the workspace's live rootfs directory (the host side of
@@ -20,7 +20,7 @@ data class RootfsView(
 )
 
 /**
- * F-003 — resolves a workspace id to the host directory that backs its guest
+ * resolves a workspace id to the host directory that backs its guest
  * root filesystem.
  *
  * This is a domain port so [WorkspaceFileManagerImpl] can stay in the domain

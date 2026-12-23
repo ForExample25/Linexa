@@ -9,19 +9,32 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.fem.linexa.core.i18n.AppLocale
 import com.fem.linexa.domain.settings.ColorTheme
+import com.fem.linexa.domain.settings.DesignStyle
 import com.fem.linexa.ui.components.haven.LocalHavenMotions
 import com.fem.linexa.ui.components.haven.rememberHavenMotions
+import com.fem.linexa.ui.theme.haven.DesignTokens
 import com.fem.linexa.ui.theme.haven.HavenColors
+import com.fem.linexa.ui.theme.haven.HavenStyle
+import com.fem.linexa.ui.theme.haven.LocalDesignTokens
+import com.fem.linexa.ui.theme.haven.paletteFor
 import com.fem.linexa.ui.theme.haven.HavenScript
 import com.fem.linexa.ui.theme.haven.LocalHavenColors
+
+/**
+ * The active [DesignStyle], published by [LinexaTheme]. Static because a style
+ * change is rare and restyles the whole tree anyway. The default applies only
+ * outside a [LinexaTheme] (previews, isolated tests).
+ */
+val LocalDesignStyle = staticCompositionLocalOf { DesignStyle.DEFAULT }
 
 /**
  * HAVEN theme entry point (concept-2-haven.html rebuild).
@@ -46,22 +59,36 @@ import com.fem.linexa.ui.theme.haven.LocalHavenColors
  * surface. The provider sits above `MaterialTheme` so a `MaterialTheme` content
  * lambda can observe the same tokens.
  *
- * [darkTheme] keeps defaulting to `isSystemInDarkTheme()` and [colorTheme]
- * to [ColorTheme.DEFAULT] so previews and non-Hilt entry points still work;
- * **`LinexaApp` must pass both explicitly** (pinned by
- * `SettingsWiringSourceTest` — the §1.19 defect class).
+ * [darkTheme] keeps defaulting to `isSystemInDarkTheme()`, [colorTheme]
+ * to [ColorTheme.DEFAULT] and [designStyle] to [DesignStyle.DEFAULT] so
+ * previews and non-Hilt entry points still work; **`LinexaApp` must pass all
+ * three explicitly** (pinned by `SettingsWiringSourceTest` — the defect
+ * class).
+ *
+ * [designStyle] is published three ways (dual-design-system phase P2):
+ * [LocalDesignStyle] and [LocalDesignTokens] (static locals) and the
+ * snapshot-state bridge [HavenStyle] that the non-composable [HavenDim] /
+ * [HavenType] facades read. The palette comes from
+ * [HavenColors.paletteFor] and the M3 shape scale from [appShapesFor], so
+ * a style change restyles the whole tree in one recomposition — no
+ * `Activity.recreate()`.
  */
 @Composable
 fun LinexaTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     colorTheme: ColorTheme = ColorTheme.DEFAULT,
+    designStyle: DesignStyle = DesignStyle.DEFAULT,
     content: @Composable () -> Unit
 ) {
-    val haven = if (darkTheme) {
-        HavenColors.darkPalette(HavenColors.accentFor(colorTheme, dark = true))
-    } else {
-        HavenColors.lightPalette(HavenColors.accentFor(colorTheme, dark = false))
+    val haven = remember(designStyle, darkTheme, colorTheme) {
+        HavenColors.paletteFor(designStyle, darkTheme, colorTheme)
     }
+    val tokens = DesignTokens.of(designStyle)
+
+    // Publish the style BEFORE any content reads HavenDim/HavenType (same
+    // contract as HavenScript below), so the very first frame is composed
+    // with the right geometry. Snapshot state: a change recomposes readers.
+    HavenStyle.publish(designStyle)
 
     // Window/system-bar mutations are side effects: they belong in SideEffect so
     // they run after a successful composition and never as a side effect of a
@@ -84,18 +111,20 @@ fun LinexaTheme(
     // localized one provided by MainActivity's root wrapper.
     val locales = LocalConfiguration.current.locales
     HavenScript.publish(
-        locales.size() > 0 && locales[0].language.equals(AppLocale.PERSIAN_TAG, ignoreCase = true)
+        locales.size() > 0 && AppLocale.usesArabicScript(locales[0].language)
     )
 
     val motions = rememberHavenMotions()
     CompositionLocalProvider(
         LocalHavenColors provides haven,
-        LocalHavenMotions provides motions
+        LocalHavenMotions provides motions,
+        LocalDesignStyle provides designStyle,
+        LocalDesignTokens provides tokens
     ) {
         MaterialTheme(
             colorScheme = haven.toMaterialScheme(),
-            typography = AppTypography,
-            shapes = AppShapes,
+            typography = appTypographyFor(tokens, HavenScript.isArabicScript),
+            shapes = appShapesFor(tokens),
             content = content
         )
     }
@@ -184,11 +213,17 @@ fun HavenColors.toMaterialScheme() = if (isDark) {
  * Haven corner language: 20 cards / 14 buttons / 24 sheets — carried here so
  * any remaining M3 component (ModalBottomSheet handles its own shape) lands
  * on the same visual rhythm. See [com.fem.linexa.ui.theme.haven.HavenDim].
+ *
+ * Kept as the Haven-style constant for callers that need it outside a theme;
+ * [LinexaTheme] itself uses [appShapesFor] so the scale follows the style.
  */
-val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(24.dp)
+val AppShapes = appShapesFor(com.fem.linexa.ui.theme.haven.HavenStyleTokens)
+
+/** The Material 3 shape scale of one style's tokens (Haven: 8/12/14/20/24). */
+fun appShapesFor(tokens: DesignTokens) = Shapes(
+    extraSmall = RoundedCornerShape(tokens.shapes.materialExtraSmall),
+    small = RoundedCornerShape(tokens.shapes.materialSmall),
+    medium = RoundedCornerShape(tokens.shapes.materialMedium),
+    large = RoundedCornerShape(tokens.shapes.materialLarge),
+    extraLarge = RoundedCornerShape(tokens.shapes.materialExtraLarge)
 )

@@ -6,15 +6,15 @@ import com.fem.linexa.service.runtime.pty.PtySession
 
 /**
  * The internal seam between [com.fem.linexa.service.runtime.RuntimeService]
- * and the concrete container backend (§1.20, evolving §1.1).
+ * and the concrete container backend (evolving).
  *
  * This is **not** a reintroduction of the pluggable `RuntimeEngine`
- * abstraction §1.1 deliberately rejected for v1 — there is exactly one
+ * abstraction deliberately rejected for v1 — there is exactly one
  * implementation ([PRootContainerRuntime]), it is PRoot-only, and nothing
  * here is designed around swapping in Docker/VM/chroot backends. What
- * changed is that the "small internal contract" §1.1 already called for is
+ * changed is that the "small internal contract" already called for is
  * now a named, documented interface instead of `RuntimeService` calling
- * `ProcessBuilder`/PRoot argv-building directly — see §1.20 for the full
+ * `ProcessBuilder`/PRoot argv-building directly — see for the full
  * rationale.
  */
 interface ContainerRuntime {
@@ -22,18 +22,18 @@ interface ContainerRuntime {
     /**
      * Open a persistent, interactive session inside [rootfsPath] for
      * [workspaceId] and [terminalId], backed by a real pseudo-terminal
-     * (§1.20) rather than a line-buffered process pipe (§1.97/W1: sessions
+     *  rather than a line-buffered process pipe (sessions
      * are keyed by `(workspaceId, terminalId)`; each terminal is its own
      * independent proot process).
      *
      * Closes and replaces any existing session for the same
-     * `(workspaceId, terminalId)` key first. §1.97/PT0: the terminal id has
+     * `(workspaceId, terminalId)` key first.: the terminal id has
      * NO default — a terminal only ever opens under an explicit id, so the
      * workspace's default terminal must be named as [DEFAULT_TERMINAL_ID]
      * ("T0") by the caller (the launch path does; behavior is identical to
      * the pre-W1 `openSession`).
      *
-     * **The shell is not a parameter, deliberately** (§17.1). It is resolved
+     * **The shell is not a parameter, deliberately**. It is resolved
      * by the implementation from the workspace itself:
      * `config.yaml`'s `launch.shell` → the rootfs's declared
      * `linexa.environment.shell` → a probe of the image
@@ -65,6 +65,24 @@ interface ContainerRuntime {
          */
         asRoot: Boolean
     ): PtySession
+
+    /**
+     * open the same terminal with an explicit per-launch persistence
+     * request. A request is additive to the workspace's
+     * `feature.terminal.persistence` opt-in and can never turn it off.
+     *
+     * The default body delegates to the four-argument method so existing
+     * implementations (including test doubles) keep compiling and behave
+     * exactly as before. Implementations that can honour the request override
+     * this method.
+     */
+    suspend fun openTerminal(
+        workspaceId: String,
+        rootfsPath: String,
+        terminalId: String,
+        asRoot: Boolean,
+        persistenceRequest: Boolean
+    ): PtySession = openTerminal(workspaceId, rootfsPath, terminalId, asRoot)
 
     /** The current session for a workspace's terminal, if one is open. */
     fun getTerminal(workspaceId: String, terminalId: String = DEFAULT_TERMINAL_ID): PtySession?
@@ -110,7 +128,7 @@ interface ContainerRuntime {
     ): CommandResult
 
     /**
-     * §1.92: like [exec], but streams each output line to [onLine] as it is
+     * like [exec], but streams each output line to [onLine] as it is
      * produced. Used by the Package Manager for long-running operations
      * (install/remove/update/upgrade/refresh) so the UI can show live
      * progress. [timeoutSeconds] defaults to a generous operation bound
@@ -125,7 +143,51 @@ interface ContainerRuntime {
     ): CommandResult
 
     /**
-     * §1.83: start a long-lived guest daemon ([command]) for [workspaceId].
+     * the package-operation-aware variant. [operationId] ties this
+     * run to the coordinator control the UI may cancel.
+     *
+     * The default body preserves every existing implementation (including
+     * JVM fakes): a runtime that does not override it simply runs the command
+     * without a cancellation handle.
+     */
+    suspend fun execStreamingControlled(
+        workspaceId: String,
+        rootfsPath: String,
+        command: String,
+        operationId: String,
+        timeoutSeconds: Long = OPERATION_TIMEOUT_SECONDS,
+        onLine: (String) -> Unit
+    ): CommandResult = execStreaming(workspaceId, rootfsPath, command, timeoutSeconds, onLine)
+
+    /**
+     * run a recovery-owned one-shot command.
+     *
+     * The caller ([com.fem.linexa.service.rootfs.integrity.DpkgRecoveryService])
+     * already holds the canonical `.linexa/package.lock`, so the
+     * implementation must NOT:
+     *
+     *  - re-enter the package-operation queue or its journal (that
+     *    would self-deadlock on the lock the caller owns and create a second
+     *    `PACKAGE_OPERATION` record for one recovery);
+     *  - prepend the automatic idle-gated `dpkg --configure -a` preflight
+     *    (it would turn the read-only `dpkg --audit` into a repair and
+     *    bypass the coordinator's consent/precondition rules).
+     *
+     * The normal process launch, timeout, output capture, and guest repairs
+     * still apply.
+     *
+     * The default body preserves every existing implementation (including
+     * JVM fakes): a runtime that does not override it delegates to [exec].
+     */
+    suspend fun execRecoveryCommand(
+        workspaceId: String,
+        rootfsPath: String,
+        command: String,
+        timeoutSeconds: Long = 120L
+    ): CommandResult = exec(workspaceId, rootfsPath, command)
+
+    /**
+     * start a long-lived guest daemon ([command]) for [workspaceId].
      *
      * Unlike [exec] (a bounded one-shot PRoot invocation whose
      * `--kill-on-exit` reaps any backgrounded child the moment the command
@@ -149,26 +211,28 @@ interface ContainerRuntime {
         command: String
     ): Boolean
 
-    /** §1.83: stop a named guest daemon (SIGTERM via its PRoot host, then forced kill if needed). Idempotent. */
+    /** stop a named guest daemon (SIGTERM via its PRoot host, then forced kill if needed). Idempotent. */
     suspend fun stopDaemon(workspaceId: String, name: String)
 
-    /** §1.83: whether a named guest daemon is currently alive for [workspaceId]. */
+    /** whether a named guest daemon is currently alive for [workspaceId]. */
     fun isDaemonAlive(workspaceId: String, name: String): Boolean
 
-    /** §1.83: stop every guest daemon for a workspace (used on session teardown). */
+    /** stop every guest daemon for a workspace (used on session teardown). */
     suspend fun stopAllDaemons(workspaceId: String)
 
     /**
-     * §1.97/W5 — startup recovery sweep: reclaim stale runtime scratch left by
-     * a previous process that died abnormally (force-kill, LMK, process death).
+     * startup recovery sweep: report runtime artifacts left by a
+     * previous process that died abnormally (force-kill, LMK, process death).
      *
-     * A fresh process has NO live in-memory state (§1.13/§1.16: RuntimeState
-     * and per-terminal state reset to empty), so every on-disk `PROOT_TMP_DIR`
-     * scope under the shared parent — and every workspace directory carrying a
-     * leftover tmux control socket — is stale by definition. This method
-     * releases/deletes them, reusing the idempotent primitives
-     * ([BootstrapManager.releaseProotTmpDir], the workspace-close tmux
-     * hygiene) rather than duplicating process-kill logic.
+     * A fresh process has NO live in-memory state (RuntimeState
+     * and per-terminal state reset to empty) and therefore cannot prove that
+     * any on-disk `PROOT_TMP_DIR` scope, tmux socket, or `.shutdown-pending`
+     * marker is safe to remove: the old process may still be alive or its
+     * scratch may still be in use. This sweep is consequently
+     * **non-destructive**: it never deletes scopes, kills processes/socket
+     * servers, or consumes markers. It only inventories them and reports
+     * retained/unresolved counts so marked workspaces stay isolated while
+     * unrelated workspaces remain startable.
      *
      * Must only be called on a fresh process BEFORE any workspace/exec/daemon
      * opens (the lifecycle manager serializes this against START/STOP/RESTART);
@@ -179,23 +243,44 @@ interface ContainerRuntime {
     suspend fun startupRecoverySweep(): RecoverySweepReport
 }
 
-/** §1.97/W5 — deterministic outcome of a [ContainerRuntime.startupRecoverySweep]. */
+/**
+ * Thrown when a shutdown/close operation could not confirm that every
+ * component process is gone (unreadable `/proc`, missing/incomplete identity,
+ * UID mismatch, surviving processes, or an incomplete scan).
+ *
+ * Callers must treat this as "not stopped": keep the workspace/terminal
+ * records, active cleanup gate, lifecycle marker, and scratch resources so a
+ * retry can resume containment. Never report `Stopped`, clear the marker, or
+ * release scratch on this outcome.
+ */
+class ShutdownIncompleteException(
+    message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+/** deterministic outcome of a [ContainerRuntime.startupRecoverySweep]. */
 data class RecoverySweepReport(
     val releasedScopes: Int,
     val staleSocketsCleaned: Int,
-    val failures: Int
+    val failures: Int,
+    /** Scopes preserved because a fresh process cannot prove ownership. */
+    val retainedScopes: Int = 0,
+    /** Tmux/control socket artifacts preserved for the same reason. */
+    val retainedSockets: Int = 0,
+    /** Startup-shutdown markers (`.shutdown-pending`) left for resolution. */
+    val unresolvedMarkers: Int = 0
 )
 
-// CommandResult moved to com.fem.linexa.domain.runtime.CommandResult (Phase 6b).
+// CommandResult moved to com.fem.linexa.domain.runtime.CommandResult.
 // It is a carrier-only DTO (exitCode/output/error) with no service-layer-specific
 // fields, so it lives in the domain layer alongside DEFAULT_TERMINAL_ID, RuntimeState
-// and TerminalState — the same Phase 6a precedent that moved the terminal-id constant
+// and TerminalState — the same precedent that moved the terminal-id constant
 // out of this package. Imported above. The previous in-seam declaration made every
 // domain consumer of RuntimeBinder.execCommand() a frozen Rule-1 violator; this file's
 // `data class` body is now just the seam-specific RecoverySweepReport/TerminalKey.
 
 /**
- * §1.97/W1: composite key identifying one interactive session — the PRoot
+ * composite key identifying one interactive session — the PRoot
  * runtime addresses sessions by `(workspaceId, terminalId)` rather than by
  * workspace alone. A typed key class (preferred over a raw `Pair` so the
  * shape is discoverable and can carry semantics later).
@@ -205,14 +290,14 @@ data class TerminalKey(
     val terminalId: String
 )
 
-// §1.97/W1: the default terminal of a workspace is
+// the default terminal of a workspace is
 // [com.fem.linexa.domain.runtime.DEFAULT_TERMINAL_ID], declared in
 // `domain.runtime` next to RuntimeState/TerminalState rather than here.
-// Phase 6a moved it so `ui.screens.workspace` (WorkspaceNavGraph resolves a
+//  moved it so `ui.screens.workspace` (WorkspaceNavGraph resolves a
 // requested terminal id against the workspace default) can name it without
 // importing from this package — the internal container seam. It is imported
 // above and used as the default argument of getTerminal/isTerminalAlive/
 // closeTerminal, exactly as before.
 
-/** §1.92: default timeout for streaming package-manager operations (30 min). */
+/** default timeout for streaming package-manager operations (30 min). */
 const val OPERATION_TIMEOUT_SECONDS = 1800L

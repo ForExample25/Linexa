@@ -75,6 +75,92 @@ enum class QuickActionKind(val yaml: String) {
     }
 }
 
+/** Schema v2 — what an application IS, stated rather than guessed. */
+enum class QuickAppKind(val yaml: String) {
+    CLI("cli"),
+    GUI("gui"),
+    SERVICE("service");
+
+    companion object {
+        fun fromYaml(value: String?): QuickAppKind? =
+            entries.firstOrNull { it.yaml == value?.trim()?.lowercase() }
+    }
+}
+
+/** Schema v2 — capabilities a workspace must provide before an app is useful. */
+enum class QuickAppRequirement(val yaml: String) {
+    NETWORK("network"),
+    ACCOUNT("account"),
+    DESKTOP("desktop"),
+    GPU("gpu"),
+    STORAGE("storage");
+
+    companion object {
+        fun fromYaml(value: String?): QuickAppRequirement? =
+            entries.firstOrNull { it.yaml == value?.trim()?.lowercase() }
+    }
+}
+
+/** Schema v2 — the C library an app's guest binaries require. */
+enum class QuickLibc(val yaml: String) {
+    GLIBC("glibc"),
+    MUSL("musl");
+
+    companion object {
+        fun fromYaml(value: String?): QuickLibc? =
+            entries.firstOrNull { it.yaml == value?.trim()?.lowercase() }
+    }
+}
+
+/**
+ * Schema v2 application metadata. Every field is optional and absent means
+ * "the catalog did not state it"; nothing here is inferred from the name or
+ * command. [sizeEstimateMb] stays null unless a real measurement is recorded —
+ * never a guess.
+ */
+data class QuickCommandMeta(
+    val kind: QuickAppKind? = null,
+    val publisher: String? = null,
+    val homepage: String? = null,
+    val categoryTags: List<String> = emptyList(),
+    val requires: List<QuickAppRequirement> = emptyList(),
+    val libc: List<QuickLibc> = emptyList(),
+    /** Guest architecture tokens; the only supported device target is `aarch64`. */
+    val arch: List<String> = emptyList(),
+    val sizeEstimateMb: Double? = null,
+    val license: String? = null
+)
+
+/**
+ * Schema v2 — per-package-manager command family, keyed by `apt`/`apk`/`dnf`/
+ * `pacman`. A variant states only the commands it overrides; absent commands
+ * fall back to the application's action children in 's resolver.
+ */
+data class QuickCommandVariant(
+    val install: String? = null,
+    val remove: String? = null,
+    val update: String? = null,
+    val launch: String? = null
+) {
+    /** True when this variant overrides nothing (rejected by the parser). */
+    fun isEmpty(): Boolean =
+        install == null && remove == null && update == null && launch == null
+
+    /**
+     * The command this variant supplies for [kind], or null when the variant
+     * does not override that action. `check` has no variant field because it
+     * is not a package-manager operation.
+     */
+    fun commandFor(kind: QuickActionKind?): String? =
+        when (kind) {
+            QuickActionKind.INSTALL -> install
+            QuickActionKind.REMOVE -> remove
+            QuickActionKind.UPDATE -> update
+            QuickActionKind.LAUNCH -> launch
+            QuickActionKind.CHECK, null -> null
+        }
+}
+
 /**
  * One node of the resolved command tree.
  *
@@ -92,6 +178,14 @@ enum class QuickActionKind(val yaml: String) {
  * @param actionKind optional semantic tag on an ACTION node.
  * @param asRoot true when the action runs in the root-emulated terminal.
  * @param icon optional icon key, resolved against the UI's fixed table.
+ * @param meta schema-v2 application metadata; only APPLICATION may carry it.
+ * @param prerequisites schema-v2 guest packages/commands needed before install;
+ *   checked and installed through the workspace's package manager before the
+ *  app's own install command, never run as raw catalog shell text.
+ * @param dataPaths schema-v2 guest paths the app owns; only absolute or `~/`
+ *   paths without `..` are accepted.
+ * @param variants schema-v2 per-package-manager command overrides; only
+ *   APPLICATION may carry them.
  */
 data class QuickCommandNode(
     val id: String,
@@ -102,7 +196,11 @@ data class QuickCommandNode(
     val command: String? = null,
     val actionKind: QuickActionKind? = null,
     val asRoot: Boolean = false,
-    val icon: String? = null
+    val icon: String? = null,
+    val meta: QuickCommandMeta? = null,
+    val prerequisites: List<String> = emptyList(),
+    val dataPaths: List<String> = emptyList(),
+    val variants: Map<String, QuickCommandVariant> = emptyMap()
 )
 
 /**
@@ -157,8 +255,11 @@ data class QuickCommandsCatalog(
     val distributions: Map<String, QuickCommandsDistribution>
 ) {
     companion object {
-        /** The one schema version this build parses. */
-        const val SUPPORTED_SCHEMA_VERSION = 1
+        /** The schema versions this build parses: v1 (unchanged) and v2. */
+        val SUPPORTED_SCHEMA_VERSIONS: Set<Int> = setOf(1, 2)
+
+        /** The newest schema version this build writes/tests against. */
+        const val LATEST_SCHEMA_VERSION = 2
 
         /** The portable branch every workspace receives. */
         const val KEY_COMMON = "common"
@@ -167,5 +268,8 @@ data class QuickCommandsCatalog(
         val KNOWN_DISTRIBUTION_KEYS: Set<String> = setOf(
             KEY_COMMON, "ubuntu", "debian", "fedora", "arch", "alpine"
         )
+
+        /** The package-manager families a schema-v2 `variants` block may use. */
+        val KNOWN_VARIANT_KEYS: Set<String> = setOf("apt", "apk", "dnf", "pacman")
     }
 }

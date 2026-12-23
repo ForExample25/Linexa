@@ -9,9 +9,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.151 — JVM tests for [VncZlibStream].
+ * JVM tests for [VncZlibStream].
  *
- * These exist for one defect in particular. RFB 3.8 §7.7.6 makes the ZRLE zlib
+ * These exist for one defect in particular. RFB 3.8 makes the ZRLE zlib
  * stream continuous across the whole connection: the server flushes at each
  * rectangle boundary but never resets the dictionary, so a rectangle's payload is a
  * *slice* of one stream and not a self-contained zlib document. A per-rectangle
@@ -129,7 +129,7 @@ class VncZlibStreamTest {
     @Test
     fun theBufferIsReusedAcrossRectangles() {
         // Reallocating megabytes per framebuffer update would hand the per-frame cost
-        // back to the allocator that §1.150 exists to take work away from.
+        // back to the allocator that exists to take work away from.
         val payload = ByteArray(1000) { it.toByte() }
         inflated(server.rectangle(payload))
         val first = stream.buffer
@@ -164,7 +164,7 @@ class VncZlibStreamTest {
     @Test
     fun corruptBytesFailLoudRatherThanReturningPartialData() {
         // The stream is shared by the whole session, so a corrupt rectangle cannot be
-        // skipped past — §1.114 settled that a lost framing is fatal.
+        // skipped past — settled that a lost framing is fatal.
         val e = assertThrows(IllegalStateException::class.java) {
             stream.inflate(byteArrayOf(0x11, 0x22, 0x33, 0x44, 0x55, 0x66))
         }
@@ -179,7 +179,7 @@ class VncZlibStreamTest {
         // The check has to precede `needsInput()`, which is also true here (the input
         // is exhausted): the other order makes this case unreachable and turns a
         // terminated stream into an endless run of empty rectangles — a frozen
-        // desktop with no error, which is the failure mode §1.114 legislated against.
+        // desktop with no error, which is the failure mode legislated against.
         val deflater = Deflater()
         deflater.setInput(ByteArray(32) { 3 })
         deflater.finish()

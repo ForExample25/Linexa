@@ -23,7 +23,7 @@ import java.io.File
  *   It creates an EGL/GLES context through the device's own GPU driver stack
  *   (ANGLE → Vulkan → Mali) and serves the virgl vtest protocol on a Unix
  *   socket placed INSIDE the workspace rootfs, so the guest reaches it through
- *   the existing R-5 `/run` bind — **no new bind mount, no patched proot, no
+ *  the existing `/run` bind — **no new bind mount, no patched proot, no
  *   DRM node, no root**.
  * - **Guest side**: stock Mesa with the `virpipe` (virgl-over-vtest) driver.
  *   The launch env carries `GALLIUM_DRIVER=virpipe` and
@@ -38,19 +38,25 @@ import java.io.File
  *   device already has.
  * - **Why the binaries are not bundled in this build**: the Termux
  *   `virglrenderer-android 1.3.0` build resolves its ANGLE backend through a
- *   COMPILED-IN path (`/data/data/com.termux/files/usr/opt/angle-android/gl/`,
- *   verified by an on-device dlopen-failure log) and never falls back to plain
- *   soname resolution — so inside the Linexa app sandbox the backend cannot
- *   load. Bundling unverifiable-at-runtime binaries against Linexa's
- *   provenance standards is worse than not shipping them; the supervisor
-   *  probes for the triplet and reports a precise Degraded state when absent.
- *   See `docs/investigations/GPU_ACCELERATION_IMPLEMENTATION_REPORT.md`.
+ *   hard-coded host path (confirmed by an on-device dlopen-failure log) and
+ *   never falls back to plain soname resolution — so inside the Linexa app
+ *   sandbox the backend cannot load. Bundling unverifiable-at-runtime binaries
+ *   against Linexa's provenance standards is worse than not shipping them; the
+ *   supervisor probes for the triplet and reports a precise Degraded state when
+ *   absent.
  *
  * Naming: the binaries follow the existing `lib__*__.so` jniLibs convention
  * (`AGP` packages only `lib*.so`; see `BINARY-MANIFEST.md`) so a future build
  * with a fixed ANGLE resolution drops in without code changes.
  */
 object VirglHostServer {
+
+    /**
+     * `WorkspaceHealthRegistry` component key for the GPU feature. Shared by
+     * [WorkspaceGpuSupervisor] (the writer) and the Features tab (the reader),
+     * so a mis-typed literal cannot make a degradation invisible.
+     */
+    const val HEALTH_COMPONENT: String = "gpu"
 
     /** jniLibs file name of the host vtest server binary. */
     const val BINARY_FILE: String = "lib__bin__virgl_test_server__.so"
@@ -63,7 +69,7 @@ object VirglHostServer {
 
     /**
      * The socket path as the GUEST resolves it. The host socket lives at
-     * `{rootfs}/run/linexa-gpu/virgl.sock`; the existing R-5 bind
+     * `{rootfs}/run/linexa-gpu/virgl.sock`; the existing bind
      * (`{rootfs}/run:/run`) makes the two views the same directory, which is
      * what keeps this feature at zero new bind mounts.
      */
@@ -72,7 +78,7 @@ object VirglHostServer {
     /** Socket file name inside [hostSocketDir]; must match [GUEST_SOCKET_PATH]. */
     const val SOCKET_FILE_NAME: String = "virgl.sock"
 
-    /** Host socket dir relative to the rootfs root; under the R-5 `/run` bind. */
+    /** Host socket dir relative to the rootfs root; under the `/run` bind. */
     const val HOST_DIR_UNDER_ROOTFS: String = "run/linexa-gpu"
 
     /** How long [WorkspaceGpuSupervisor] waits for the server to bind its socket. */
@@ -113,7 +119,7 @@ object VirglHostServer {
     /**
      * The HOST directory the server creates its socket in. Under the rootfs's
      * own `/run` (created 1777 by `GuestRootfsInitializer.ensureGuestRun`), so
-     * the R-5 bind exposes it to the guest unchanged.
+     * the bind exposes it to the guest unchanged.
      */
     fun hostSocketDir(rootfsPath: String): File = File(File(rootfsPath), HOST_DIR_UNDER_ROOTFS)
 

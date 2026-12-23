@@ -8,7 +8,7 @@ import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 
 /**
- * §1.146 — parses and validates a distribution profile document.
+ * parses and validates a distribution profile document.
  *
  * ## One parser, two trust levels
  *

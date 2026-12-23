@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.146 — the packing-convention bug, pinned.
+ * the packing-convention bug, pinned.
  *
  * Every case below is drawn from a real archive: Debian/Ubuntu pack bare,
  * Alpine and Arch Linux ARM pack with `./`. Detection compared raw names

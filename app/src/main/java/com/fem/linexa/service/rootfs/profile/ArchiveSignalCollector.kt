@@ -4,12 +4,12 @@ import com.fem.linexa.service.installer.RootFsProbe
 import com.fem.linexa.service.rootfs.ArchiveEntryPath
 
 /**
- * §1.146 — accumulates [ArchiveSignals] during the single tar walk the scan
+ * accumulates [ArchiveSignals] during the single tar walk the scan
  * pass already performs.
  *
  * ## Why a collector object
  *
- * The pre-§1.146 scan loop held six mutable locals (`osRelease`,
+ * The pre- scan loop held six mutable locals (`osRelease`,
  * `alpineRelease`, `archRelease`, `debianVersion`, `fedoraRelease`,
  * `archHints`) and a `when (lowerName)` over hardcoded literals. Every new
  * distribution meant another local, another branch, and another argument
@@ -22,7 +22,7 @@ import com.fem.linexa.service.rootfs.ArchiveEntryPath
  * tested by feeding it that archive's entry names and bytes, with no Android,
  * no `ContentResolver` and no staging directory.
  *
- * ## Root-prefix awareness (§1.147)
+ * ## Root-prefix awareness
  *
  * An archive may wrap the rootfs in one top-level directory (`rootfs/etc/...`).
  * The collector cannot know whether that directory is a wrapper until the walk

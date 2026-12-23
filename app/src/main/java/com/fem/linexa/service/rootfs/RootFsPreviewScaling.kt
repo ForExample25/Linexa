@@ -1,7 +1,7 @@
 package com.fem.linexa.service.rootfs
 
 /**
- * §1.124 — the pure half of decoding a declared preview image: how much to
+ * the pure half of decoding a declared preview image: how much to
  * downsample it, and when to refuse to decode it at all.
  *
  * Deliberately free of Android types so it can be unit-tested on the JVM. The
@@ -11,14 +11,14 @@ package com.fem.linexa.service.rootfs
  * the framework with the numbers this object produced.
  *
  * Why a size limit exists at all: a preview is the only declaration that names
- * a **file inside a guest-writable rootfs** (§1.121), and the guest can replace
+ * a **file inside a guest-writable rootfs**, and the guest can replace
  * it at any point after install. [RootFsPreviewImage] guarantees the file is
  * *contained* and has an image extension, but containment says nothing about
  * its contents — a 40-byte PNG header can legitimately declare 60000×60000,
  * which `BitmapFactory` would try to allocate as ~14 GB and take the process
  * down with an OOM. That is a denial of service reachable from an installed
  * image's own rootfs, so the bounds are checked *before* the pixels are ever
- * read, and an over-limit image is simply "no preview" like every other §1.121
+ * read, and an over-limit image is simply "no preview" like every other
  * rejection.
  */
 object RootFsPreviewScaling {
@@ -80,7 +80,7 @@ object RootFsPreviewScaling {
      * The identity a decoded preview may be cached against: path plus the two
      * cheap `stat` fields that change when the file is rewritten.
      *
-     * The *resolution* of a preview is deliberately never cached (§1.121(b) —
+     * The *resolution* of a preview is deliberately never cached ((b)
      * the guest can plant a symlink after install), but once resolution has
      * succeeded on this call, re-decoding the same unchanged bytes on every
      * recomposition would be pure waste. Keying on content identity rather than

@@ -6,6 +6,7 @@ import com.fem.linexa.core.logging.DebugCapture
 import com.fem.linexa.core.logging.Logger
 import com.fem.linexa.core.perf.PerfCounters
 import com.fem.linexa.core.perf.PerfTrace
+import com.fem.linexa.core.security.SecretRedaction
 import com.fem.linexa.service.runtime.RuntimeTrace
 import com.termux.terminal.TerminalColorScheme
 import com.termux.terminal.TerminalEmulator
@@ -68,7 +69,7 @@ class TermuxPtySession(
     override val events: SharedFlow<PtyEvent> = _events.asSharedFlow()
 
     /**
-     * SS-002 + F-021: discrete events must reach consumers, but the queue that
+     * SS-002 +: discrete events must reach consumers, but the queue that
      * carries them must not be unbounded. The old design drained an UNLIMITED
      * channel, so a guest that floods OSC 52 (ClipboardText) or repeatedly
      * retitles itself could grow the queue for as long as a subscriber lagged
@@ -134,7 +135,7 @@ class TermuxPtySession(
 
     private val exitDeferred = CompletableDeferred<Int>()
 
-    /** §1.68 chain diagnostic: session age anchor. */
+    /**  chain diagnostic: session age anchor. */
     private val createdAtMs = System.currentTimeMillis()
 
     private fun ageMs(): String = "${System.currentTimeMillis() - createdAtMs}ms"
@@ -204,19 +205,23 @@ class TermuxPtySession(
             val code = finishedSession?.exitStatus ?: -1
             Logger.w("TermuxPtySession", "Session for $workspaceId finished, exit=$code (was pid=${finishedSession?.pid ?: "?"})")
             Logger.i("TerminalChain", "CHAIN: onSessionFinished workspaceId=$workspaceId exit=$code age=${ageMs()}")
-            // §1.68: the child (tmux / proot / shell) writes its stderr to the
+            // the child (tmux / proot / shell) writes its stderr to the
             // pty, so the emulator transcript holds the real failure message.
             // Capture the tail now — the transcript is read back out when a
             // non-zero exit is surfaced as RuntimeState.Error.
             val outputTail = transcriptTail()
             if (outputTail.isNotEmpty()) {
-                Logger.w(TAG, "Child output tail for $workspaceId (${outputTail.length} chars):\n$outputTail")
+                // the pty echoes the launch command, which contains the
+                // profile's exported env values. The tail is a diagnostic, so
+                // log the command shape but never the assignment values.
+                val safeTail = SecretRedaction.redact(outputTail)
+                Logger.w(TAG, "Child output tail for $workspaceId (${safeTail.length} chars):\n$safeTail")
+                runtimeTrace.record(
+                    workspaceId,
+                    "onSessionFinished exit=$code lifetime=${ageMs()} " +
+                        "childOutput=${transcriptTailPreview(safeTail)}"
+                )
             }
-            runtimeTrace.record(
-                workspaceId,
-                "onSessionFinished exit=$code lifetime=${ageMs()} " +
-                    "childOutput=${transcriptTailPreview(outputTail)}"
-            )
             exitDeferred.complete(code)
             emitEvent(PtyEvent.Finished(code))
             eventChannel.close()
@@ -287,9 +292,9 @@ class TermuxPtySession(
     // configuration only, and the child process is forked on the first
     // updateSize() call (initializeEmulator is called while the emulator is
     // null) — exactly the lifecycle the former GPL backend had, which the
-    // §1.145 fork-on-caller's-thread rule was written against.
+    //  fork-on-caller's-thread rule was written against.
     //
-    // §1.30: argv[0] MUST be the program path itself, never the first flag.
+    // argv[0] MUST be the program path itself, never the first flag.
     // The vendored module's native create_subprocess builds the child argv
     // verbatim from this array and then execvp(executable, argv) — it does NOT
     // prepend the executable. Prepend here (the single point every PtySession
@@ -327,7 +332,7 @@ class TermuxPtySession(
         runtimeTrace.record(workspaceId, "TerminalSession.updateSize ENTER (starts child)")
         session.updateSize(columns, rows, 0, 0)
         runtimeTrace.record(workspaceId, "TerminalSession.updateSize RETURN")
-        // §1.59 chain audit: record what the pty actually spawned. A
+        //  chain audit: record what the pty actually spawned. A
         // non-positive pid here means the child failed to start (fork/exec
         // error inside the module's native code) — the session then exits
         // almost immediately and `onSessionFinished` logs the code.
@@ -422,7 +427,7 @@ class TermuxPtySession(
     }
 
     /**
-     * §1.68: printable tail of the pty's scrollback transcript — the real
+     * printable tail of the pty's scrollback transcript — the real
      * stderr/stdout the child wrote before it exited (tmux error message,
      * proot abort line, shell "not found", …). Control frames are stripped
      * but UTF-8 text is preserved so the message stays readable; the tail
@@ -458,7 +463,7 @@ class TermuxPtySession(
         // this terminal's scratch tree.
         PerfTrace.abandonTerminal(id, "destroyed-before-first-screen-update")
         session.finishGracefully()
-        // SS-002 + F-021: no consumer can need this session's discrete events
+        // SS-002 +: no consumer can need this session's discrete events
         // after an explicit destroy; stop both pumps so neither can outlive
         // the session.
         eventChannel.close()
@@ -469,7 +474,7 @@ class TermuxPtySession(
     private companion object {
         const val TAG = "TermuxPtySession"
 
-        /** F-021: fixed capacity of the transient-event queue (drop-oldest). */
+        /** fixed capacity of the transient-event queue (drop-oldest). */
         const val EVENT_BUFFER_CAPACITY = 64
 
         /**
@@ -480,7 +485,7 @@ class TermuxPtySession(
          */
         const val TRANSCRIPT_ROWS: Int = 2000
 
-        /** §1.68: max chars of child pty output surfaced on a failed session. */
+        /** max chars of child pty output surfaced on a failed session. */
         const val MAX_CAPTURE_CHARS = 1200
 
         /**
@@ -491,7 +496,7 @@ class TermuxPtySession(
         const val PREVIEW_MAX_COLUMNS = 10_000
         const val PREVIEW_MAX_ROWS = 10_000
 
-        /** §1.68: strip C0 control frames (\x00–\x08, \x0B, \x0C, \x0E–\x1F) but keep \n \r \t. */
+        /** strip C0 control frames (\x00–\x08, \x0B, \x0C, \x0E–\x1F) but keep \n \r \t. */
         val TRAIL_CONTROL_RE = Regex("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]")
     }
 }

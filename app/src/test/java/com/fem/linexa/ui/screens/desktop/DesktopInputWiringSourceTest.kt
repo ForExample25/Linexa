@@ -7,7 +7,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 8 (§1.138) structural guard for the desktop's input and window
+ * UI/UX structural guard for the desktop's input and window
  * handling.
  *
  * Every defect this phase fixes was a *wiring* defect that compiled perfectly and
@@ -15,11 +15,11 @@ import org.junit.Test
  * inline in the `View`, the keyboard's only trigger was a tap that was also a
  * click, the composing callback typed its whole region, and the activity was
  * recreated by the rotation the desktop itself requested. There is no Compose UI
- * harness in this repo (§1.124(a)), so the alternative to a source test is no
+ * harness in this repo ((a)), so the alternative to a source test is no
  * coverage at all of the parts that are not pure functions.
  *
- * Same technique and rationale as `AboutWiringSourceTest` (§1.130),
- * `SettingsWiringSourceTest` (§1.129) and `DebugInfoWiringSourceTest` (§1.137).
+ * Same technique and rationale as `AboutWiringSourceTest`,
+ * `SettingsWiringSourceTest` and `DebugInfoWiringSourceTest`.
  *
  * 2026-11-13 (10D): the MotionEvent action→kind mapping moved to `VncTouchKind`
  * and its totality is asserted behaviourally in VncTouchKindTest; the tests
@@ -56,7 +56,7 @@ class DesktopInputWiringSourceTest {
 
     @Test
     fun theSurfaceDelegatesToTheGestureStateMachine() {
-        // A pure machine nothing calls is the §1.19 defect class: every rule in
+        // A pure machine nothing calls is the defect class: every rule in
         // VncTouchGestureTest would pass while the view kept its old inline logic.
         //
         // Desktop Touch work (2026-08): there are now TWO machines behind one
@@ -143,11 +143,11 @@ class DesktopInputWiringSourceTest {
         )
     }
 
-    // ── pointing is relative (§1.139) ────────────────────────────────────
+    // ── pointing is relative ────────────────────────────────────
 
     @Test
     fun theViewOwnsARelativeCursor() {
-        // The §1.139 fix. Forwarding the touch position teleported the remote cursor
+        // The fix. Forwarding the touch position teleported the remote cursor
         // under the fingertip on the first sample of every gesture, so the absolute
         // coordinate RFB requires has to be synthesised from finger deltas instead.
         assertTrue(
@@ -318,7 +318,7 @@ class DesktopInputWiringSourceTest {
     @Test
     fun theWindowModeIsAppliedFromADisposableEffect() {
         // A LaunchedEffect only runs its else branch on a state *change*, so leaving
-        // a running desktop left the bars hidden on every later screen (§1.125).
+        // a running desktop left the bars hidden on every later screen.
         assertTrue(screen.contains("DisposableEffect(windowMode)"))
         assertTrue(screen.contains("onDispose"))
     }
@@ -335,7 +335,7 @@ class DesktopInputWiringSourceTest {
     fun theBarsAreRestoredUnconditionallyOnDispose() {
         // Restoring only when the mode had hidden them would leak hidden bars out of
         // any state transition the effect did not see.
-        // §1.140: anchored inside the window-mode effect specifically. The screen has
+        // anchored inside the window-mode effect specifically. The screen has
         // more than one DisposableEffect now (the VNC client is released on dispose
         // too), so the first `onDispose` in the file is not necessarily this one.
         val onDispose = screen
@@ -376,15 +376,15 @@ class DesktopInputWiringSourceTest {
         )
     }
 
-    // ── the connection is released when the screen goes away (§1.140) ─────
+    // ── the connection is released when the screen goes away ─────
 
     @Test
     fun theVncClientIsDisconnectedOnDispose() {
-        // §1.140: the connect/disconnect effect is keyed on the state, so its else
+        // the connect/disconnect effect is keyed on the state, so its else
         // branch runs only on a *transition* — leaving a running desktop (the back
         // arrow) is not one, so the socket, its two buffered streams and the
         // server-side client connection leaked on every visit, and the next visit
-        // opened another on top. Same defect class as §1.125's fullscreen effect.
+        // opened another on top. Same defect class as 's fullscreen effect.
         assertTrue(
             "DesktopScreen must release the VNC client on dispose",
             screen.contains("DisposableEffect(vncClient)")
@@ -401,9 +401,9 @@ class DesktopInputWiringSourceTest {
 
     @Test
     fun leavingTheDesktopDoesNotStopTheGuestDaemons() {
-        // Xvnc and the X session are workspace-owned guest daemons (§1.83), so the
+        // Xvnc and the X session are workspace-owned guest daemons, so the
         // dispose above must close the *client* only — stopping them here would make
-        // backing out of the screen kill the user's desktop, and §1.114's
+        // backing out of the screen kill the user's desktop, and 's
         // reattach-on-re-entry would have nothing to reattach to.
         val onDispose = screen
             .substringAfter("DisposableEffect(vncClient)")

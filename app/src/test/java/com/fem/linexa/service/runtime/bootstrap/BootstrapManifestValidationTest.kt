@@ -20,7 +20,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * §1.71 — Roadmap Item 5: JVM tests for `BootstrapManager.setup()`'s
+ * Roadmap Item 5: JVM tests for `BootstrapManager.setup`'s
  * bootstrap-manifest validation against a REAL [BootstrapManager] (mock
  * [Application] only, like the other bootstrap tests), driven through the
  * test seam ([BootstrapManifestTestSeam]) since `Application.getAssets()`
@@ -64,7 +64,7 @@ class BootstrapManifestValidationTest {
     @Before
     fun setUp() {
         BootstrapManifestTestSeam.overrideJson = null
-        // §1.75: setup() step 7 installs host terminfo and reports a gap via
+        // setup step 7 installs host terminfo and reports a gap via
         // lastError when no assets are available; seed the seam (mirror of
         // the manifest seam) so a clean environment really is clean and this
         // suite's `lastError == null` contract stays about the manifest.
@@ -143,7 +143,7 @@ class BootstrapManifestValidationTest {
     @Test
     fun noManifest_validationSkipped_existingBehaviorUnchanged() {
         // No asset, no override -> validation must be a silent no-op and the
-        // pre-§1.71 setup() behavior must be exactly preserved.
+        // pre- setup behavior must be exactly preserved.
         manager.setup()
         assertNull(manager.lastError)
         assertTrue(manager.isReady)

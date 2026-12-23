@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.runtime
 
 /**
- * Workspace Runtime Health (§6 of the transformation spec — the observable
+ * Workspace Runtime Health (of the transformation spec — the observable
  * `DEGRADED` member of the workspace lifecycle).
  *
  * ## Why health is a field of [RuntimeState.Running], not a sibling state
@@ -21,7 +21,7 @@ package com.fem.linexa.domain.runtime
  * A [Degraded] health is reported per *component* ([RuntimeDegradation]) —
  * ssh, notifications, clipboard, audio, network, desktop, persistence,
  * `daemon:<name>` — so the UI can show exactly which subsystem fell over
- * while the workspace itself keeps running (§28 failure-recovery matrix:
+ * while the workspace itself keeps running (failure-recovery matrix:
  * a desktop failure keeps the terminal alive; a network failure keeps the
  * runtime alive; a persistence failure must not silently claim persistence).
  */
@@ -33,7 +33,7 @@ data class RuntimeDegradation(
     /** Human-readable, user-surfaceable description of what failed. */
     val detail: String,
 ) {
-    /** Presentation label for the diagnostics surface (§29). */
+    /** Presentation label for the diagnostics surface. */
     val componentLabel: String
         get() = component.removePrefix(DAEMON_COMPONENT_PREFIX)
             .replaceFirstChar { it.uppercase() }

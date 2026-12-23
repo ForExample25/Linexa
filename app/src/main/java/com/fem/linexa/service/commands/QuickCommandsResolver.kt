@@ -56,13 +56,17 @@ class QuickCommandsResolver @Inject constructor(
      */
     fun resolve(distroKey: String?, version: String?): List<QuickCommandNode> {
         val catalog = loader.catalog() ?: return emptyList()
+        val key = distroKey?.trim()?.lowercase(Locale.US)
+        val family = QuickPackageManagerFamily.of(key)
         val out = mutableListOf<QuickCommandNode>()
 
-        catalog.distributions[distroKey?.trim()?.lowercase(Locale.US)]?.let { distro ->
-            out += resolveBranch(distro, version)
+        catalog.distributions[key]?.let { distro ->
+            out += resolveBranch(distro, version, family)
         }
         catalog.distributions[QuickCommandsCatalog.KEY_COMMON]?.let { common ->
-            out += resolveBranch(common, null)
+            // The portable branch has no package-manager family: it may carry
+            // applications with explicit children, never a variant-only app.
+            out += resolveBranch(common, null, family = null)
         }
         return out
     }
@@ -82,12 +86,91 @@ class QuickCommandsResolver @Inject constructor(
         return null
     }
 
-    private fun resolveBranch(distribution: QuickCommandsDistribution, version: String?): List<QuickCommandNode> {
+    private fun resolveBranch(
+        distribution: QuickCommandsDistribution,
+        version: String?,
+        family: String?
+    ): List<QuickCommandNode> {
         val rule = matchingRule(distribution, version)
-        val base = distribution.default.categories
+        // Variants are materialized BEFORE version patches: a patch that
+        // targets a synthesized action id (e.g. Ubuntu 24.04's
+        // `python3-install`) must win over the variant's generic command.
+        val base = distribution.default.categories.mapNotNull { materialize(it, family) }
         if (rule == null) return base
-        return base.map { applyRule(it, rule) } + rule.categories
+        val extra = rule.categories.mapNotNull { materialize(it, family) }
+        return base.map { applyRule(it, rule) } + extra.map { applyRule(it, rule) }
     }
+
+    /**
+     * Resolves schema-v2 `variants` into ordinary ACTION children.
+     *
+     * ## Contract
+     *
+     * - `variants` is keyed by package-manager FAMILY ([QuickPackageManagerFamily]),
+     *   never by distribution. A workspace's family comes from its distro key;
+     *   unknown/portable inputs have no family.
+     * - A variants-only application (no `children`) synthesizes one action per
+     *   command its family variant supplies, in [SYNTHESIS_ORDER]. This is the
+     *   only order that reproduces the shipped v1 catalog: every launch-bearing
+     *   app lists Launch first, and every install/remove app lists Install
+     *   before Uninstall. IDs stay `${app.id}-${kind.yaml}` and names stay
+     *   `Install`/`Uninstall`/`Update`/`Launch`, matching v1 exactly.
+     * - When `children` exist, they are authoritative for the action set,
+     *   order and metadata; a matching variant replaces only the command of
+     *   the child with the same [QuickActionKind]. No action is invented.
+     * - A variants-only application with no variant for this workspace's
+     *   family is omitted from this branch. It never borrows another family's
+     *   command (ADR-31), which would run the wrong package manager.
+     * - `variants` is cleared on the resolved tree: consumers see only actions.
+     */
+    private fun materialize(node: QuickCommandNode, family: String?): QuickCommandNode? {
+        if (node.type == QuickNodeType.APPLICATION && node.variants.isNotEmpty()) {
+            val variant = family?.let { node.variants[it] }
+            if (variant != null) {
+                val children = if (node.children.isEmpty()) {
+                    synthesizeActions(node, variant)
+                } else {
+                    node.children.map { child -> variantCommand(child, variant) }
+                }
+                return node.copy(children = children, variants = emptyMap())
+            }
+            // No variant for this family. Explicit children remain usable
+            // (they are deliberate, possibly distro-specific, content);
+            // a variants-only app cannot resolve and is not offered at all.
+            if (node.children.isEmpty()) return null
+            return node.copy(children = node.children.map { child -> variantCommand(child, null) }, variants = emptyMap())
+        }
+
+        if (node.children.isEmpty()) return node
+        val children = node.children.mapNotNull { materialize(it, family) }
+        if (children.isEmpty()) return null
+        return node.copy(children = children)
+    }
+
+    /** The command [variant] supplies for [child]'s action kind, if any. */
+    private fun variantCommand(child: QuickCommandNode, variant: QuickCommandVariant?): QuickCommandNode {
+        if (child.type != QuickNodeType.ACTION) return child
+        val command = variant?.commandFor(child.actionKind) ?: return child
+        return child.copy(command = command)
+    }
+
+    /**
+     * Materializes a variants-only application. Field shape matches the v1
+     * catalog exactly: install/remove/update carry no icon, launch carries
+     * `terminal`, and no synthesized action carries a description.
+     */
+    private fun synthesizeActions(node: QuickCommandNode, variant: QuickCommandVariant): List<QuickCommandNode> =
+        SYNTHESIS_ORDER.mapNotNull { kind ->
+            val command = variant.commandFor(kind) ?: return@mapNotNull null
+            QuickCommandNode(
+                id = "${node.id}-${kind.yaml}",
+                name = SYNTHESIS_NAMES.getValue(kind),
+                type = QuickNodeType.ACTION,
+                command = command,
+                actionKind = kind,
+                icon = if (kind == QuickActionKind.LAUNCH) LAUNCH_ICON else null
+            )
+        }
 
     /** Applies [rule]'s patches onto [node] (identity-preserving, order-preserving). */
     private fun applyRule(node: QuickCommandNode, rule: QuickCommandsVersionRule): QuickCommandNode {
@@ -129,6 +212,28 @@ class QuickCommandsResolver @Inject constructor(
         }
 
         private val NUMERIC = Regex("[0-9]+")
+
+        /**
+         * The order synthesized variant actions appear in. Launch first is
+         * not cosmetic: it is the order all 14 launch-bearing v1 entries use,
+         * and the golden test compares full trees, including order.
+         */
+        private val SYNTHESIS_ORDER = listOf(
+            QuickActionKind.LAUNCH,
+            QuickActionKind.INSTALL,
+            QuickActionKind.UPDATE,
+            QuickActionKind.REMOVE
+        )
+
+        private val SYNTHESIS_NAMES = mapOf(
+            QuickActionKind.LAUNCH to "Launch",
+            QuickActionKind.INSTALL to "Install",
+            QuickActionKind.UPDATE to "Update",
+            QuickActionKind.REMOVE to "Uninstall"
+        )
+
+        /** Matches every launch action in the v1 catalog. */
+        private const val LAUNCH_ICON = "terminal"
     }
 }
 

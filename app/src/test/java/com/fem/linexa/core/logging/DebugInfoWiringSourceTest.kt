@@ -7,10 +7,10 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * UI/UX Phase 7 structural guard: "Enable debug info" actually disables the
+ * UI/UX structural guard: "Enable debug info" actually disables the
  * **collection** logic, and every capture site is behind the one flag.
  *
- * This is the §1.19 defect class in its purest form. A `DebugCapture` object, a
+ * This is the defect class in its purest form. A `DebugCapture` object, a
  * gate, and a guarded sink can each be perfectly correct while nothing starts the
  * gate — in which case the flag never changes, the app compiles, every other test
  * passes, and the user's toggle does nothing. Worse, the failure is *silent in the
@@ -21,7 +21,7 @@ import org.junit.Test
  * Asserted against module source because the pieces that must be connected are an
  * `Application`, an `object` with static call sites, and a Compose ViewModel — none
  * of which this repo can instantiate in a JVM test (there is no Robolectric and no
- * Compose UI harness, §1.124(a)). Same idiom as `FeatureSettingsWiringSourceTest`
+ * Compose UI harness, (a)). Same idiom as `FeatureSettingsWiringSourceTest`
  * and `AboutWiringSourceTest`.
  */
 class DebugInfoWiringSourceTest {
@@ -54,6 +54,8 @@ class DebugInfoWiringSourceTest {
         get() = source("src/main/java/com/fem/linexa/service/runtime/RuntimeTrace.kt")
     private val prootRuntime: String
         get() = source("src/main/java/com/fem/linexa/service/runtime/container/PRootContainerRuntime.kt")
+    private val stagedInstaller: String
+        get() = source("src/main/java/com/fem/linexa/service/installer/StagedRootFsInstaller.kt")
     private val detailViewModel: String
         get() = source("src/main/java/com/fem/linexa/ui/screens/workspace/WorkspaceDetailViewModel.kt")
     private val settingsTab: String
@@ -129,7 +131,7 @@ class DebugInfoWiringSourceTest {
     fun theLogcatWriteStaysUnconditional() {
         // A decision, not an omission: logcat is a platform-owned fixed-size ring
         // that Linexa cannot read, display, clear or retain, and it is the entire
-        // documented on-device diagnosis path (§1.59). Silencing it would make a
+        // documented on-device diagnosis path. Silencing it would make a
         // crash report from a user with debug off unactionable while reclaiming
         // nothing observable.
         val guardIndex = sink.indexOf("if (!DebugCapture.isEnabled()) return")
@@ -177,14 +179,27 @@ class DebugInfoWiringSourceTest {
         )
     }
 
-    // ── §16.3 (§1.167): the remaining two launch dumps ─────────────────────
+    @Test
+    fun theStagedAnalyzeBootstrapDumpIsGatedToo() {
+        val analyze = stagedInstaller
+            .substringAfter("override suspend fun analyze(")
+            .substringBefore("override suspend fun install(")
+        assertTrue(
+            "analyze must gate the expensive diagnoseAll() while still logging a cheap readiness summary",
+            analyze.contains("if (DebugCapture.isEnabled() || !bootstrapReady)") &&
+                analyze.contains("bootstrapManager.diagnoseAll()") &&
+                analyze.contains("Bootstrap ready (memoized=")
+        )
+    }
+
+    // the remaining two launch dumps ─────────────────────
 
     @Test
     fun theLaunchAndDaemonForensicDumpsAreGatedToo() {
         // These were the last unconditional expensive diagnostics in the runtime.
         // runProcess's dump is the costly one — up to five fingerprintPath calls at
         // nine filesystem operations each — and it ran on EVERY one-shot exec;
-        // startDaemon's ran on every desktop launch, because Xvnc is a §1.83 daemon.
+        // startDaemon's ran on every desktop launch, because Xvnc is a daemon.
         assertTrue(
             "runProcess must consult the flag before building any argv/env/fingerprint data",
             prootRuntime.contains("if (DebugCapture.isEnabled()) logLaunchForensics(spec)")
@@ -223,9 +238,9 @@ class DebugInfoWiringSourceTest {
 
     @Test
     fun theLaunchDumpsKeepTheirPreGatingContent() {
-        // §16.3's first item is a reachability change only. If the headers or the
+        // 's first item is a reachability change only. If the headers or the
         // truncation were rewritten at the same time, a reader who turns debug on
-        // would no longer see what the §1.52 audit evidence describes.
+        // would no longer see what the audit evidence describes.
         listOf(
             "=== FORENSIC: full argv (§1.52) ===",
             "=== FORENSIC: complete env passed to proot (§1.52, sorted) ===",
@@ -253,7 +268,7 @@ class DebugInfoWiringSourceTest {
     fun theRootfsInitLogGatesItsSuccessLineButNotItsFailures() {
         // The highest-frequency workspace-log write in the app: ensureGuestTmp runs
         // before every terminal open AND every one-shot exec, and `rootfs-init.log`
-        // has no rotation or size cap (§1.18/§1.53 keep workspace logs out of the
+        // has no rotation or size cap (keep workspace logs out of the
         // app log's generation scheme). The asymmetry is the decision — a user
         // cannot have enabled a debug setting before their workspace broke.
         val initializer = source("src/main/java/com/fem/linexa/service/installer/GuestRootfsInitializer.kt")

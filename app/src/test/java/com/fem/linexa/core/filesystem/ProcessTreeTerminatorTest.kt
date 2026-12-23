@@ -10,12 +10,12 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Phase 0 regression tests for [ProcessTreeTerminator] — the component-level
+ *  regression tests for [ProcessTreeTerminator] — the component-level
  * process ownership model.
  *
  * Each case builds a fake `/proc` with several independent process trees and
  * asserts the **exact** set of signals sent. The scenarios mirror the audit's
- * process matrix (`WORKSPACE_PROCESS_AUDIT.md` §11):
+ * process matrix (`WORKSPACE_PROCESS_AUDIT.md`):
  *
  *  - daemon stop must not touch a terminal tree (`bash` + `apt` + `sleep`);
  *  - one of two daemons stops, the other survives;
@@ -56,12 +56,26 @@ class ProcessTreeTerminatorTest {
         pgrp: Int = pid,
         start: Long = 100L,
         state: Char = 'S',
-        uid: Int = selfUid
+        uid: Int = selfUid,
+        tracer: Int = 0
     ) {
         val dir = File(procRoot, pid.toString())
         dir.mkdirs()
         File(dir, "stat").writeText(statLine(pid, ppid, pgrp, start, state))
-        File(dir, "status").writeText("Name:\tproot\nUid:\t$uid\t$uid\t$uid\t$uid\nThreads:\t1\n")
+        File(dir, "status").writeText(
+            "Name:\tproot\nUid:\t$uid\t$uid\t$uid\t$uid\nTracerPid:\t$tracer\nThreads:\t1\n"
+        )
+    }
+
+    /** Rewrites only `TracerPid`, as the kernel does when a tracer exits. */
+    private fun setTracer(pid: Int, tracer: Int) {
+        val status = File(procRoot, "$pid/status")
+        if (!status.exists()) return
+        status.writeText(
+            status.readText().lineSequence()
+                .map { line -> if (line.startsWith("TracerPid:")) "TracerPid:\t$tracer" else line }
+                .joinToString("\n", postfix = "\n")
+        )
     }
 
     private fun remove(pid: Int) {
@@ -183,6 +197,84 @@ class ProcessTreeTerminatorTest {
     }
 
     @Test
+    fun `a setsid tracee that reparented to init is contained through its PRoot tracer`() {
+        //  s10: `setsid sleep 313` inside a terminal. After setsid the
+        // process has ppid=1 and its own process group, so neither the
+        // descendant walk nor the group snapshot can see it. Its TracerPid
+        // still names the terminal's PRoot host, and that is the fix.
+        add(700, ppid = 1, pgrp = 700)
+        add(701, ppid = 1, pgrp = 701, tracer = 700)
+        add(200, ppid = 1, pgrp = 200) // sibling terminal
+
+        val report = terminator().terminate(listOf(identity(700)))
+
+        assertEquals(setOf(700, 701), signalledPids())
+        assertTrue(report.confirmed)
+        assertFalse("the detached tracee must be reaped", File(procRoot, "701").exists())
+        assertTrue("a sibling terminal must survive", File(procRoot, "200").exists())
+    }
+
+    @Test
+    fun `a tracee that ignored SIGTERM is still killed after its tracer dies`() {
+        add(700, ppid = 1, pgrp = 700)
+        add(701, ppid = 1, pgrp = 701, tracer = 700)
+
+        val term = ProcessTreeTerminator(
+            expectedUid = selfUid,
+            sender = ProcessSignalSender { target, signal ->
+                signals += target to signal
+                when {
+                    // The host dies on TERM; the kernel then clears the
+                    // tracee's TracerPid. The tracee itself ignores TERM.
+                    signal == ProcessSignal.TERM && target == 700 -> {
+                        remove(700)
+                        setTracer(701, 0)
+                    }
+                    signal == ProcessSignal.KILL -> remove(target)
+                }
+                true
+            },
+            procRoot = procRoot,
+            clockMs = { nowMs },
+            sleep = { nowMs += 100 },
+            selfPid = 999_999
+        )
+        val report = term.terminate(listOf(identity(700)), graceMs = 200, hardLimitMs = 200)
+
+        assertTrue(
+            "the initial snapshot must keep the tracee addressable after TracerPid is cleared",
+            701 in signals.filter { it.second == ProcessSignal.KILL }.map { it.first }
+        )
+        assertTrue("termination must end confirmed", report.confirmed)
+        assertFalse(File(procRoot, "701").exists())
+    }
+
+    @Test
+    fun `nested tracer chains are closed transitively`() {
+        // A tracee can itself trace (nested PRoot). The closure must reach a
+        // fixed point, not stop after one hop.
+        add(700, ppid = 1, pgrp = 700)
+        add(701, ppid = 1, pgrp = 701, tracer = 700)
+        add(702, ppid = 1, pgrp = 702, tracer = 701)
+
+        terminator().terminate(listOf(identity(700)))
+
+        assertEquals(setOf(700, 701, 702), signalledPids())
+    }
+
+    @Test
+    fun `a foreign-uid tracee is never signalled`() {
+        add(700, ppid = 1, pgrp = 700)
+        add(701, ppid = 1, pgrp = 701, uid = 99999, tracer = 700)
+
+        val report = terminator().terminate(listOf(identity(700)))
+
+        assertFalse("a foreign-uid tracee is not ours to kill", 701 in signalledPids())
+        assertTrue(File(procRoot, "701").exists())
+        assertFalse("an unkillable tracee must not be reported as confirmed", report.confirmed)
+    }
+
+    @Test
     fun `sigterm is escalated to sigkill and termination is verified`() {
         add(100, ppid = 1, pgrp = 100)
         add(101, ppid = 100, pgrp = 100)
@@ -293,7 +385,8 @@ class ProcessTreeTerminatorTest {
         ).terminate(listOf(identity(100)))
 
         assertEquals(emptySet<Int>(), signalledPids())
-        assertTrue(report.confirmed)
+        assertFalse("a failed /proc scan can never confirm shutdown", report.confirmed)
+        assertFalse("the incomplete scan must be recorded", report.scansComplete)
     }
 
     @Test

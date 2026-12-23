@@ -64,7 +64,7 @@ package com.fem.linexa.domain.hostinfo
  *   may run on. On cpuset-restricted devices Android grants fewer cores than
  *   configured — which is why coreutils `nproc` (affinity-based) can report 3
  *   while the Android UI legitimately shows 8/8. Exposed as its own concept,
- *   never merged into either other count (docs/HOST_SYSTEM_INFO.md §6).
+ *  never merged into either other count (docs/HOST_SYSTEM_INFO.md).
  */
 data class HostCpuInfo(
     val logicalCores: Int,

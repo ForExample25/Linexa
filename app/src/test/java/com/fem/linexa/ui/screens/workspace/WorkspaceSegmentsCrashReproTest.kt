@@ -25,6 +25,9 @@ import com.fem.linexa.service.commands.QuickCommandsCatalogLoader
 import com.fem.linexa.service.commands.QuickCommandsResolver
 import com.fem.linexa.service.installer.AppInstallCoordinator
 import com.fem.linexa.service.installer.AppInstallProbe
+import com.fem.linexa.service.installer.AppPrerequisiteManager
+import com.fem.linexa.service.installer.AppUpdateManager
+import com.fem.linexa.service.installer.AppVersionVerifier
 import com.fem.linexa.service.rootfs.RootFsInspector
 import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
 import com.fem.linexa.service.workspaceconfig.WorkspaceConfigParser
@@ -32,6 +35,8 @@ import com.fem.linexa.domain.workspace.NetworkSettings
 import com.fem.linexa.domain.workspace.WorkspaceStatus
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.runtime.features.FeatureSettings
+import com.fem.linexa.test.support.FakeAppPendingMarkerStore
+import com.fem.linexa.test.support.InMemoryWorkspaceRepository
 import com.fem.linexa.ui.screens.terminal.TerminalsViewModel
 import com.fem.linexa.ui.theme.LinexaTheme
 import kotlinx.coroutines.Dispatchers
@@ -56,8 +61,7 @@ import org.robolectric.annotation.Config
  *
  * Every ViewModel the screen resolves is the real production type, built by
  * hand the way AppModule/Hilt builds them (minus the DI graph): the real
- * no-arg [ShortcutsViewModel] and the real [FeaturesViewModel] from
- * [FeaturesTabCrashReproTest]'s wiring.
+ * [FeaturesViewModel] from [FeaturesTabCrashReproTest]'s wiring.
  *
  * Persian (fa) locale pinned — the reporting device's locale.
  */
@@ -69,6 +73,9 @@ class WorkspaceSegmentsCrashReproTest {
     val composeRule = createComposeRule()
 
     private val testMain = UnconfinedTestDispatcher()
+
+    /** the coordinator, launcher and tracker share one marker store. */
+    private val pendingStore = FakeAppPendingMarkerStore()
 
     @Before
     fun swapMainDispatcher() {
@@ -136,8 +143,17 @@ class WorkspaceSegmentsCrashReproTest {
             )
         )
 
-    private fun appInstallCoordinator(): AppInstallCoordinator =
-        AppInstallCoordinator(appInstallProbe())
+    private fun appInstallCoordinator(): AppInstallCoordinator {
+        val probe = appInstallProbe()
+        return AppInstallCoordinator(
+            probe,
+            pendingStore,
+            AppPrerequisiteManager(probe),
+            //  constructor: this harness never runs an update.
+            org.mockito.Mockito.mock(AppUpdateManager::class.java),
+            org.mockito.Mockito.mock(AppVersionVerifier::class.java)
+        )
+    }
 
     private fun launcherViewModel(): AppLauncherViewModel =
         AppLauncherViewModel(
@@ -145,12 +161,19 @@ class WorkspaceSegmentsCrashReproTest {
                 QuickCommandsCatalogLoader { null }
             ),
             coordinator = appInstallCoordinator(),
-            windowIdentities = TerminalWindowIdentityRegistry()
+            windowIdentities = TerminalWindowIdentityRegistry(),
+            pendingMarkers = pendingStore,
+            // the launcher reads each app's launch profile from the
+            // repository; this harness composes without a workspace row, so
+            // an empty repository yields the default (no cwd/env/args).
+            workspaceRepository = InMemoryWorkspaceRepository(),
+            // the metadata panel probes no version without a row.
+            versionVerifier = AppVersionVerifier()
         )
             .also { createdScopes += it.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!! }
 
     private fun installTracker(): AppInstallTracker =
-        AppInstallTracker(appInstallCoordinator(), appInstallProbe())
+        AppInstallTracker(appInstallCoordinator(), appInstallProbe(), pendingStore)
             .also { createdScopes += it.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!! }
 
     /**
@@ -170,7 +193,8 @@ class WorkspaceSegmentsCrashReproTest {
             application = application,
             resourceMonitor = NoopResourceMonitor,
             processSignals = AndroidProcessSignals(),
-            hostSampler = HostResourceSampler(application, CpuTopologyProvider())
+            hostSampler = HostResourceSampler(application, CpuTopologyProvider()),
+            identityRegistry = TerminalWindowIdentityRegistry()
         ).also { createdScopes += it.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!! }
     }
 
@@ -213,11 +237,9 @@ class WorkspaceSegmentsCrashReproTest {
                     onNetworkSettingsChange = {},
                     onSetTerminalPersistence = {},
                     onWorkspaceDeleted = {},
-                    onOpenTaskManager = {},
                     onAddCustomCommand = { _, _ -> },
                     onUpdateCustomCommand = { _, _, _ -> },
                     onDeleteCustomCommand = {},
-                    shortcutsViewModel = ShortcutsViewModel(TerminalWindowIdentityRegistry()),
                     pinsViewModel = pinsViewModel(),
                     featuresViewModel = featuresViewModel(),
                     launcherViewModel = launcherViewModel(),

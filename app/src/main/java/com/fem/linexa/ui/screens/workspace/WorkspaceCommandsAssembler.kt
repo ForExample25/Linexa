@@ -16,7 +16,7 @@ import com.fem.linexa.service.commands.QuickCommandNode
  *    distribution/version by [com.fem.linexa.service.commands.QuickCommandsResolver].
  *  - **Declared** — the installed image's own `linexa.shortcuts`, as
  *    [Shortcut]s (the image author's statement; an author who declares
- *    commands replaces the built-in catalog entirely — the §1.120 contract,
+ *  commands replaces the built-in catalog entirely — the contract,
  *    unchanged).
  *  - **Custom** — the workspace's saved user commands
  *    ([com.fem.linexa.domain.commands.CustomCommandsStore]); always rendered,

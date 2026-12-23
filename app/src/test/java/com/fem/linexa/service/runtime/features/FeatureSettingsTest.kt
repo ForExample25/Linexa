@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * UI/UX Phase 6 — the persistence encoding and validation of the two feature
+ * UI/UX — the persistence encoding and validation of the two feature
  * settings that have a real backend parameter.
  *
  * The cases worth pinning are the ones that only occur on real data: a

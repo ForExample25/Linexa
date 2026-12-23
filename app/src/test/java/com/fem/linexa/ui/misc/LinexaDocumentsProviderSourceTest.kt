@@ -7,7 +7,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * P0-4 (2026-11-23 performance remediation) structural guard for the SAF
+ *  (2026-11-23 performance remediation) structural guard for the SAF
  * provider. The properties are not observable from a JVM test without a
  * ContentProvider harness, but they are exactly the ones that regress
  * silently:
@@ -116,6 +116,25 @@ class LinexaDocumentsProviderSourceTest {
         assertFalse(
             "the listing function must not own a stat-per-comparison sort",
             body.contains("it.isDirectory")
+        )
+    }
+
+    @Test
+    fun `staging files are hidden from listings and refused as names`() {
+        val listing = function("addChildRows")
+        assertTrue(
+            "child listings must filter/sweep staging files before ordering",
+            listing.contains("providerVisibleChildren(dir)")
+        )
+        val validation = function("validateDisplayName")
+        assertTrue("validateDisplayName must be present", validation.isNotEmpty())
+        assertTrue(
+            "a SAF client cannot create or rename into the staging namespace",
+            validation.contains("AtomicTreeWriter.isStagingName(name)")
+        )
+        assertTrue(
+            "resolving a guessed staging id must fail",
+            function("resolveFile").contains("AtomicTreeWriter.isStagingName(candidate.name)")
         )
     }
 

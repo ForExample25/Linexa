@@ -6,8 +6,8 @@ import com.fem.linexa.domain.packagemanager.PackageManagerDetector
 import com.fem.linexa.domain.packagemanager.PackageManagerRegistry
 import com.fem.linexa.domain.packagemanager.PackageProvider
 import com.fem.linexa.domain.packagemanager.PackageShell
+import com.fem.linexa.domain.runtime.CommandExecutor
 import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
-import com.fem.linexa.service.runtime.RuntimeBinder
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,7 +17,7 @@ import kotlinx.coroutines.CancellationException
  * The single authoritative install-state probe shared by the App Launcher's
  * tracker and install coordinator.
  *
- * §1.92 gave the app one package-manager abstraction; this service is the one
+ *  gave the app one package-manager abstraction; this service is the one
  * place the launcher asks it "is this app installed?". It resolves the
  * workspace's actual manager through [PackageManagerDetector] (honouring the
  * rootfs declaration when present) and then uses
@@ -56,7 +56,7 @@ class AppInstallProbe @Inject constructor(
      * manager could not be resolved/queried. Null means "not measured", never
      * "nothing installed".
      */
-    suspend fun installedNames(runtimeBinder: RuntimeBinder, workspaceId: String): Set<String>? {
+    suspend fun installedNames(runtimeBinder: CommandExecutor, workspaceId: String): Set<String>? {
         val provider = providerFor(runtimeBinder, workspaceId) ?: return null
         return try {
             provider.installedNames(runtimeBinder, workspaceId)
@@ -72,7 +72,7 @@ class AppInstallProbe @Inject constructor(
      * Measures [app] against the workspace's real package set, falling back to
      * its launch executables when no package verdict is available.
      */
-    suspend fun measure(runtimeBinder: RuntimeBinder, workspaceId: String, app: LauncherApp): State {
+    suspend fun measure(runtimeBinder: CommandExecutor, workspaceId: String, app: LauncherApp): State {
         val packages = app.verificationPackages.filter(PackageShell::isSafePackageName)
         val installed = if (packages.isNotEmpty()) installedNames(runtimeBinder, workspaceId) else null
         val packagePresence = AppInstallMeasurements.presenceOf(installed, packages)
@@ -95,7 +95,7 @@ class AppInstallProbe @Inject constructor(
      * there is no safe executable to probe or the probe itself failed.
      */
     suspend fun executablesPresent(
-        runtimeBinder: RuntimeBinder,
+        runtimeBinder: CommandExecutor,
         workspaceId: String,
         executables: List<String>
     ): Boolean? {
@@ -110,11 +110,23 @@ class AppInstallProbe @Inject constructor(
         }
     }
 
-    private suspend fun providerFor(runtimeBinder: RuntimeBinder, workspaceId: String): PackageProvider? {
+    /**
+     * the workspace's resolved package provider, exposed so
+     * [AppPrerequisiteManager] uses exactly the same detection and per-
+     * workspace cache as the install-state probe instead of duplicating the
+     * five-way guest probe.
+     *
+     * Null keeps its usual meaning here: no supported manager was detected
+     * (or the detection probe itself failed), never "nothing is installed".
+     */
+    suspend fun provider(executor: CommandExecutor, workspaceId: String): PackageProvider? =
+        providerFor(executor, workspaceId)
+
+    private suspend fun providerFor(executor: CommandExecutor, workspaceId: String): PackageProvider? {
         providerCache[workspaceId]?.let { return it }
         return try {
             val declared = workspaceRootFsMetadata.of(workspaceId)?.packageManager?.type
-            val key = PackageManagerDetector.detect(runtimeBinder, workspaceId, declared) ?: return null
+            val key = PackageManagerDetector.detect(executor, workspaceId, declared) ?: return null
             registry.providerFor(key)?.also { providerCache[workspaceId] = it }
         } catch (e: CancellationException) {
             throw e

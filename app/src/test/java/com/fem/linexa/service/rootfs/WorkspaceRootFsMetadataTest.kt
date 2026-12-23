@@ -16,7 +16,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.Mockito
 
 /**
- * §1.118 — tests for the installed-workspace metadata store.
+ * tests for the installed-workspace metadata store.
  *
  * Two behaviours are worth pinning, and neither is visible from reading the
  * class: the fail-open contract (a broken file must read as "no declaration",
@@ -55,7 +55,7 @@ class WorkspaceRootFsMetadataTest {
             shell: /bin/ash
     """.trimIndent()
 
-    /** §1.123: a native declaration that also carries presentation text. */
+    /** a native declaration that also carries presentation text. */
     private val declaringWithPresentation = """
         linexa:
           schema_version: 1
@@ -103,7 +103,7 @@ class WorkspaceRootFsMetadataTest {
 
     @Test
     fun aCorruptFileReadsAsNoDeclarationRatherThanThrowing() {
-        // Fail-open (§1.27): this is called on the launch path, and every
+        // Fail-open: this is called on the launch path, and every
         // consumer has a probe fallback. Refusing to launch over a tampered
         // *optional* declaration would be strictly worse.
         writeConfig("ws1", "linexa:\n  architecture: [not, a, scalar]\n")
@@ -169,7 +169,7 @@ class WorkspaceRootFsMetadataTest {
         assertEquals(a, b)
     }
 
-    // ── §1.123: the legacy half, read where it actually lives ───────────
+    // the legacy half, read where it actually lives ───────────
 
     private val legacyTiny = """
         name: Debian Trixie
@@ -190,7 +190,7 @@ class WorkspaceRootFsMetadataTest {
 
     @Test
     fun aLegacyDescriptorIsReadFromInsideTheRootfsNotTheWorkspaceRoot() {
-        // §1.119 deliberately does NOT persist a foreign document as
+        //  deliberately does NOT persist a foreign document as
         // config.yaml, so the only place to find it is where extraction left
         // it: the rootfs root (tar -xf, no --strip-components).
         writeLegacy("ws1", legacyTiny)
@@ -204,7 +204,7 @@ class WorkspaceRootFsMetadataTest {
     @Test
     fun aLegacyWorkspaceStillHasNoNativeMetadataSoEveryFactIsStillProbed() {
         writeLegacy("ws1", legacyTiny)
-        // The §1.119 invariant at the store boundary: `of()` is what the launch
+        // The invariant at the store boundary: `of` is what the launch
         // path, the desktop and the package manager call, and it must stay null.
         assertNull(store.of("ws1"))
         assertNull(store.descriptorOf("ws1").declaredIdentity())
@@ -281,7 +281,7 @@ class WorkspaceRootFsMetadataTest {
         assertEquals(RootFsDescriptor.UNDECLARED, store.descriptorOf("never-installed"))
     }
 
-    // ── §1.123: the preview image, resolved live every call ─────────────
+    // the preview image, resolved live every call ─────────────
 
     private fun writePreview(workspaceId: String, relativePath: String): File {
         val target = File(fileManager.getRootfsPath(workspaceId), relativePath)

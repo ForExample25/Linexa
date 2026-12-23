@@ -14,18 +14,20 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * §1.82 — Roadmap Item 5.2: the Shared Storage feature toggle must gate the
+ * Roadmap Item 5.2: the Shared Storage feature toggle must gate the
  * `/mnt/shared` PRoot bind through the REAL [PRootContainerRuntime] launch
  * path against the fake PRoot stand-in ([FakeProot]).
  *
  * These assert the wiring, not a mirror: the persisted feature toggles are
- * resolved by the runtime ([isSharedStorageEnabled] → `resolveFeatureToggles`),
- * flow into [PRootLauncher.buildLaunchSpec]'s argv, and appear/disappear as a
+ * resolved by the single launch policy
+ * ([com.fem.linexa.service.runtime.policy.WorkspaceLaunchPolicyFactory] →
+ * [com.fem.linexa.data.WorkspaceFeatureResolution]), flow into
+ * [PRootLauncher.buildLaunchSpec]'s argv, and appear/disappear as a
  * `-b <host>:/mnt/shared` token. The must-not-breaks:
  *
- *  - toggle enabled  + shared folder exists → bind present (pre-§1.82),
+ *  - toggle enabled + shared folder exists → bind present (pre-),
  *  - toggle disabled + shared folder exists → bind absent,
- *  - toggle enabled  + no shared folder    → no bind (pre-§1.82 skip-on-missing),
+ *  - toggle enabled + no shared folder → no bind (pre- skip-on-missing),
  *  - no persisted toggles at all           → enabled by default (backward compat).
  */
 class PRootOpenSessionSharedStorageToggleTest {
@@ -89,7 +91,7 @@ class PRootOpenSessionSharedStorageToggleTest {
 
     @Test
     fun missingSharedFolderStaysUnboundByDefault() {
-        // No workspace record at all — the pre-§1.82 default path: no shared
+        // No workspace record at all — the pre- default path: no shared
         // bind because the folder does not exist (harness default), and no
         // toggle resolution surprises a fresh workspace.
         val args = openSessionArgs("ws-1")
@@ -106,8 +108,8 @@ class PRootOpenSessionSharedStorageToggleTest {
     @Test
     fun missingToggleDefaultsToEnabled() {
         createSharedFolder()
-        // Legacy workspace record with empty featureToggles (pre-§1.81): the
-        // shared bind must stay on, matching the pre-§1.82 unconditional bind.
+        // Legacy workspace record with empty featureToggles (pre-): the
+        // shared bind must stay on, matching the pre- unconditional bind.
         harness.workspaceRepository.add(buildWorkspaceMetadata("ws-1"))
         val args = openSessionArgs("ws-1")
         assertTrue(

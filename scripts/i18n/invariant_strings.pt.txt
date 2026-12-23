@@ -1,0 +1,12 @@
+# Per-language invariant keys for pt.
+# Only individually reviewed identifiers / words that are genuinely
+# identical in this language. Do NOT add whole sentences here.
+# Reviewed 2026-12-13. Product/technical spellings kept by convention (Linexa Terminal, Touchpad, Kernel (host), Hardware, ABIs, Interface, buffers).
+
+device_memory_buffers
+device_row_cpu_abis
+device_row_hardware
+device_row_net_interface
+feature_settings_desktop_touch_relative
+home_mgmt_terminal
+perf_device_kernel_host

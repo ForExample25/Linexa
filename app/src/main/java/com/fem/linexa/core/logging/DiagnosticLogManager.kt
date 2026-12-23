@@ -10,7 +10,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.53: Persistent per-workspace diagnostic log manager.
+ * Persistent per-workspace diagnostic log manager.
  *
  * Every installation automatically generates persistent logs under
  * `{workspace}/logs/`. These survive process death, app restarts, and
@@ -33,7 +33,7 @@ class DiagnosticLogManager @Inject constructor(
     private val application: Application
 ) {
 
-    /** F-033: append count per workspace, for periodic total-cap enforcement. */
+    /** append count per workspace, for periodic total-cap enforcement. */
     private val appendCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     private companion object {
@@ -44,7 +44,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Returns the logs directory for a workspace, creating it if needed.
+     * Returns the logs directory for a workspace, creating it if needed.
      * Location: `{app.filesDir}/workspaces/{workspaceId}/logs/`
      */
     fun getLogsDir(workspaceId: String): File {
@@ -55,7 +55,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write a diagnostic entry to a named log file within a workspace's logs directory.
+     * Write a diagnostic entry to a named log file within a workspace's logs directory.
      * Appends to the file. Thread-safe (synchronized on the file).
      */
     fun appendLog(workspaceId: String, fileName: String, content: String) {
@@ -67,7 +67,7 @@ class DiagnosticLogManager @Inject constructor(
                     writer.append("\n")
                     writer.flush()
                 }
-                // F-033 / R-40: a single runaway file is trimmed immediately;
+                // a single runaway file is trimmed immediately;
                 // the directory-wide cap is enforced periodically so the common
                 // append does not list the directory every time.
                 LogRetention.trimToTail(logFile)
@@ -82,7 +82,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * F-033 / R-40: enforce the per-workspace log ceiling. Public so the
+     * enforce the per-workspace log ceiling. Public so the
      * diagnostics screen can offer an explicit "compact logs" action and so
      * the retention policy can be exercised directly.
      */
@@ -99,7 +99,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write the full bootstrap diagnostics to the diagnostics log.
+     * Write the full bootstrap diagnostics to the diagnostics log.
      */
     fun logBootstrapDiagnostics(workspaceId: String, diagnoseAll: String) {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
@@ -107,7 +107,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write extraction command, env, and paths to the extraction log.
+     * Write extraction command, env, and paths to the extraction log.
      */
     fun logExtractionCommand(
         workspaceId: String,
@@ -139,7 +139,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write extraction result (success or failure).
+     * Write extraction result (success or failure).
      */
     fun logExtractionResult(
         workspaceId: String,
@@ -163,7 +163,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write a proot command entry.
+     * Write a proot command entry.
      */
     fun logProotCommand(
         workspaceId: String,
@@ -192,7 +192,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write a full environment dump.
+     * Write a full environment dump.
      */
     fun logEnvironment(workspaceId: String, label: String, env: Map<String, String>) {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
@@ -206,7 +206,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write the full error report for a failed installation.
+     * Write the full error report for a failed installation.
      * Also writes to latest-error.log (overwrites previous failure).
      */
     fun logError(workspaceId: String, report: String) {
@@ -218,7 +218,7 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Write runtime session lifecycle events.
+     * Write runtime session lifecycle events.
      */
     fun logRuntimeEvent(workspaceId: String, event: String, details: String? = null) {
         val timestamp = LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
@@ -231,14 +231,14 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: List all log files for a workspace.
+     * List all log files for a workspace.
      */
     fun listLogs(workspaceId: String): List<File> {
         return getLogsDir(workspaceId).listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: emptyList()
     }
 
     /**
-     * §1.53: Read the content of a specific log file.
+     * Read the content of a specific log file.
      */
     fun readLog(workspaceId: String, fileName: String): String? {
         return try {
@@ -250,14 +250,14 @@ class DiagnosticLogManager @Inject constructor(
     }
 
     /**
-     * §1.53: Get the total size of all logs for a workspace.
+     * Get the total size of all logs for a workspace.
      */
     fun getLogsSize(workspaceId: String): Long {
         return listLogs(workspaceId).sumOf { it.length() }
     }
 
     /**
-     * §1.53: Format a human-readable log path for display in the UI.
+     * Format a human-readable log path for display in the UI.
      */
     fun getLogPathDisplay(workspaceId: String): String {
         return getLogsDir(workspaceId).absolutePath

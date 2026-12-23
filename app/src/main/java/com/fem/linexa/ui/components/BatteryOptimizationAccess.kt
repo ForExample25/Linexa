@@ -7,7 +7,7 @@ import android.os.PowerManager
 import android.provider.Settings
 
 /**
- * §1.191 — the battery-optimization whitelist state and its two system
+ * the battery-optimization whitelist state and its two system
  * entry points, in one place.
  *
  * Extracted from

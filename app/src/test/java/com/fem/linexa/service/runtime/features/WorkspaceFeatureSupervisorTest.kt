@@ -9,14 +9,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.110: the scripted guest fake moved to [RecordingGuestFeatureHost] so the
+ * the scripted guest fake moved to [RecordingGuestFeatureHost] so the
  * launch-path tests can drive the same seam. The local name is kept so these
- * §1.109 cases read unchanged.
+ *  cases read unchanged.
  */
 private typealias FakeGuest = RecordingGuestFeatureHost
 
 /**
- * §1.109: [WorkspaceFeatureSupervisor] reconciliation tests.
+ * [WorkspaceFeatureSupervisor] reconciliation tests.
  *
  * Driven through a scripted [GuestFeatureHost] fake — which is exactly why
  * that interface exists: the real host is [com.fem.linexa.service.runtime.RuntimeBinder],
@@ -241,7 +241,7 @@ class WorkspaceFeatureSupervisorTest {
         assertEquals(SshFeatureState.Disabled, supervisor.reconcileSsh(ws, enabled = false))
     }
 
-    // ── UI/UX Phase 6: the configured port ──
+    // ── UI/UX: the configured port ──
 
     @Test
     fun aConfiguredPortReachesTheDaemonCommandAndTheReportedState() = runBlocking {

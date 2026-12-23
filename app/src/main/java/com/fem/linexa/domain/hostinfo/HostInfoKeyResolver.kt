@@ -2,7 +2,7 @@ package com.fem.linexa.domain.hostinfo
 
 /**
  * The stable, nameable set of host facts a RootFS or UI surface may request
- * INDIVIDUALLY. This is the contract behind §15's selective pass-through: a
+ * INDIVIDUALLY. This is the contract behind 's selective pass-through: a
  * consumer names keys — never categories, never "everything" — and receives
  * exactly those.
  *
@@ -14,10 +14,10 @@ package com.fem.linexa.domain.hostinfo
  * resolution maps a request onto minimal collector work. Adding a new key
  * requires: an entry here mapping to its category, a value producer in
  * [HostInfoKeyResolver], and (if guest-visible) a LINEXA_* env name — see
- * docs/HOST_SYSTEM_INFO.md §"adding a key".
+ * docs/HOST_SYSTEM_INFO.md.
  */
 enum class HostInfoKey(val category: HostInfoCategory) {
-    // CPU — configured / granted / online is the Phase 2 triad. The three
+    // CPU — configured / granted / online is the triad. The three
     // counts are DISTINCT FACTS about distinct layers of the stack:
     // CPU_CORES = silicon capacity (`_SC_NPROCESSORS_CONF`),
     // CPU_AFFINITY_COUNT = scheduler grant to this environment (what `nproc`

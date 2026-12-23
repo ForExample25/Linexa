@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 / §1.146 — JVM tests for the apk output parsers.
+ *  / — JVM tests for the apk output parsers.
  *
  * Fixtures are verbatim output from both apk generations still in use:
  * Alpine 3.18 / apk-tools 2.14.4 and Alpine 3.24 / apk-tools 3.0.6 (aarch64).
@@ -71,7 +71,7 @@ class ApkOutputParserTest {
     @Test
     fun installedSkipsBlankMalformedAndWarningLines() {
         val out = """
-              
+
             notapackage
             WARNING: opening from cache https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz: No such file or directory
             ERROR: unable to select packages
@@ -185,10 +185,10 @@ class ApkOutputParserTest {
         assertNull(parsed.openableUrl)
     }
 
-    // ── apk info -w (§1.147 OPEN action) ───────────────────────────────────
+    // ── apk info -w (OPEN action) ───────────────────────────────────
 
     /**
-     * §1.147 — verbatim `apk info -w bash musl`. apk prints a
+     * verbatim `apk info -w bash musl`. apk prints a
      * `<name>-<version> webpage:` header and the URL on the following line, so
      * the name must come from the header and be stripped of its version.
      */
@@ -231,10 +231,10 @@ class ApkOutputParserTest {
         assertTrue(ApkOutputParser.parseWebpages("").isEmpty())
     }
 
-    // ── apk version -l '<' (§1.147 UP action) ──────────────────────────────
+    // ── apk version -l '<' (UP action) ──────────────────────────────
 
     /**
-     * §1.147 — apk's own upgrade report. The *right-hand* (available) version
+     * apk's own upgrade report. The *right-hand* (available) version
      * is what the UP action offers, and both sides are `name-version` tokens
      * whose dashed names must survive the split.
      */
@@ -302,6 +302,66 @@ class ApkOutputParserTest {
         assertTrue(ApkOutputParser.isQueryUnsupported("apk: unrecognized option: fields"))
         assertTrue(ApkOutputParser.isQueryUnsupported("Usage: apk [<OPTIONS>...] COMMAND [<ARGUMENTS>...]"))
         assertTrue(!ApkOutputParser.isQueryUnsupported("# 2 items"))
+    }
+
+    // ── installed names + virtual provides ─────────────────────────────────
+
+    /**
+     * `apk query --installed --format yaml --fields name,provides '*'` on
+     * apk-tools 3 — nested provides arrays carry the virtual names that
+     * app verification checks (Alpine installs `openssh-client-default` for
+     * the virtual `openssh-client` declared by the catalog).
+     */
+    @Test
+    fun parsesQueryNamesAndProvidesYaml() {
+        val out = """
+            # 3 items
+            - name: openssh-client-default
+              provides: # 2 items
+                - openssh-client=10.3_p1-r2
+                - cmd:ssh=10.3_p1-r2
+            - name: openssh-client-common
+              provides: # 1 items
+                - so:libcrypto.so.3=3
+            - name: alpine-base
+        """.trimIndent()
+        val names = ApkOutputParser.parseQueryNamesAndProvidesYaml(out)
+        assertEquals(
+            setOf(
+                "openssh-client-default",
+                "openssh-client",
+                "cmd:ssh",
+                "openssh-client-common",
+                "so:libcrypto.so.3",
+                "alpine-base"
+            ),
+            names
+        )
+    }
+
+    @Test
+    fun queryNamesAndProvidesHandlesEmptyWarningAndQuotedNames() {
+        assertTrue(ApkOutputParser.parseQueryNamesAndProvidesYaml("# 0 items").isEmpty())
+        assertTrue(ApkOutputParser.parseQueryNamesAndProvidesYaml("").isEmpty())
+        val out = """
+            WARNING: opening from cache https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz: No such file or directory
+            - name: 'foo'
+        """.trimIndent()
+        assertEquals(setOf("foo"), ApkOutputParser.parseQueryNamesAndProvidesYaml(out))
+    }
+
+    /**
+     * `apk info -v -P <names>` on apk-tools 2 — the verbose provides form is
+     * `<package>: <dep> <dep> ` per line.
+     */
+    @Test
+    fun parsesProvidedNamesFromApkTools2VerboseInfo() {
+        val out = "openssh-client-default: openssh-client=10.3_p1-r2 cmd:ssh=10.3_p1-r2 \nalpine-base: \n"
+        assertEquals(
+            setOf("openssh-client", "cmd:ssh"),
+            ApkOutputParser.parseProvidedNames(out)
+        )
+        assertTrue(ApkOutputParser.parseProvidedNames("").isEmpty())
     }
 
     // ── version ────────────────────────────────────────────────────────────

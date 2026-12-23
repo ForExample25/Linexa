@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.wakelock
 
 /**
- * §1.142 — a recording [HostWakeLock] for the JVM tests.
+ * a recording [HostWakeLock] for the JVM tests.
  *
  * Fakes the one seam of this feature that cannot exist off-device
  * (`PowerManager.WakeLock`), and does so *statefully*: the property every test

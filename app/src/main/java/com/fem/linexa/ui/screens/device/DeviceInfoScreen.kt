@@ -1,5 +1,6 @@
 package com.fem.linexa.ui.screens.device
 
+import com.fem.linexa.ui.components.haven.havenChipShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -204,7 +205,7 @@ private fun ContentList(state: DeviceInfoState) {
     }
 }
 
-// ── Phase 6: the six summary tiles (concept `tgrid3`, two rows) ─────────────
+// the six summary tiles (concept `tgrid3`, two rows) ─────────────
 
 @Composable
 private fun SummaryTiles(state: DeviceInfoState) {
@@ -311,7 +312,8 @@ private fun KernelCard(state: DeviceInfoState) {
                 HPill(
                     text = stringResource(R.string.device_row_selinux) + " " + selinux.value,
                     color = if (enforcing) h.primary else h.amber,
-                    container = if (enforcing) h.tint else h.amberTint
+                    container = if (enforcing) h.tint else h.amberTint,
+                    compact = true
                 )
             }
         }
@@ -384,7 +386,7 @@ private fun CpuCard(state: DeviceInfoState) {
             )
         }
 
-        // Compact expandable per-core detail (Phase 4). Starts collapsed so the
+        // Compact expandable per-core detail. Starts collapsed so the
         // default view stays compact on any display size; expansion is saved
         // across configuration changes.
         if (state.cpuCores.isNotEmpty()) {
@@ -736,7 +738,7 @@ private fun LegendChip(label: String, container: Color, content: Color) {
     Box(
         modifier = Modifier
             .heightIn(min = HavenDim.chipH)
-            .clip(RoundedCornerShape(50))
+            .clip(havenChipShape())
             .background(container)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center

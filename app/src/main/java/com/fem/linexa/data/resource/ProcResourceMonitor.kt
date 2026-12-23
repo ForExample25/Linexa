@@ -12,6 +12,8 @@ import com.fem.linexa.domain.resource.WorkspaceProcessSample
 import com.fem.linexa.domain.resource.WorkspaceResourceSample
 import com.fem.linexa.domain.resource.WorkspaceSnapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -47,8 +49,8 @@ class ProcResourceMonitor @Inject constructor(
      * Last whole-workspace snapshot and the roots it was built for.
      *
      * Several screens legitimately observe the same workspace at the same
-     * moment (Workspace Performance, Sessions, the task-manager card and the
-     * global Task Manager). Rebuilding the identical `/proc` walk for each one
+     * moment (Workspace Performance, Sessions, the session task-manager card
+     * and Activity's host tab). Rebuilding the identical `/proc` walk for each one
      * is wasted I/O and can make their membership lists differ by a process
      * exit. A short cache keyed by the exact root set coalesces those calls.
      * It is intentionally shorter than any poll interval; it is not a stale-
@@ -58,6 +60,23 @@ class ProcResourceMonitor @Inject constructor(
     private var cachedRoots: Set<Int> = emptySet()
     private var cachedAtMs = 0L
     private var cachedSnapshot: WorkspaceSnapshot? = null
+
+    /**
+     * Serializes the `/proc` walk and protects the denied-PID cache below.
+     * Simultaneous callers with different root sets used to pay two full
+     * directory walks in parallel; serializing keeps one walk at a time and
+     * makes the short-lived cache mutation safe.
+     */
+    private val scanMutex = Mutex()
+
+    /**
+     * PIDs whose `stat` was denied/unreadable at the last probe. On Android
+     * most `/proc/<pid>` entries are hidden from an app; re-opening them on
+     * every 2 s poll is pure exception/syscall churn. Mirrors
+     * `HostProcessScanner`'s cache with a bounded full re-probe.
+     */
+    private val inaccessiblePids = HashSet<Int>()
+    private var lastFullProbeMs = 0L
 
     override suspend fun sample(pid: Int): WorkspaceResourceSample =
         withContext(Dispatchers.IO) {
@@ -265,18 +284,38 @@ class ProcResourceMonitor @Inject constructor(
      * stats map is reused for both membership and rows, so a member is not
      * read twice in the same snapshot.
      */
-    private fun scanVisible(includeCmdlines: Boolean): ProcScan {
+    private suspend fun scanVisible(includeCmdlines: Boolean): ProcScan = scanMutex.withLock {
         val entries = runCatching { File("/proc").list() }.getOrNull()
         if (entries == null) {
             Logger.w(TAG, "Cannot list /proc; workspace metrics unavailable")
-            return ProcScan.EMPTY
+            return@withLock ProcScan.EMPTY
         }
+        val now = nowMs()
+        val fullProbe = now - lastFullProbeMs >= FULL_PROBE_INTERVAL_MS
+        if (fullProbe) {
+            inaccessiblePids.clear()
+            lastFullProbeMs = now
+        }
+        val visiblePids = HashSet<Int>(entries.size)
+        for (entry in entries) {
+            entry.toIntOrNull()?.let { visiblePids.add(it) }
+        }
+        // A recycled pid must be probed again, never inherit a dead process's
+        // "inaccessible" verdict.
+        inaccessiblePids.retainAll(visiblePids)
+
         val stats = HashMap<Int, PidStatSample>(entries.size)
         val cmdlines = HashMap<Int, String>(if (includeCmdlines) entries.size else 0)
         for (entry in entries) {
             val pid = entry.toIntOrNull() ?: continue
-            val statLine = readText("/proc/$pid/stat") ?: continue
-            val stat = ProcMetricParsers.pidStatSample(statLine) ?: continue
+            if (!fullProbe && pid in inaccessiblePids) continue
+            val statLine = readText("/proc/$pid/stat")
+            val stat = statLine?.let { ProcMetricParsers.pidStatSample(it) }
+            if (stat == null) {
+                inaccessiblePids.add(pid)
+                continue
+            }
+            inaccessiblePids.remove(pid)
             stats[pid] = stat
             if (includeCmdlines) {
                 readText("/proc/$pid/cmdline")?.let { cmdlines[pid] = it }
@@ -285,7 +324,7 @@ class ProcResourceMonitor @Inject constructor(
         if (stats.isEmpty()) {
             Logger.w(TAG, "No readable /proc entries; workspace metrics unavailable")
         }
-        return ProcScan(stats, cmdlines)
+        ProcScan(stats, cmdlines)
     }
 
     private fun nowMs(): Long = System.nanoTime() / 1_000_000L
@@ -297,8 +336,10 @@ class ProcResourceMonitor @Inject constructor(
         val stats: Map<Int, PidStatSample>,
         val cmdlines: Map<Int, String>
     ) {
-        val parents: Map<Int, Int>
-            get() = stats.mapNotNull { (pid, stat) -> stat.parentPid?.let { pid to it } }.toMap()
+        /** Built once per scan; descendant walks and marker recovery share it. */
+        val parents: Map<Int, Int> = stats.mapNotNull { (pid, stat) ->
+            stat.parentPid?.let { pid to it }
+        }.toMap()
 
         companion object {
             val EMPTY = ProcScan(emptyMap(), emptyMap())
@@ -314,5 +355,8 @@ class ProcResourceMonitor @Inject constructor(
          * new sample; it only merges simultaneous consumers of one workspace.
          */
         const val SNAPSHOT_CACHE_MS = 250L
+
+        /** Full re-probe safety valve for a PID whose first read failed transiently. */
+        const val FULL_PROBE_INTERVAL_MS = 30_000L
     }
 }

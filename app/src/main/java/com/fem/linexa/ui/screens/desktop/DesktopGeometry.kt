@@ -3,7 +3,7 @@ package com.fem.linexa.ui.screens.desktop
 import kotlin.math.roundToInt
 
 /**
- * §1.125 — Pure (JVM-testable) resolution of the Xvnc framebuffer geometry —
+ * Pure (JVM-testable) resolution of the Xvnc framebuffer geometry
  * and, since the 2026-09-05 TinyContainer-parity fix, of the X server's DPI.
  *
  * Why this exists: the X server command was the constant
@@ -13,9 +13,9 @@ import kotlin.math.roundToInt
  * is correct-but-letterboxed: black bars top and bottom, and the desktop's
  * usable pixels scaled down to fit the *narrow* axis. Nothing failed and nothing
  * logged — the feature just looked like it was rendering a small window on a
- * large screen, which is the same class of silent wrongness §1.114 fixed.
+ * large screen, which is the same class of silent wrongness fixed.
  *
- * Design decisions (recorded in `Linexa-Roadmap.md` §1.125):
+ * Design decisions (recorded in `Linexa-Roadmap.md`):
  *
  * - **Landscape is forced, by taking the larger axis as the width.** An X
  *   desktop's window manager, panels and application defaults all assume a
@@ -23,7 +23,7 @@ import kotlin.math.roundToInt
  *   a 1080-pixel-wide strip and leaves most applications unusable. The viewer
  *   already scales and letterboxes, so a landscape framebuffer on a portrait
  *   phone is the same trade every remote-desktop client on Android makes.
- *   **UI/UX Phase 8 (§1.138)** made that trade unnecessary in the common case:
+ *  **UI/UX ** made that trade unnecessary in the common case:
  *   the desktop surface itself is now landscape, so a landscape framebuffer
  *   matches the window it is drawn into.
  *
@@ -47,12 +47,12 @@ import kotlin.math.roundToInt
  *   ([com.fem.linexa.service.runtime.features.DesktopResolution]) remain the
  *   explicit performance lever for slow devices.
  *
- * - **§1.138: the cap preserves the display's aspect ratio.** Each axis used to
+ * - **: the cap preserves the display's aspect ratio.** Each axis used to
  *   be clamped *independently*, which quietly converted the aspect ratio to
  *   whatever the two ceilings happened to be. On the most common target — a 20:9
  *   phone at 1080×2400 — that produced a 16:9 1920×1080 framebuffer for a 20:9
  *   window, so the fullscreen desktop was permanently letterboxed with ~11% of
- *   the screen unusable, which is exactly the defect §1.125 set out to remove and
+ *  the screen unusable, which is exactly the defect set out to remove and
  *   only moved from the resolution to the ratio. The cap is now one uniform scale
  *   factor applied to both axes (and the minimum is raised the same way), so the
  *   framebuffer always has the display's shape and the viewer's contain-scale has
@@ -66,7 +66,7 @@ import kotlin.math.roundToInt
  * - **An unusable display falls back to [DEFAULT_GEOMETRY] rather than throwing.**
  *   This runs on the launch path of a feature the user just tapped; a display
  *   metric of 0 (which happens on some emulators and before a window exists) must
- *   degrade to the pre-§1.125 behaviour, not refuse to start the desktop.
+ *  degrade to the pre- behaviour, not refuse to start the desktop.
  */
 internal object DesktopGeometry {
 
@@ -95,13 +95,13 @@ internal object DesktopGeometry {
      */
     const val FALLBACK_DPI = 96
 
-    /** The pre-§1.125 constant, kept as the fallback for an unusable display. */
+    /** The pre- constant, kept as the fallback for an unusable display. */
     const val DEFAULT_GEOMETRY = "1280x720"
 
     /**
      * Colour depth requested from Xvnc.
      *
-     * 24, not the pre-§1.125 `32`. [VncClient.sendSetPixelFormat] asks the server
+     * 24, not the pre- `32`. [VncClient.sendSetPixelFormat] asks the server
      * for `bits-per-pixel = 32, depth = 24` with shifts 16/8/0 — which is exactly
      * what [VncPixels.decodeArgbInto] decodes — so a server started at depth 32 was
      * being told to convert to depth 24 for its only client. 24 is also the depth
@@ -115,7 +115,7 @@ internal object DesktopGeometry {
     /**
      * How far the framebuffer's aspect ratio may differ from the display's before
      * the viewer would show a visible bar, as a fraction. Used by tests to state
-     * the §1.138 rule as a measurable property rather than a claim.
+     * the rule as a measurable property rather than a claim.
      */
     const val ASPECT_TOLERANCE = 0.02
 
@@ -133,14 +133,18 @@ internal object DesktopGeometry {
         displayWidthPx: Int,
         displayHeightPx: Int,
         preset: com.fem.linexa.service.runtime.features.DesktopResolution =
-            com.fem.linexa.service.runtime.features.DesktopResolution.AUTO
+            com.fem.linexa.service.runtime.features.DesktopResolution.AUTO,
+        desktopScale: com.fem.linexa.service.runtime.features.DesktopScale =
+            com.fem.linexa.service.runtime.features.DesktopScale.DEFAULT
     ): String {
-        preset.geometry?.let { return it }
-        if (displayWidthPx <= 0 || displayHeightPx <= 0) return DEFAULT_GEOMETRY
+        preset.geometry?.let { return applyScale(it, desktopScale.percent) }
+        if (displayWidthPx <= 0 || displayHeightPx <= 0) {
+            return applyScale(DEFAULT_GEOMETRY, desktopScale.percent)
+        }
         val longEdge = maxOf(displayWidthPx, displayHeightPx).toDouble()
         val shortEdge = minOf(displayWidthPx, displayHeightPx).toDouble()
 
-        // §1.138: ONE scale factor for both axes. Two independent clamps changed
+        // ONE scale factor for both axes. Two independent clamps changed
         // the aspect ratio, and the viewer then letterboxed the difference.
         val ceilingScale = minOf(MAX_WIDTH / longEdge, MAX_HEIGHT / shortEdge)
         val floorScale = maxOf(MIN_WIDTH / longEdge, MIN_HEIGHT / shortEdge)
@@ -155,7 +159,31 @@ internal object DesktopGeometry {
             else -> 1.0
         }
 
-        return "${evenDown(longEdge * scale)}x${evenDown(shortEdge * scale)}"
+        val base = "${evenDown(longEdge * scale)}x${evenDown(shortEdge * scale)}"
+        return applyScale(base, desktopScale.percent)
+    }
+
+    /**
+     * Smooth mode: applies a uniform percentage scale to a `WxH` geometry
+     * while preserving its aspect ratio and the even-axis rule. 100 is the
+     * identity (returns [geometry] unchanged, so the default path stays
+     * byte-identical). A scaled result that would fall below the usable floor
+     * is raised uniformly — never stretched independently — so text stays on
+     * screen even on tiny displays.
+     */
+    private fun applyScale(geometry: String, percent: Int): String {
+        if (percent == 100) return geometry
+        val width = geometry.substringBefore('x').toIntOrNull() ?: return geometry
+        val height = geometry.substringAfter('x').substringBefore(' ').toIntOrNull() ?: return geometry
+        if (percent <= 0 || width <= 0 || height <= 0) return geometry
+        var targetWidth = width * (percent / 100.0)
+        var targetHeight = height * (percent / 100.0)
+        val floor = maxOf(MIN_WIDTH / targetWidth, MIN_HEIGHT / targetHeight, 1.0)
+        if (floor > 1.0) {
+            targetWidth *= floor
+            targetHeight *= floor
+        }
+        return "${evenDown(targetWidth)}x${evenDown(targetHeight)}"
     }
 
     /**

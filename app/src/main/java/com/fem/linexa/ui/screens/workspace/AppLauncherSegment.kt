@@ -26,10 +26,12 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -46,25 +48,47 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fem.linexa.R
 import com.fem.linexa.domain.commands.ShortcutPins
 import com.fem.linexa.domain.commands.ShortcutPinsOrdering
+import com.fem.linexa.domain.launcher.AppCompatibilityIssue
+import com.fem.linexa.domain.launcher.AppEnvironment
 import com.fem.linexa.domain.launcher.LauncherApp
+import com.fem.linexa.domain.launcher.LauncherCompatibility
+import com.fem.linexa.domain.launcher.LauncherSecurity
+import com.fem.linexa.domain.launcher.formatMegabytes
 import com.fem.linexa.service.installer.AppInstallCoordinator
+import com.fem.linexa.service.installer.PendingAppOperation
 import com.fem.linexa.ui.screens.terminal.TerminalSelectionSource
+import com.fem.linexa.ui.components.haven.AppBlobIcon
 import com.fem.linexa.ui.components.haven.HButton
 import com.fem.linexa.ui.components.haven.HavenMotion
 import com.fem.linexa.ui.components.haven.ItemPhase
 import com.fem.linexa.ui.components.haven.LocalHavenMotions
 import com.fem.linexa.ui.components.haven.motionItem
 import com.fem.linexa.ui.components.haven.rememberMotionItems
-import com.fem.linexa.ui.components.haven.havenPressScale
 import com.fem.linexa.ui.components.haven.HavenButtonSize
 import com.fem.linexa.ui.components.haven.HavenButtonVariant
 import com.fem.linexa.ui.components.haven.HCard
@@ -75,7 +99,9 @@ import com.fem.linexa.ui.components.haven.HMenuItem
 import com.fem.linexa.ui.components.haven.HSpinner
 import com.fem.linexa.ui.components.haven.HSheet
 import com.fem.linexa.ui.components.haven.HProgress
+import com.fem.linexa.ui.components.haven.HToggle
 import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import com.fem.linexa.ui.theme.haven.HavenTheme
 import com.fem.linexa.ui.theme.haven.HavenType
 
@@ -85,8 +111,8 @@ import com.fem.linexa.ui.theme.haven.HavenType
  * ## What this screen is
  *
  * An icon grid of the workspace's installable/launchable APPLICATIONS — the
- * catalog's `application` nodes — each with its blob icon, name, category and
- * MEASURED install state. Tapping an installed app launches it (CLI tools open
+ * catalog's `application` nodes — each with its organic badge, line-art brand
+ * mark, name, category and MEASURED install state. Tapping an installed app launches it (CLI tools open
  * the integrated terminal and run there; apps without a launch command get a
  * shell); tapping a not-installed app confirms and installs it IN THE
  * BACKGROUND through the [AppInstallCoordinator] — the user stays here, a
@@ -97,8 +123,10 @@ import com.fem.linexa.ui.theme.haven.HavenType
  *
  * ## What is deliberately reused
  *
- *  - [CommandAppTile]/[AppBlobIcon] — the same blob icon language the Commands
- *    grid uses, so one design system, not two.
+ *  - [LauncherBadge]/[LauncherIconCatalog] — the launcher's own badge. The
+ *    Commands grid keeps [AppBlobIcon] and its tonal language: an application
+ *    brand and a command glyph are different identities, so they stay
+ *    visually distinct on purpose.
  *  - [ShortcutPinsViewModel] — the same per-workspace pins store the Commands
  *    grid persists (an app id is `builtin:`-namespaced exactly like a command
  *    leaf's, so both surfaces can pin the same entity without collision).
@@ -121,6 +149,12 @@ fun AppLauncherSegment(
     // ViewModel is duplicated — only the launcher's entry point changed.
     onOpenPackageManager: () -> Unit,
     onOpenFileManager: () -> Unit,
+    // the agent warning's "Turn off shared storage" entry point. The
+    // screen owns segment selection; this surface only asks to go there.
+    onOpenFeatures: () -> Unit = {},
+    // 2026-12: the peek sheet is the app's only details surface. The full
+    // details page is retired for now, so the grid reports no navigation
+    // intent — every "Details" entry opens the measured-state sheet instead.
     modifier: Modifier = Modifier,
     // Hoisted by WorkspaceScreen so the grid's scroll position survives
     // segment switches (and the terminal overlay blinking over the page).
@@ -129,17 +163,25 @@ fun AppLauncherSegment(
     // saveable "already played" flag, so re-entering the segment never
     // replays it; this segment consumes the flag after the first frame.
     staggerReveal: Boolean = false,
-    onStaggerConsumed: () -> Unit = {}
+    onStaggerConsumed: () -> Unit = {},
+    /**
+     * the workspace facts catalog metadata is checked against. The
+     * default is "nothing measured", so previews/tests never acquire a fake
+     * capability; WorkspaceScreen supplies the real one.
+     */
+    appEnvironment: AppEnvironment = AppEnvironment()
 ) {
     val h = HavenTheme.colors
     val state by launcherViewModel.state.collectAsState()
     val launchStates by launcherViewModel.launchStates.collectAsState()
     val launchedTerminal by launcherViewModel.launchedTerminal.collectAsState()
     val rootShellState by launcherViewModel.rootShellState.collectAsState()
-    val rootShellTitle = stringResource(R.string.haven_root_shell)
     val installStates by installTracker.states.collectAsState()
     val probing by installTracker.probing.collectAsState()
     val pins by pinsViewModel.pins.collectAsState()
+    // hidden apps stay persisted but out of the grid unless the user
+    // explicitly asks to see them (the chip appears only when N > 0).
+    var showHidden by rememberSaveable { mutableStateOf(false) }
 
     // The confirmation dialogs (install/uninstall) and the context menu's
     // target — rememberSaveable so a rotation does not lose an open dialog.
@@ -173,20 +215,16 @@ fun AppLauncherSegment(
     // entry so an externally installed app stops showing "Unknown state".
     LaunchedEffect(workspaceId) { installTracker.refresh() }
 
-    // Open + focus the terminal an app launch opened. The Root Shell action
-    // has its own source so the terminal chain distinguishes the first root
-    // launch from an ordinary app launch.
+    // Open + focus the terminal an app launch opened. Root shell is opened
+    // from the terminal's Recent Sessions menu instead; that surface
+    // owns its own focus, so this effect must never consume or re-select it.
     LaunchedEffect(launchedTerminal, rootShellState) {
-        val terminalId = launchedTerminal
-        if (terminalId != null) {
-            val source = if ((rootShellState as? AppLaunchState.Launched)?.terminalId == terminalId) {
-                TerminalSelectionSource.RootShellLaunch
-            } else {
-                TerminalSelectionSource.ExternalOpenRequest
-            }
-            launcherViewModel.consumeLaunchedTerminal()
-            onOpenTerminal(terminalId, source)
+        val terminalId = launchedTerminal ?: return@LaunchedEffect
+        if ((rootShellState as? AppLaunchState.Launched)?.terminalId == terminalId) {
+            return@LaunchedEffect
         }
+        launcherViewModel.consumeLaunchedTerminal()
+        onOpenTerminal(terminalId, TerminalSelectionSource.ExternalOpenRequest)
     }
 
     Column(modifier = modifier) {
@@ -230,45 +268,30 @@ fun AppLauncherSegment(
                 bottomPadding = 0.dp
             )
         }
-        // 2026-11-13: explicit Root Shell entry, directly beneath the
-        // Packages/Files toolbar. The metadata `root-shell` card is no longer
-        // rendered by the Apps grid, so this is the discoverable way to open
-        // the uid-0 terminal (interactive sudo, package operations, system
-        // repair). The guest `sudo` bridge is the non-interactive counterpart.
-        HButton(
-            label = rootShellTitle,
-            onClick = { launcherViewModel.launchRootShell(title = rootShellTitle) },
-            variant = HavenButtonVariant.SECONDARY,
-            enabled = rootShellState != AppLaunchState.Opening,
-            block = true,
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_haven_terminal),
-                    contentDescription = null,
-                    tint = h.amber,
-                    modifier = Modifier.size(18.dp)
-                )
-            },
-            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
-        )
-        if (rootShellState is AppLaunchState.Failed) {
-            Text(
-                text = (rootShellState as AppLaunchState.Failed).reason,
-                style = HavenType.small,
-                color = h.red,
-                modifier = Modifier.padding(bottom = 8.dp)
-            )
-        }
+        // Root shell moved to Recent Sessions' terminal menu: the
+        // full-width button competed with the whole catalog and never said
+        // that the root is emulated, not Android root.
         Spacer(modifier = Modifier.height(2.dp))
 
-        val rows = remember(state.apps, searchQuery, categoryFilter, pins) {
-            LauncherGridModel.arrange(state.apps, searchQuery, categoryFilter, pins)
+        val rows = remember(state.apps, searchQuery, categoryFilter, pins, showHidden) {
+            LauncherGridModel.arrange(
+                state.apps,
+                searchQuery,
+                categoryFilter,
+                pins,
+                showHidden = showHidden
+            )
         }
-        val categories = remember(state.apps) { LauncherGridModel.categoriesOf(state.apps) }
+        val categoryOptions = remember(state.apps, pins, showHidden) {
+            LauncherGridModel.categoryOptionsOf(state.apps, pins, showHidden = showHidden)
+        }
+        val hiddenCount = remember(state.apps, pins) {
+            state.apps.count { pins.isHidden(it.app.id) }
+        }
 
         LauncherSearchAndChips(
             apps = state.apps,
-            categories = categories,
+            categories = categoryOptions,
             searchQuery = searchQuery,
             // Chips step aside while the search field owns the toolbar.
             searchActive = searchActive,
@@ -285,6 +308,9 @@ fun AppLauncherSegment(
                 searchQuery = ""
                 categoryFilter = it
             },
+            hiddenCount = hiddenCount,
+            showHidden = showHidden,
+            onToggleShowHidden = { showHidden = !showHidden }
         )
 
         // ── The grid ──
@@ -295,14 +321,45 @@ fun AppLauncherSegment(
                 rows = rows,
                 launchStates = launchStates,
                 jobs = state.jobs.associateBy { it.app.id },
+                pending = state.pending,
+                running = state.running,
                 pins = pins,
                 onLaunch = { app ->
                     val row = state.apps.firstOrNull { it.app.id == app.id }
                     val job = state.jobs.firstOrNull { it.app.id == app.id }
-                    if (job?.isActive != true && row != null &&
-                        LauncherInstallPolicy.isInstalled(row.installed, job)
-                    ) {
-                        launcherViewModel.launch(app)
+                    val appState = row?.let {
+                        AppStates.map(
+                            installed = it.installed,
+                            job = job,
+                            runningTerminal = state.running[app.id]?.let(::RunningTerminal),
+                            pending = state.pending[app.id]
+                        )
+                    }
+                    if (appState is AppState.Running) {
+                        // the audit's Running primary is "Open session",
+                        // not "spawn a second session". Focus the live terminal
+                        // the registry already knows about.
+                        onOpenTerminal(
+                            appState.terminalId,
+                            TerminalSelectionSource.ExternalOpenRequest
+                        )
+                    } else if (appState != null && AppStatePolicy.isInstalled(appState)) {
+                        if (LauncherSecurity.isAiAgent(app)) {
+                            // the security warning must be seen BEFORE
+                            // an agent runs. An installed agent tap therefore
+                            // opens the detail sheet (warning + isolated-cwd
+                            // choice + Open) instead of launching directly.
+                            installTarget = app.id
+                        } else {
+                            // a commandless app must never open an empty
+                            // pty. Record the explicit state, then open the
+                            // details/actions sheet so the user can choose a real
+                            // path (Commands or a terminal) deliberately.
+                            launcherViewModel.launch(app)
+                            if (!AppStatePolicy.hasLaunchCommand(app)) {
+                                installTarget = app.id
+                            }
+                        }
                     } else {
                         // Not installed, or a job is genuinely running: the
                         // sheet is the honest surface (progress, no second
@@ -311,21 +368,20 @@ fun AppLauncherSegment(
                     }
                 },
                 onMenuToggle = { appId ->
-                    val row = state.apps.firstOrNull { it.app.id == appId }
-                    val job = state.jobs.firstOrNull { it.app.id == appId }
-                    if (job?.isActive != true && row != null &&
-                        LauncherInstallPolicy.isInstalled(row.installed, job)
-                    ) {
-                        menuTargetId = if (menuTargetId == appId) null else appId
-                    } else {
-                        menuTargetId = null
-                        installTarget = appId
-                    }
+                    // long-press is one gesture for every tile. The
+                    // menu (not the install sheet) opens; its items adapt to
+                    // the measured state, and an active job shows progress.
+                    menuTargetId = if (menuTargetId == appId) null else appId
                 },
+                // 2026-12: "View details" is the same peek sheet now — there
+                // is no details destination to navigate to.
+                onViewDetails = { installTarget = it.id },
+                onOpenSheet = { installTarget = it.id },
                 menuTargetId = menuTargetId,
                 onUninstall = { uninstallTarget = it.id },
                 onTogglePinned = { pinsViewModel.togglePinned(it.id) },
                 onToggleFavorite = { pinsViewModel.toggleFavorite(it.id) },
+                onToggleHidden = { pinsViewModel.toggleHidden(it.id) },
                 onAddToHomeScreen = { app ->
                     homeShortcutRequest = launcherViewModel.requestHomeShortcut(app)
                 },
@@ -346,22 +402,67 @@ fun AppLauncherSegment(
         AppInstallSheet(
             row = installRow,
             job = job,
+            pending = state.pending[installRow.app.id],
+            runningTerminalId = state.running[installRow.app.id],
             probing = probing,
             onInstall = { launcherViewModel.install(installRow.app) },
-            onOpen = {
-                launcherViewModel.launch(installRow.app)
+            onOpen = { isolated, keepAlive ->
+                launcherViewModel.launch(
+                    installRow.app,
+                    isolatedWorkingDirectory = isolated,
+                    // Only an agent's sheet renders the experimental toggle;
+                    // every other app passes null so a stored preference is
+                    // never silently overwritten.
+                    keepSessionAlive = if (LauncherSecurity.isAiAgent(installRow.app)) {
+                        keepAlive
+                    } else {
+                        null
+                    }
+                )
                 installTarget = null
             },
-            onDismiss = { installTarget = null }
+            onCancelJob = { launcherViewModel.cancelJob(installRow.app) },
+            onDismiss = { installTarget = null },
+            // The installed version is the one fact the sheet cannot take from
+            // the catalog, so it comes from the same verifier the retired
+            // details page used.
+            probeVersion = { launcherViewModel.measureInstalledVersion(installRow.app) },
+            onRefreshStatus = { installTracker.refresh(force = true) },
+            environment = appEnvironment,
+            onOpenFeatures = onOpenFeatures
+        )
+    }
+
+    // a launch refused by the workspace terminal cap ──
+    val capEntry = launchStates.entries.firstOrNull { it.value is AppLaunchState.CapReached }
+    if (capEntry != null) {
+        val cap = capEntry.value as AppLaunchState.CapReached
+        val appName = state.apps.firstOrNull { it.app.id == capEntry.key }?.app?.name ?: capEntry.key
+        com.fem.linexa.ui.components.LinexaMessageDialog(
+            title = stringResource(R.string.terminal_limit_title),
+            message = if (cap.global) {
+                stringResource(R.string.launcher_global_cap_reached_message, appName, cap.limit)
+            } else {
+                stringResource(R.string.launcher_cap_reached_message, appName, cap.limit)
+            },
+            onDismiss = { launcherViewModel.clearLaunchState(capEntry.key) }
         )
     }
 
     // ── The uninstall confirmation dialog (always required) ──
     val uninstallApp = state.apps.firstOrNull { it.app.id == uninstallTarget }?.app
     if (uninstallApp != null) {
+        // removing packages under a live session can fail or leave that
+        // session broken. The warning is based on a live pty identity, not on
+        // the last remembered launch state.
+        val hasLiveSession = launcherViewModel.hasLiveSession(uninstallApp.id)
         AppConfirmDialog(
             title = stringResource(R.string.launcher_uninstall_title, uninstallApp.name),
-            message = stringResource(R.string.launcher_uninstall_message, uninstallApp.name),
+            message = if (hasLiveSession) {
+                stringResource(R.string.launcher_uninstall_running_message, uninstallApp.name)
+            } else {
+                stringResource(R.string.launcher_uninstall_message, uninstallApp.name)
+            },
             confirmLabel = stringResource(R.string.launcher_uninstall_action),
             danger = true,
             onConfirm = {
@@ -383,12 +484,12 @@ fun AppLauncherSegment(
         }
     }
 
-    // ── The context menu's "Edit command" dialog ──
+    // ── The context menu's "Duplicate as custom command" dialog ──
     editRequest?.let { request ->
         var command by remember(request.appId) { mutableStateOf(request.initialCommand) }
-        val editedName = stringResource(R.string.launcher_edited_name, request.appName)
+        val editedName = stringResource(R.string.launcher_duplicated_name, request.appName)
         com.fem.linexa.ui.components.haven.HDialog(
-            title = stringResource(R.string.launcher_edit_command_title, request.appName),
+            title = stringResource(R.string.launcher_duplicate_command_title, request.appName),
             onDismiss = { editRequest = null },
             actions = {
                 HButton(
@@ -415,7 +516,7 @@ fun AppLauncherSegment(
                 com.fem.linexa.ui.components.haven.HField(
                     value = command,
                     onValueChange = { command = it },
-                    placeholder = stringResource(R.string.launcher_edit_command_hint)
+                    placeholder = stringResource(R.string.launcher_duplicate_command_hint)
                 )
             }
         )
@@ -448,17 +549,51 @@ object LauncherGridModel {
         rows: List<AppLauncherViewModel.AppRow>,
         query: String,
         category: String?,
-        pins: ShortcutPins
+        pins: ShortcutPins,
+        showHidden: Boolean = false
     ): List<AppLauncherViewModel.AppRow> {
         val filtered = rows.filter { row ->
-            (category == null || row.app.category == category) && matches(row.app, query)
+            (showHidden || !pins.isHidden(row.app.id)) &&
+                (category == null || row.app.category == category) &&
+                matches(row.app, query)
         }
         return ShortcutPinsOrdering.orderedBy(filtered, { it.app.id }, pins)
     }
 
-    /** The distinct categories present in [rows], in catalog order. */
-    fun categoriesOf(rows: List<AppLauncherViewModel.AppRow>): List<String> =
-        rows.mapNotNull { it.app.category }.distinct()
+    /**
+     * A category chip: the stable catalog id used to translate the label, and
+     * the catalog's own name as the fallback for ids this build does not know.
+     */
+    data class CategoryOption(val id: String, val name: String)
+
+    /**
+     * The distinct categories present in [rows], in catalog order. Hidden apps
+     * are excluded unless [showHidden], so a category cannot outlive every
+     * visible app it contained.
+     *
+     * the id is the translation key ([LauncherCategoryLabels]); an app
+     * built without one (tests, a root-level entry) falls back to its name, so
+     * a chip is never dropped merely because a fixture predates the id.
+     */
+    fun categoryOptionsOf(
+        rows: List<AppLauncherViewModel.AppRow>,
+        pins: ShortcutPins = ShortcutPins(),
+        showHidden: Boolean = true
+    ): List<CategoryOption> =
+        rows.filter { showHidden || !pins.isHidden(it.app.id) }
+            .mapNotNull { row ->
+                val name = row.app.category ?: return@mapNotNull null
+                CategoryOption(row.app.categoryId ?: name, name)
+            }
+            .distinctBy { it.id }
+
+    /** The distinct category names (kept for callers that only need the text). */
+    fun categoriesOf(
+        rows: List<AppLauncherViewModel.AppRow>,
+        pins: ShortcutPins = ShortcutPins(),
+        showHidden: Boolean = true
+    ): List<String> =
+        categoryOptionsOf(rows, pins, showHidden).map { it.name }
 }
 
 /**
@@ -518,17 +653,20 @@ private fun LauncherToolButtons(
 @Composable
 private fun LauncherSearchAndChips(
     apps: List<AppLauncherViewModel.AppRow>,
-    categories: List<String>,
+    categories: List<LauncherGridModel.CategoryOption>,
     searchQuery: String,
     searchActive: Boolean,
     onSearchQueryChange: (String) -> Unit,
     categoryFilter: String?,
-    onCategorySelect: (String?) -> Unit
+    onCategorySelect: (String?) -> Unit,
+    hiddenCount: Int,
+    showHidden: Boolean,
+    onToggleShowHidden: () -> Unit
 ) {
     val h = HavenTheme.colors
     val chipMotions = LocalHavenMotions.current
     AnimatedVisibility(
-        visible = categories.isNotEmpty() && !searchActive,
+        visible = (categories.isNotEmpty() || hiddenCount > 0) && !searchActive,
         enter = fadeIn(chipMotions.enter) + expandVertically(chipMotions.enterSpec()),
         exit = fadeOut(chipMotions.exit) + shrinkVertically(chipMotions.exitSpec())
     ) {
@@ -549,9 +687,21 @@ private fun LauncherSearchAndChips(
             )
             categories.forEach { category ->
                 HChip(
-                    label = category,
-                    selected = searchQuery.isBlank() && categoryFilter == category,
-                    onClick = { onCategorySelect(category) }
+                    // the chip shows the translated label; the filter
+                    // still uses the catalog name, so a saved selection
+                    // survives an app update that predates the id mapping.
+                    label = launcherCategoryLabel(category.id, category.name),
+                    selected = searchQuery.isBlank() && categoryFilter == category.name,
+                    onClick = { onCategorySelect(category.name) }
+                )
+            }
+            // hiding is reversible. The control only exists while at
+            // least one app is hidden, so it cannot become permanent clutter.
+            if (hiddenCount > 0) {
+                HChip(
+                    label = stringResource(R.string.launcher_show_hidden, hiddenCount),
+                    selected = showHidden,
+                    onClick = onToggleShowHidden
                 )
             }
         }
@@ -570,13 +720,18 @@ private fun ColumnScopeGrid(
     rows: List<AppLauncherViewModel.AppRow>,
     launchStates: Map<String, AppLaunchState>,
     jobs: Map<String, AppInstallCoordinator.JobState>,
+    pending: Map<String, PendingAppOperation>,
+    running: Map<String, String>,
     pins: ShortcutPins,
     onLaunch: (LauncherApp) -> Unit,
     onMenuToggle: (String) -> Unit,
+    onViewDetails: (LauncherApp) -> Unit,
+    onOpenSheet: (LauncherApp) -> Unit,
     menuTargetId: String?,
     onUninstall: (LauncherApp) -> Unit,
     onTogglePinned: (LauncherApp) -> Unit,
     onToggleFavorite: (LauncherApp) -> Unit,
+    onToggleHidden: (LauncherApp) -> Unit,
     onAddToHomeScreen: (LauncherApp) -> Unit,
     onEditCommand: (LauncherApp) -> Unit,
     gridState: LazyGridState,
@@ -585,81 +740,103 @@ private fun ColumnScopeGrid(
 ) {
     val gridMotions = LocalHavenMotions.current
     val motionRows = rememberMotionItems(rows) { it.app.id }
-    LazyVerticalGrid(
-        state = gridState,
-        columns = GridCells.Adaptive(minSize = 96.dp),
-        modifier = modifier,
-        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        itemsIndexed(motionRows, key = { _, mi -> mi.key }) { index, mi ->
-            val row = mi.value
-            val firstPageReveal = index.takeIf {
-                staggerReveal && it < HavenMotion.STAGGER_MAX_ITEMS
+    // Column count and badge side come from the width the grid ACTUALLY has
+    // (it is already inside the workspace gutter), not from a device bucket:
+    // one rule serves 320dp phones, foldables, tablets and desktop windows.
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier = modifier) {
+        val metrics = LauncherGridSizing.metricsFor(maxWidth.value)
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(metrics.columns),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(LauncherGridSizing.HORIZONTAL_GAP_DP.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            itemsIndexed(motionRows, key = { _, mi -> mi.key }) { index, mi ->
+                val row = mi.value
+                val firstPageReveal = index.takeIf {
+                    staggerReveal && it < HavenMotion.STAGGER_MAX_ITEMS
+                }
+                LauncherAppTile(
+                    row = row,
+                    badgeSize = metrics.badgeSizeDp.dp,
+                    // Stable keys (app.id) + placement animation: surviving tiles
+                    // glide to their new cells. Entering tiles fade/scale/lift in,
+                    // leaving tiles fade out before their cell closes (see
+                    // HavenCollectionMotion.kt for why this is retained, not
+                    // animateItem()). The very first page keeps its own bounded
+                    // stagger reveal below, so it is excluded from ENTERING here.
+                    modifier = Modifier
+                        .animateItemPlacement(animationSpec = gridMotions.enterSpec())
+                        .motionItem(
+                            phase = if (firstPageReveal != null && mi.phase == ItemPhase.ENTERING) {
+                                ItemPhase.PRESENT
+                            } else {
+                                mi.phase
+                            },
+                            enterOrdinal = mi.enterOrdinal
+                        ),
+                    // Only the first bounded page animates
+                    revealIndex = firstPageReveal,
+                    launchState = launchStates[row.app.id],
+                    installed = row.installed,
+                    job = jobs[row.app.id],
+                    pending = pending[row.app.id],
+                    runningTerminalId = running[row.app.id],
+                    pinned = pins.isPinned(row.app.id),
+                    favorite = pins.isFavorite(row.app.id),
+                    hidden = pins.isHidden(row.app.id),
+                    menuOpen = menuTargetId == row.app.id,
+                    onClick = { onLaunch(row.app) },
+                    onLongPress = { onMenuToggle(row.app.id) },
+                    onViewDetails = { onViewDetails(row.app) },
+                    onOpenSheet = { onOpenSheet(row.app) },
+                    onUninstall = { onUninstall(row.app) },
+                    onTogglePinned = { onTogglePinned(row.app) },
+                    onToggleFavorite = { onToggleFavorite(row.app) },
+                    onToggleHidden = { onToggleHidden(row.app) },
+                    onAddToHomeScreen = { onAddToHomeScreen(row.app) },
+                    onEditCommand = { onEditCommand(row.app) }
+                )
             }
-            LauncherAppTile(
-                row = row,
-                // Stable keys (app.id) + placement animation: surviving tiles
-                // glide to their new cells. Entering tiles fade/scale/lift in,
-                // leaving tiles fade out before their cell closes (see
-                // HavenCollectionMotion.kt for why this is retained, not
-                // animateItem()). The very first page keeps its own bounded
-                // stagger reveal below, so it is excluded from ENTERING here.
-                modifier = Modifier
-                    .animateItemPlacement(animationSpec = gridMotions.enterSpec())
-                    .motionItem(
-                        phase = if (firstPageReveal != null && mi.phase == ItemPhase.ENTERING) {
-                            ItemPhase.PRESENT
-                        } else {
-                            mi.phase
-                        },
-                        enterOrdinal = mi.enterOrdinal
-                    ),
-                // Only the first bounded page animates
-                revealIndex = firstPageReveal,
-                launchState = launchStates[row.app.id],
-                installed = row.installed,
-                job = jobs[row.app.id],
-                pinned = pins.isPinned(row.app.id),
-                favorite = pins.isFavorite(row.app.id),
-                menuOpen = menuTargetId == row.app.id,
-                onClick = { onLaunch(row.app) },
-                onLongPress = { onMenuToggle(row.app.id) },
-                onUninstall = { onUninstall(row.app) },
-                onTogglePinned = { onTogglePinned(row.app) },
-                onToggleFavorite = { onToggleFavorite(row.app) },
-                onAddToHomeScreen = { onAddToHomeScreen(row.app) },
-                onEditCommand = { onEditCommand(row.app) }
-            )
         }
     }
 }
 
 /**
- * One tile: the blob icon, name, measured status subtitle, and — anchored in
- * the tile — the long-press context menu. The menu's items ADAPT to the
- * measured install state: Uninstall only for a measured-installed app, Install
- * only for a measured-not-installed one; Pin/Favorite/Home screen/Edit
- * command are always applicable (they are launcher-side facts).
+ * One tile: the organic badge (brand line mark + measured install state),
+ * name, and — anchored in the tile — the long-press context menu. The menu is
+ * intentionally small and measured-state driven: installed/running apps offer
+ * Pin/Unpin and Uninstall, settled non-installed states offer Pin/Unpin only,
+ * and an in-flight operation exposes only its progress. Installing, retrying
+ * and details remain on the tile tap / install sheet.
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun LauncherAppTile(
+internal fun LauncherAppTile(
     row: AppLauncherViewModel.AppRow,
     modifier: Modifier = Modifier,
+    /** The badge side the grid computed for its current width. */
+    badgeSize: Dp = 88.dp,
     revealIndex: Int?,
     launchState: AppLaunchState?,
     installed: AppInstallTracker.InstalledState,
     job: AppInstallCoordinator.JobState?,
+    pending: PendingAppOperation? = null,
+    runningTerminalId: String? = null,
     pinned: Boolean,
     favorite: Boolean,
+    hidden: Boolean,
     menuOpen: Boolean,
     onClick: () -> Unit,
     onLongPress: () -> Unit,
+    onViewDetails: () -> Unit,
+    onOpenSheet: () -> Unit = {},
     onUninstall: () -> Unit,
     onTogglePinned: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onToggleHidden: () -> Unit,
     onAddToHomeScreen: () -> Unit,
     onEditCommand: () -> Unit
 ) {
@@ -681,30 +858,112 @@ private fun LauncherAppTile(
     }
     val interaction = remember { MutableInteractionSource() }
     val app = row.app
-    val status = LauncherInstallPolicy.tileStatus(installed, job)
+    val appState = AppStates.map(
+        installed = installed,
+        job = job,
+        runningTerminal = runningTerminalId?.let(::RunningTerminal),
+        pending = pending
+    )
+    val status = AppStatePolicy.tileStatus(appState)
     val subtitle = when (status) {
-        LauncherInstallPolicy.TileStatus.INSTALLED ->
+        AppStatePolicy.TileStatus.INSTALLED ->
             stringResource(R.string.launcher_status_installed)
-        LauncherInstallPolicy.TileStatus.NOT_INSTALLED ->
+        AppStatePolicy.TileStatus.RUNNING ->
+            stringResource(R.string.launcher_status_running)
+        AppStatePolicy.TileStatus.NOT_INSTALLED ->
             stringResource(R.string.launcher_status_not_installed)
-        LauncherInstallPolicy.TileStatus.UNKNOWN ->
+        AppStatePolicy.TileStatus.UNKNOWN ->
             stringResource(R.string.launcher_status_unknown)
-        LauncherInstallPolicy.TileStatus.INSTALLING ->
+        AppStatePolicy.TileStatus.INSTALLING ->
             stringResource(R.string.launcher_status_installing)
-        LauncherInstallPolicy.TileStatus.REMOVING ->
+        AppStatePolicy.TileStatus.REMOVING ->
             stringResource(R.string.launcher_status_removing)
-        LauncherInstallPolicy.TileStatus.VERIFYING ->
+        AppStatePolicy.TileStatus.VERIFYING ->
             stringResource(R.string.launcher_status_verifying)
-        LauncherInstallPolicy.TileStatus.FAILED ->
+        AppStatePolicy.TileStatus.UPDATING ->
+            stringResource(R.string.launcher_status_updating)
+        AppStatePolicy.TileStatus.FAILED ->
             stringResource(R.string.launcher_status_failed)
-        LauncherInstallPolicy.TileStatus.CANCELLED ->
+        AppStatePolicy.TileStatus.CANCELLED ->
             stringResource(R.string.launcher_status_cancelled)
+        AppStatePolicy.TileStatus.INTERRUPTED ->
+            stringResource(R.string.launcher_status_interrupted)
     }
-    val isInstalled = LauncherInstallPolicy.isInstalled(installed, job)
-    val jobRunning = job?.isActive == true
+    val isInstalled = AppStatePolicy.isInstalled(appState)
+    val jobRunning = AppStatePolicy.showsProgress(appState)
+    // the menu matrix is also the TalkBack custom-action matrix. Both
+    // surfaces are built from this one list, so a future item cannot appear
+    // visually but be unreachable without a keyboard.
+    val hasLaunchCommand = AppStatePolicy.hasLaunchCommand(app)
+    val menuItems = LauncherMenuPolicy.items(
+        state = appState,
+        pinned = pinned
+    )
+    // the same state matrix decides whether the Uninstall row is
+    // actionable. Running keeps the row with its reason; a hidden action never
+    // reaches the menu at all.
+    val actionMatrix = AppStatePolicy.actions(
+        state = appState,
+        hasLaunchCommand = hasLaunchCommand
+    )
+    val uninstallDisabledReason = actionMatrix.disabledReason(AppStatePolicy.Action.UNINSTALL)
+    val menuActions = menuItems
+        .filterNot { item ->
+            item == LauncherMenuPolicy.Item.UNINSTALL && uninstallDisabledReason != null
+        }
+        .map { item ->
+        CustomAccessibilityAction(
+            label = when (item) {
+                LauncherMenuPolicy.Item.LAUNCH -> stringResource(R.string.launcher_menu_launch)
+                LauncherMenuPolicy.Item.VIEW_DETAILS -> stringResource(R.string.launcher_menu_view_details)
+                LauncherMenuPolicy.Item.INSTALL -> stringResource(R.string.launcher_install_action)
+                LauncherMenuPolicy.Item.PIN,
+                LauncherMenuPolicy.Item.UNPIN -> if (pinned) {
+                    stringResource(R.string.grid_menu_unpin)
+                } else {
+                    stringResource(R.string.grid_menu_pin)
+                }
+                LauncherMenuPolicy.Item.FAVORITE,
+                LauncherMenuPolicy.Item.UNFAVORITE -> if (favorite) {
+                    stringResource(R.string.grid_menu_unfavorite)
+                } else {
+                    stringResource(R.string.grid_menu_favorite)
+                }
+                LauncherMenuPolicy.Item.HIDE -> stringResource(R.string.launcher_menu_hide)
+                LauncherMenuPolicy.Item.UNHIDE -> stringResource(R.string.launcher_menu_unhide)
+                LauncherMenuPolicy.Item.WORKSPACE_SHORTCUT ->
+                    stringResource(R.string.launcher_menu_workspace_shortcut)
+                LauncherMenuPolicy.Item.DUPLICATE_COMMAND ->
+                    stringResource(R.string.launcher_menu_duplicate_command)
+                LauncherMenuPolicy.Item.UNINSTALL -> stringResource(R.string.launcher_menu_uninstall)
+                LauncherMenuPolicy.Item.VIEW_PROGRESS ->
+                    stringResource(R.string.launcher_menu_view_progress)
+            },
+            action = {
+                when (item) {
+                    LauncherMenuPolicy.Item.LAUNCH -> onClick()
+                    LauncherMenuPolicy.Item.VIEW_DETAILS -> onViewDetails()
+                    LauncherMenuPolicy.Item.INSTALL,
+                    LauncherMenuPolicy.Item.VIEW_PROGRESS -> onOpenSheet()
+                    LauncherMenuPolicy.Item.PIN,
+                    LauncherMenuPolicy.Item.UNPIN -> onTogglePinned()
+                    LauncherMenuPolicy.Item.FAVORITE,
+                    LauncherMenuPolicy.Item.UNFAVORITE -> onToggleFavorite()
+                    LauncherMenuPolicy.Item.HIDE,
+                    LauncherMenuPolicy.Item.UNHIDE -> onToggleHidden()
+                    LauncherMenuPolicy.Item.WORKSPACE_SHORTCUT -> onAddToHomeScreen()
+                    LauncherMenuPolicy.Item.DUPLICATE_COMMAND -> onEditCommand()
+                    LauncherMenuPolicy.Item.UNINSTALL -> onUninstall()
+                }
+                true
+            }
+        )
+    }
     // The tile that owns an open context menu gets a quiet raised surface
     // (reference video: the pressed tile is highlighted while its menu is up).
-    val menuShown = menuOpen && isInstalled && !jobRunning
+    // every tile opens its own menu on long-press; the matrix decides
+    // which items are honest for the measured state.
+    val menuShown = menuOpen
     val highlight by androidx.compose.animation.animateColorAsState(
         targetValue = if (menuShown) h.surface2 else androidx.compose.ui.graphics.Color.Transparent,
         animationSpec = motions.selection,
@@ -718,15 +977,62 @@ private fun LauncherAppTile(
                     if (animateIn) {
                         Modifier.graphicsLayer {
                             alpha = reveal.value
-                            translationY = (1f - reveal.value) * 12.dp.toPx()
+                            // Concept `.li` lifts 14dp; the tile keeps no
+                            // scale, so the cascade reads as a list settling
+                            // rather than a grid popping.
+                            translationY = (1f - reveal.value) * 14.dp.toPx()
                         }
                     } else {
                         Modifier
                     }
                 )
-                .havenPressScale(interaction)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp)))
                 .background(highlight)
+                // a 48dp minimum hit target even at the smallest grid.
+                .heightIn(min = 48.dp)
+                // Keyboard: Enter/Space activate, Menu or Shift+F10 open the
+                // management menu. Consume key-up too so the tile's own
+                // clickable handler cannot fire a second time.
+                .onPreviewKeyEvent { event ->
+                    val command = LauncherTileKeys.command(event.key, event.isShiftPressed)
+                        ?: return@onPreviewKeyEvent false
+                    // Compose's KeyEvent wraps Android's; repeatCount==0
+                    // prevents a held Enter/Menu from firing repeatedly.
+                    if (event.type == KeyEventType.KeyDown &&
+                        event.nativeKeyEvent.repeatCount == 0
+                    ) {
+                        when (command) {
+                            LauncherTileKeyCommand.ACTIVATE -> onClick()
+                            LauncherTileKeyCommand.OPEN_MENU -> onLongPress()
+                        }
+                    }
+                    true
+                }
+                // Mouse/trackpad right-click opens the same menu on press.
+                // Initial pass + consume keeps combinedClickable from also
+                // treating the secondary button as a primary click.
+                .pointerInput(app.id) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.type == PointerEventType.Press &&
+                                event.buttons.isSecondaryPressed
+                            ) {
+                                event.changes.forEach { it.consume() }
+                                onLongPress()
+                            }
+                        }
+                    }
+                }
+                // One merged TalkBack node: name + state + every menu action.
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    stateDescription = subtitle
+                    customActions = menuActions
+                }
+                // combinedClickable also supplies the non-touch focus target
+                // and tap/long-press semantics; the preview key handler above
+                // runs before its built-in Enter/Space handling.
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = LocalIndication.current,
@@ -737,38 +1043,39 @@ private fun LauncherAppTile(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
         Box {
-            CommandAppTileIcon(
-                iconRes = WorkspaceShortcuts.iconFor(app.iconKey),
-                shape = CommandGridModel.blobVariant(app.id),
-                palette = CommandGridModel.blobPalette(app.id)
+            LauncherBadge(
+                appId = app.id,
+                spec = LauncherIconCatalog.resolve(app),
+                status = status,
+                size = badgeSize,
+                interactionSource = interaction,
+                forceProgress = launchState is AppLaunchState.Opening
             )
             if (pinned || favorite) {
-                Icon(
-                    painter = painterResource(
-                        if (pinned) R.drawable.ic_haven_pin else R.drawable.ic_haven_star
-                    ),
-                    contentDescription = if (pinned) {
-                        stringResource(R.string.grid_badge_pinned)
-                    } else {
-                        stringResource(R.string.grid_badge_favorite)
-                    },
-                    tint = h.primary,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(13.dp)
-                )
-            }
-            // The installing overlay: the honest "work is happening" spinner.
-            if (launchState is AppLaunchState.Opening || jobRunning) {
+                // A small surface-backed marker: readable on any plate colour,
+                // and RTL-safe because it is anchored to TopEnd rather than
+                // nudged with a direction-dependent offset.
                 Box(
                     modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(h.surface.copy(alpha = 0.85f)),
+                        .align(Alignment.TopEnd)
+                        .offset(y = badgeSize * 0.04f)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(h.surface),
                     contentAlignment = Alignment.Center
                 ) {
-                    HSpinner(small = true)
+                    Icon(
+                        painter = painterResource(
+                            if (pinned) R.drawable.ic_haven_pin else R.drawable.ic_haven_star
+                        ),
+                        contentDescription = if (pinned) {
+                            stringResource(R.string.grid_badge_pinned)
+                        } else {
+                            stringResource(R.string.grid_badge_favorite)
+                        },
+                        tint = h.primary,
+                        modifier = Modifier.size(12.dp)
+                    )
                 }
             }
         }
@@ -787,71 +1094,84 @@ private fun LauncherAppTile(
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 9.dp)
         )
-        Text(
-            text = subtitle,
-            style = HavenType.small,
-            color = h.muted,
-            maxLines = 2,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 2.dp)
-        )
         }
 
         // The tile's own context menu — anchored here so it opens at the tile.
-        // Items adapt to the MEASURED install state (never a guessed one).
-        // Installed apps ONLY, and never while a package operation runs.
+        // one gesture, one predictable matrix. The items come from
+        // LauncherMenuPolicy, which reads the MEASURED state and never guesses
+        // from the app name/icon. An active job exposes only its progress.
         HMenu(
-            expanded = menuOpen && isInstalled && !jobRunning,
+            expanded = menuOpen,
             onDismiss = onLongPress,
-            items = if (!isInstalled || jobRunning) emptyList() else listOf(
-                HMenuItem(
-                    label = stringResource(R.string.launcher_menu_launch),
-                    iconRes = R.drawable.ic_haven_play,
-                    onClick = onClick
-                ),
-                HMenuItem(
-                    label = if (pinned) stringResource(R.string.grid_menu_unpin)
-                    else stringResource(R.string.grid_menu_pin),
-                    iconRes = R.drawable.ic_haven_pin,
-                    onClick = onTogglePinned
-                ),
-                HMenuItem(
-                    label = if (favorite) stringResource(R.string.grid_menu_unfavorite)
-                    else stringResource(R.string.grid_menu_favorite),
-                    iconRes = R.drawable.ic_haven_star,
-                    onClick = onToggleFavorite
-                ),
-                HMenuItem(
-                    label = stringResource(R.string.launcher_menu_home_screen),
-                    iconRes = R.drawable.ic_haven_home,
-                    onClick = onAddToHomeScreen
-                ),
-                HMenuItem(
-                    label = stringResource(R.string.launcher_menu_edit_command),
-                    iconRes = R.drawable.ic_haven_edit,
-                    onClick = onEditCommand
-                ),
-                HMenuItem(
-                    label = stringResource(R.string.launcher_menu_uninstall),
-                    iconRes = R.drawable.ic_haven_trash,
-                    danger = true,
-                    onClick = onUninstall
-                )
-            ),
+            items = menuItems.map { item ->
+                when (item) {
+                    LauncherMenuPolicy.Item.LAUNCH -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_launch),
+                        iconRes = R.drawable.ic_haven_play,
+                        onClick = onClick
+                    )
+                    LauncherMenuPolicy.Item.VIEW_DETAILS -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_view_details),
+                        iconRes = R.drawable.ic_haven_info,
+                        onClick = onViewDetails
+                    )
+                    LauncherMenuPolicy.Item.INSTALL -> HMenuItem(
+                        label = stringResource(R.string.launcher_install_action),
+                        iconRes = R.drawable.ic_haven_download,
+                        onClick = onOpenSheet
+                    )
+                    LauncherMenuPolicy.Item.PIN,
+                    LauncherMenuPolicy.Item.UNPIN -> HMenuItem(
+                        label = if (pinned) stringResource(R.string.grid_menu_unpin)
+                        else stringResource(R.string.grid_menu_pin),
+                        iconRes = R.drawable.ic_haven_pin,
+                        onClick = onTogglePinned
+                    )
+                    LauncherMenuPolicy.Item.FAVORITE,
+                    LauncherMenuPolicy.Item.UNFAVORITE -> HMenuItem(
+                        label = if (favorite) stringResource(R.string.grid_menu_unfavorite)
+                        else stringResource(R.string.grid_menu_favorite),
+                        iconRes = R.drawable.ic_haven_star,
+                        onClick = onToggleFavorite
+                    )
+                    LauncherMenuPolicy.Item.HIDE -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_hide),
+                        iconRes = R.drawable.ic_haven_eye,
+                        onClick = onToggleHidden
+                    )
+                    LauncherMenuPolicy.Item.UNHIDE -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_unhide),
+                        iconRes = R.drawable.ic_haven_eye,
+                        onClick = onToggleHidden
+                    )
+                    LauncherMenuPolicy.Item.WORKSPACE_SHORTCUT -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_workspace_shortcut),
+                        iconRes = R.drawable.ic_haven_home,
+                        onClick = onAddToHomeScreen
+                    )
+                    LauncherMenuPolicy.Item.DUPLICATE_COMMAND -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_duplicate_command),
+                        iconRes = R.drawable.ic_haven_edit,
+                        onClick = onEditCommand
+                    )
+                    LauncherMenuPolicy.Item.UNINSTALL -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_uninstall),
+                        iconRes = R.drawable.ic_haven_trash,
+                        danger = true,
+                        enabled = uninstallDisabledReason == null,
+                        description = uninstallDisabledReason?.let { disabledReasonText(it) },
+                        onClick = onUninstall
+                    )
+                    LauncherMenuPolicy.Item.VIEW_PROGRESS -> HMenuItem(
+                        label = stringResource(R.string.launcher_menu_view_progress),
+                        iconRes = R.drawable.ic_haven_clock,
+                        onClick = onOpenSheet
+                    )
+                }
+            },
             alignEnd = true
         )
     }
-}
-
-/** [CommandAppTile]'s icon, isolated so the tile file reuses the exact same blob language. */
-@Composable
-private fun CommandAppTileIcon(iconRes: Int, shape: Int, palette: Int) {
-    AppBlobIcon(
-        iconRes = iconRes,
-        shape = shape,
-        palette = palette,
-        contentDescription = null
-    )
 }
 
 /** The compact per-job install indicator row (top of the app). */
@@ -872,6 +1192,8 @@ private fun AppInstallIndicatorList(
                                     stringResource(R.string.launcher_phase_queued, job.app.name)
                                 AppInstallCoordinator.JobState.Phase.INSTALLING ->
                                     stringResource(R.string.launcher_phase_installing, job.app.name)
+                                AppInstallCoordinator.JobState.Phase.UPDATING ->
+                                    stringResource(R.string.launcher_phase_updating, job.app.name)
                                 AppInstallCoordinator.JobState.Phase.VERIFYING ->
                                     stringResource(R.string.launcher_phase_verifying, job.app.name)
                                 AppInstallCoordinator.JobState.Phase.REMOVING ->
@@ -881,6 +1203,8 @@ private fun AppInstallIndicatorList(
                             when (job.result) {
                                 AppInstallCoordinator.JobState.Result.INSTALLED ->
                                     stringResource(R.string.launcher_phase_installed, job.app.name)
+                                AppInstallCoordinator.JobState.Result.UPDATED ->
+                                    stringResource(R.string.launcher_phase_updated, job.app.name)
                                 AppInstallCoordinator.JobState.Result.REMOVED ->
                                     stringResource(R.string.launcher_phase_removed, job.app.name)
                                 AppInstallCoordinator.JobState.Result.CANCELLED ->
@@ -901,6 +1225,7 @@ private fun AppInstallIndicatorList(
                         } else {
                             val resultIcon = when (job.result) {
                                 AppInstallCoordinator.JobState.Result.INSTALLED,
+                                AppInstallCoordinator.JobState.Result.UPDATED,
                                 AppInstallCoordinator.JobState.Result.REMOVED ->
                                     R.drawable.ic_haven_checkc
                                 else -> R.drawable.ic_haven_warning
@@ -1046,57 +1371,113 @@ private fun AppConfirmDialog(
 }
 
 /**
- * The install sheet — the ONLY surface a not-installed (or not-yet-verified)
- * app opens. It shows the app, its measured status, an explicit Install
- * button, live job progress, and flips to "Open" when the guest verifies the
- * install. Nothing here is simulated: status comes from [AppInstallTracker]
- * (via [row]) and progress from the coordinator's [job].
+ * The details/install sheet. It is the ONLY surface a not-installed (or
+ * not-yet-verified) app opens, and — since — the surface an AI agent
+ * opens even when installed, so its warning is always seen before a run. It
+ * shows the app, its measured status, an explicit Install/Open button, live
+ * job progress, and the catalog's own metadata.
  */
 @Composable
-private fun AppInstallSheet(
+internal fun AppInstallSheet(
     row: AppLauncherViewModel.AppRow,
     job: AppInstallCoordinator.JobState?,
+    pending: PendingAppOperation? = null,
+    runningTerminalId: String? = null,
     probing: Boolean,
     onInstall: () -> Unit,
-    onOpen: () -> Unit,
-    onDismiss: () -> Unit
+    onOpen: (isolatedWorkingDirectory: Boolean, keepSessionAlive: Boolean) -> Unit,
+    onCancelJob: () -> Unit,
+    onDismiss: () -> Unit,
+    // 2026-12: the sheet is the app's only details surface. Its version row is
+    // the one fact that needs a measurement, so the caller passes the probe
+    // in; the default answers "not measured" (the honest Unknown state) for
+    // previews and tests that never touch a runtime.
+    probeVersion: suspend () -> String? = { null },
+    // an unmeasured app must be probed, never guessed as installable.
+    // The sheet starts this probe itself when it opens on Unknown.
+    onRefreshStatus: () -> Unit = {},
+    environment: AppEnvironment = AppEnvironment(),
+    onOpenFeatures: () -> Unit = {}
 ) {
     val h = HavenTheme.colors
     val motions = LocalHavenMotions.current
     val app = row.app
-    val action = LauncherInstallPolicy.sheetAction(row.installed, job, probing)
-    val running = action == LauncherInstallPolicy.SheetAction.PROGRESS
-    val installed = LauncherInstallPolicy.isInstalled(row.installed, job)
-    val failed = job?.result == AppInstallCoordinator.JobState.Result.FAILED
-    val cancelled = job?.result == AppInstallCoordinator.JobState.Result.CANCELLED
-    val unknown = row.installed == AppInstallTracker.InstalledState.UNKNOWN
-    val statusText = when {
-        installed -> stringResource(R.string.launcher_status_installed)
-        running -> when (job?.phase) {
-            AppInstallCoordinator.JobState.Phase.QUEUED ->
-                stringResource(R.string.launcher_phase_queued, app.name)
-            AppInstallCoordinator.JobState.Phase.VERIFYING ->
-                stringResource(R.string.launcher_phase_verifying, app.name)
-            AppInstallCoordinator.JobState.Phase.REMOVING ->
-                stringResource(R.string.launcher_phase_removing, app.name)
+    // the warning and isolated-cwd choice are driven by the catalog
+    // tag, and the toggle defaults ON for agents (the safer cwd) and OFF for
+    // every other app, whose sheet does not render the control at all.
+    val agent = LauncherSecurity.isAiAgent(app)
+    var isolatedWorkingDirectory by rememberSaveable(app.id) {
+        mutableStateOf(agent)
+    }
+    // the stored choice is the initial value (the ViewModel derives it
+    // from the profile). It stays OFF by default: the experimental tmux
+    // wrapper cannot survive the Android app process being killed, so it is
+    // opt-in, never silently applied to every agent.
+    var keepSessionAlive by rememberSaveable(app.id, row.keepSessionAlive) {
+        mutableStateOf(row.keepSessionAlive)
+    }
+    val appState = AppStates.map(
+        installed = row.installed,
+        job = job,
+        runningTerminal = runningTerminalId?.let(::RunningTerminal),
+        pending = pending
+    )
+    val action = AppStatePolicy.sheetAction(
+        state = appState,
+        hasLaunchCommand = AppStatePolicy.hasLaunchCommand(app)
+    )
+    // Unknown means "not measured", not "not installed". Probe once
+    // when this sheet opens on such a row; the explicit Refresh control in the
+    // Checking branch remains available if that probe did not answer.
+    var probeRequested by rememberSaveable(app.id) { mutableStateOf(false) }
+    LaunchedEffect(app.id, probing) {
+        if (appState is AppState.Unknown && !probing && !probeRequested) {
+            probeRequested = true
+            onRefreshStatus()
+        }
+    }
+    // the peek sheet can reveal the same bounded, redacted recent output
+    // the details page shows. Collapsed by default so the short sheet stays
+    // short; the sheet's own scroll carries the expanded card.
+    var showLog by rememberSaveable(app.id) { mutableStateOf(false) }
+    val running = AppStatePolicy.showsProgress(appState)
+    val installed = AppStatePolicy.isInstalled(appState)
+    // installed but no executable entry point. The sheet must explain
+    // that nothing ran and must not offer an "Open" that would open an empty
+    // shell (or nothing at all).
+    val canLaunch = AppStatePolicy.hasLaunchCommand(app)
+    val failed = appState is AppState.Failed
+    // The sheet is install-only: only an Installing state (an INSTALL job
+    // before its first output) is cancellable; removal states never are.
+    val canCancelInstall = AppStatePolicy.canCancel(appState)
+    val statusText = when (appState) {
+        AppState.Installed -> stringResource(R.string.launcher_status_installed)
+        is AppState.Running -> stringResource(R.string.launcher_status_running)
+        is AppState.Installing -> when (appState.phase) {
+            AppState.Phase.QUEUED -> stringResource(R.string.launcher_phase_queued, app.name)
             else -> stringResource(R.string.launcher_phase_installing, app.name)
         }
-        failed -> stringResource(R.string.launcher_status_failed)
-        cancelled -> stringResource(R.string.launcher_status_cancelled)
-        unknown && probing -> stringResource(R.string.launcher_sheet_checking)
-        unknown -> stringResource(R.string.launcher_status_unknown)
-        else -> stringResource(R.string.launcher_status_not_installed)
+        AppState.Verifying -> stringResource(R.string.launcher_phase_verifying, app.name)
+        AppState.Uninstalling -> stringResource(R.string.launcher_phase_removing, app.name)
+        is AppState.Updating -> stringResource(R.string.launcher_phase_updating, app.name)
+        is AppState.Failed -> stringResource(R.string.launcher_status_failed)
+        is AppState.Cancelled -> stringResource(R.string.launcher_status_cancelled)
+        AppState.Interrupted -> stringResource(R.string.launcher_status_interrupted)
+        AppState.Unknown -> if (probing) {
+            stringResource(R.string.launcher_sheet_checking)
+        } else {
+            stringResource(R.string.launcher_status_unknown)
+        }
+        AppState.NotInstalled -> stringResource(R.string.launcher_status_not_installed)
     }
     HSheet(onDismiss = onDismiss, skipPartiallyExpanded = false) {
         Column(modifier = Modifier.padding(horizontal = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AppBlobIcon(
-                    iconRes = WorkspaceShortcuts.iconFor(app.iconKey),
-                    shape = CommandGridModel.blobVariant(app.id),
-                    palette = CommandGridModel.blobPalette(app.id),
-                    contentDescription = null,
-                    blobSize = 56,
-                    glyphSize = 26
+                LauncherBadge(
+                    appId = app.id,
+                    spec = LauncherIconCatalog.resolve(app),
+                    status = AppStatePolicy.tileStatus(appState),
+                    size = 60.dp
                 )
                 Spacer(modifier = Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -1126,6 +1507,101 @@ private fun AppInstallSheet(
                     modifier = Modifier.padding(top = 14.dp)
                 )
             }
+            // 2026-12: the installed version, rendered only for a measured
+            // INSTALLED app. The catalog declares no version, so a missing
+            // measurement gets the explicit Unknown line instead of a guess,
+            // and a not-installed app gets no row at all.
+            if (installed) {
+                AppVersionLine(
+                    appId = app.id,
+                    reportedVersion = job?.versionAfter?.toString(),
+                    probeVersion = probeVersion,
+                    modifier = Modifier.padding(top = 10.dp)
+                )
+            }
+            // catalog metadata is rendered as data, never inferred.
+            // Facts appear only when the catalog declared them; an unmeasured
+            // capability stays silent (no warning, no fake "available").
+            val meta = app.meta
+            if (meta != null) {
+                val facts = buildList {
+                    meta.kind?.let { add(it.name) }
+                    meta.publisher?.let(::add)
+                    meta.sizeEstimateMb?.let { add(formatMegabytes(it)) }
+                    meta.license?.let(::add)
+                }
+                if (facts.isNotEmpty()) {
+                    Text(
+                        text = facts.joinToString(" · "),
+                        style = HavenType.small,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+                if (meta.requires.isNotEmpty()) {
+                    Text(
+                        text = stringResource(
+                            R.string.launcher_meta_requires,
+                            meta.requires.joinToString(", ") { displayToken(it.yaml) }
+                        ),
+                        style = HavenType.small,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                for (issue in LauncherCompatibility.evaluate(meta, environment).issues) {
+                    val message = when (issue) {
+                        is AppCompatibilityIssue.UnsupportedArch -> stringResource(
+                            R.string.launcher_compat_arch,
+                            issue.required.joinToString(", "),
+                            issue.actual
+                        )
+                        is AppCompatibilityIssue.UnsupportedLibc -> stringResource(
+                            R.string.launcher_compat_libc,
+                            issue.required.joinToString(", ") { it.yaml },
+                            issue.actual.yaml
+                        )
+                        is AppCompatibilityIssue.UnavailableCapability -> stringResource(
+                            R.string.launcher_compat_capability,
+                            displayToken(issue.capability.key)
+                        )
+                    }
+                    Text(
+                        text = message,
+                        style = HavenType.desc,
+                        color = if (issue is AppCompatibilityIssue.UnavailableCapability) {
+                            h.amber
+                        } else {
+                            h.red
+                        },
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+
+            // for every app the catalog says needs shared storage, show
+            // the RESOLVED toggle instead of repeating the requirement as if it
+            // were satisfied. Agent apps get the full warning below, which
+            // already carries this line.
+            if (!agent && LauncherSecurity.requiresSharedStorage(app)) {
+                SharedStorageStatusLine(environment.sharedStorageEnabled)
+            }
+
+            if (agent) {
+                AgentSecuritySection(
+                    app = app,
+                    environment = environment,
+                    isolatedWorkingDirectory = isolatedWorkingDirectory,
+                    onIsolatedWorkingDirectoryChange = { isolatedWorkingDirectory = it },
+                    keepSessionAlive = keepSessionAlive,
+                    onKeepSessionAliveChange = { keepSessionAlive = it },
+                    onOpenFeatures = {
+                        onDismiss()
+                        onOpenFeatures()
+                    },
+                    canLaunch = canLaunch
+                )
+            }
 
             // Live progress: the coordinator's phase + the manager's own last
             // line. The bar exists ONLY while the job is active.
@@ -1135,13 +1611,18 @@ private fun AppInstallSheet(
                 exit = fadeOut(motions.exit) + shrinkVertically(motions.exitSpec())
             ) {
                 Column(modifier = Modifier.padding(top = 16.dp)) {
-                    val phaseLabel = when (job?.phase) {
-                        AppInstallCoordinator.JobState.Phase.VERIFYING ->
-                            stringResource(R.string.launcher_phase_verifying, app.name)
-                        AppInstallCoordinator.JobState.Phase.REMOVING ->
-                            stringResource(R.string.launcher_phase_removing, app.name)
-                        AppInstallCoordinator.JobState.Phase.QUEUED ->
+                    val phaseLabel = when (appState) {
+                        is AppState.Installing -> if (appState.phase == AppState.Phase.QUEUED) {
                             stringResource(R.string.launcher_phase_queued, app.name)
+                        } else {
+                            stringResource(R.string.launcher_phase_installing, app.name)
+                        }
+                        AppState.Verifying ->
+                            stringResource(R.string.launcher_phase_verifying, app.name)
+                        AppState.Uninstalling ->
+                            stringResource(R.string.launcher_phase_removing, app.name)
+                        is AppState.Updating ->
+                            stringResource(R.string.launcher_phase_updating, app.name)
                         else -> stringResource(R.string.launcher_phase_installing, app.name)
                     }
                     Text(text = phaseLabel, style = HavenType.body, color = h.text)
@@ -1161,18 +1642,18 @@ private fun AppInstallSheet(
                     HProgress(fraction = null, modifier = Modifier.padding(top = 10.dp))
                 }
             }
-            if (failed && !running) {
+            if (appState is AppState.Failed && !running) {
                 Text(
-                    text = job?.message?.takeIf { it.isNotBlank() }
+                    text = appState.message?.takeIf { it.isNotBlank() }
                         ?: stringResource(R.string.launcher_sheet_failed),
                     style = HavenType.desc,
                     color = h.red,
                     modifier = Modifier.padding(top = 14.dp)
                 )
             }
-            if (cancelled && !running) {
+            if (appState is AppState.Cancelled && !running) {
                 Text(
-                    text = job?.message?.takeIf { it.isNotBlank() }
+                    text = appState.message?.takeIf { it.isNotBlank() }
                         ?: stringResource(R.string.launcher_sheet_cancelled),
                     style = HavenType.desc,
                     color = h.muted,
@@ -1180,23 +1661,66 @@ private fun AppInstallSheet(
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-            when (action) {
-                LauncherInstallPolicy.SheetAction.OPEN -> {
-                    HButton(
-                        label = stringResource(R.string.launcher_sheet_open_button, app.name),
-                        onClick = onOpen,
-                        variant = HavenButtonVariant.PRIMARY,
-                        block = true
+            // "View log" from the peek sheet, for an active job as well
+            // as a finished one. The card carries the manager's message and the
+            // selectable/copyable recent output; the sheet's body scrolls.
+            if (job != null) {
+                HButton(
+                    label = stringResource(
+                        if (showLog) R.string.app_detail_hide_log
+                        else R.string.app_detail_view_log
+                    ),
+                    onClick = { showLog = !showLog },
+                    variant = HavenButtonVariant.GHOST,
+                    block = true,
+                    size = HavenButtonSize.SMALL,
+                    modifier = Modifier.padding(top = 14.dp)
+                )
+                if (showLog) {
+                    AppLogsCard(
+                        job = job,
+                        modifier = Modifier.padding(top = 8.dp)
                     )
                 }
-                LauncherInstallPolicy.SheetAction.INSTALL,
-                LauncherInstallPolicy.SheetAction.CHECKING -> {
+            }
+
+            if (installed && !canLaunch) {
+                Text(
+                    text = stringResource(R.string.launcher_no_launch_message, app.name),
+                    style = HavenType.desc,
+                    color = h.text2,
+                    modifier = Modifier.padding(top = 14.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+            when (action) {
+                AppStatePolicy.SheetAction.OPEN -> {
+                    // Only an app with a real command gets the Open CTA.
+                    if (canLaunch) {
+                        HButton(
+                            label = stringResource(R.string.launcher_sheet_open_button, app.name),
+                            onClick = {
+                                onOpen(
+                                    agent && isolatedWorkingDirectory,
+                                    agent && keepSessionAlive
+                                )
+                            },
+                            variant = HavenButtonVariant.PRIMARY,
+                            block = true
+                        )
+                    }
+                }
+                AppStatePolicy.SheetAction.INSTALL,
+                AppStatePolicy.SheetAction.RETRY -> {
                     HButton(
-                        label = stringResource(R.string.launcher_sheet_install_button, app.name),
+                        label = if (action == AppStatePolicy.SheetAction.RETRY) {
+                            stringResource(R.string.common_retry)
+                        } else {
+                            stringResource(R.string.launcher_sheet_install_button, app.name)
+                        },
                         onClick = onInstall,
                         variant = HavenButtonVariant.PRIMARY,
-                        enabled = action == LauncherInstallPolicy.SheetAction.INSTALL,
                         block = true,
                         icon = {
                             Icon(
@@ -1214,18 +1738,49 @@ private fun AppInstallSheet(
                         modifier = Modifier.padding(top = 10.dp)
                     )
                 }
-                LauncherInstallPolicy.SheetAction.PROGRESS -> {
-                    // No Install CTA while a job is genuinely running.
+                // an unmeasured app has no Install CTA. Show the honest
+                // checking state and an explicit re-probe instead of a
+                // disabled button that can never become enabled on its own.
+                AppStatePolicy.SheetAction.CHECKING -> {
+                    HProgress(fraction = null)
                     Text(
-                        text = stringResource(R.string.launcher_sheet_hint),
+                        text = stringResource(R.string.launcher_sheet_checking),
+                        style = HavenType.small,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                    HButton(
+                        label = stringResource(R.string.app_detail_refresh_status),
+                        onClick = onRefreshStatus,
+                        variant = HavenButtonVariant.SECONDARY,
+                        block = true,
+                        modifier = Modifier.padding(top = 10.dp)
+                    )
+                }
+                // A commandless installed app has no executable entry point.
+                // The sheet already says so with launcher_no_launch_message;
+                // no Open CTA may pretend otherwise.
+                AppStatePolicy.SheetAction.DETAILS -> Unit
+                AppStatePolicy.SheetAction.PROGRESS -> {
+                    // No Install CTA while a job is genuinely running. The hint
+                    // must not promise a cancel the coordinator will refuse.
+                    Text(
+                        text = if (canCancelInstall) {
+                            stringResource(R.string.launcher_sheet_cancel_hint)
+                        } else {
+                            stringResource(R.string.launcher_sheet_continues)
+                        },
                         style = HavenType.small,
                         color = h.muted
                     )
                 }
             }
             HButton(
-                label = stringResource(R.string.common_cancel),
-                onClick = onDismiss,
+                label = stringResource(
+                    if (canCancelInstall) R.string.launcher_sheet_cancel_install
+                    else R.string.common_close
+                ),
+                onClick = if (canCancelInstall) onCancelJob else onDismiss,
                 variant = HavenButtonVariant.GHOST,
                 block = true,
                 modifier = Modifier.padding(top = 6.dp)
@@ -1233,3 +1788,241 @@ private fun AppInstallSheet(
         }
     }
 }
+
+/**
+ * 2026-12 — one measured version line for the peek sheet.
+ *
+ * The value is either the coordinator's post-install/update measurement
+ * ([reportedVersion]) or the app's own `--version` through [probeVersion].
+ * A catalog version is never substituted: while the probe runs the line reads
+ * "Measuring…", and a probe that cannot answer reads "Unknown" — the same two
+ * honest states the retired details page used. The row is only composed while
+ * the app is measured installed.
+ */
+@Composable
+private fun AppVersionLine(
+    appId: String,
+    reportedVersion: String?,
+    probeVersion: suspend () -> String?,
+    modifier: Modifier = Modifier
+) {
+    val h = HavenTheme.colors
+    var version by remember(appId) {
+        mutableStateOf<SheetVersion>(SheetVersion.Measuring)
+    }
+    LaunchedEffect(appId, reportedVersion) {
+        version = reportedVersion
+            ?.let(SheetVersion::Measured)
+            ?: (probeVersion()?.let(SheetVersion::Measured) ?: SheetVersion.Unknown)
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.app_detail_metadata_version),
+            style = HavenType.small,
+            color = h.muted
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Text(
+            text = when (val current = version) {
+                SheetVersion.Measuring ->
+                    stringResource(R.string.app_detail_metadata_version_measuring)
+                SheetVersion.Unknown ->
+                    stringResource(R.string.app_detail_metadata_version_unknown)
+                is SheetVersion.Measured -> current.value
+            },
+            style = if (version is SheetVersion.Measured) HavenType.mono12 else HavenType.small,
+            color = if (version is SheetVersion.Measured) h.text else h.muted,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** The version line's states; Hidden does not exist because the row is gated. */
+private sealed interface SheetVersion {
+    data object Measuring : SheetVersion
+    data object Unknown : SheetVersion
+    data class Measured(val value: String) : SheetVersion
+}
+
+/**
+ * the AI-agent warning card.
+ *
+ * Every claim is read from [environment] (the workspace's resolved feature
+ * toggles), never assumed: an unmeasured bridge reads "Unknown". The isolated
+ * cwd is presented as a suggestion with its exact path, and the text says the
+ * agent still runs with the workspace's permissions — it is a separate folder,
+ * not a sandbox. The "Turn off shared storage" action leaves this sheet and
+ * opens the Features tab, where the actual toggle lives.
+ */
+@Composable
+private fun AgentSecuritySection(
+    app: LauncherApp,
+    environment: AppEnvironment,
+    isolatedWorkingDirectory: Boolean,
+    onIsolatedWorkingDirectoryChange: (Boolean) -> Unit,
+    keepSessionAlive: Boolean,
+    onKeepSessionAliveChange: (Boolean) -> Unit,
+    onOpenFeatures: () -> Unit,
+    canLaunch: Boolean
+) {
+    val h = HavenTheme.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .clip(RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 20.dp)))
+            .background(h.amber.copy(alpha = 0.10f))
+            .padding(14.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.launcher_agent_warning_title),
+            style = HavenType.rowTitle,
+            color = h.amber
+        )
+        Text(
+            text = stringResource(R.string.launcher_agent_warning_body, app.name),
+            style = HavenType.desc,
+            color = h.text2,
+            modifier = Modifier.padding(top = 6.dp)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        LauncherSecurity.bridgeStatuses(environment).forEach { status ->
+            Text(
+                text = stringResource(
+                    R.string.launcher_agent_bridge_line,
+                    stringResource(bridgeLabelRes(status.bridge)),
+                    stringResource(bridgeStateRes(status.enabled))
+                ),
+                style = HavenType.small,
+                color = h.text2,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+        if (environment.sharedStorageEnabled == true) {
+            Text(
+                text = stringResource(R.string.launcher_agent_storage_on_warning),
+                style = HavenType.small,
+                color = h.amber,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            HButton(
+                label = stringResource(R.string.launcher_agent_disable_storage),
+                onClick = onOpenFeatures,
+                variant = HavenButtonVariant.SECONDARY,
+                size = HavenButtonSize.SMALL,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+        if (canLaunch) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.launcher_agent_isolated_cwd),
+                        style = HavenType.body,
+                        color = h.text
+                    )
+                    Text(
+                        text = stringResource(
+                            R.string.launcher_agent_isolated_cwd_hint,
+                            LauncherSecurity.isolatedWorkingDirectory(app)
+                        ),
+                        style = HavenType.small,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                HToggle(
+                    checked = isolatedWorkingDirectory,
+                    onCheckedChange = onIsolatedWorkingDirectoryChange
+                )
+            }
+            // experimental, OFF by default. The hint states the
+            // measured limit — tmux keeps the guest session while the
+            // workspace runtime is alive; Android killing the app process
+            // still ends it. No durable-reattach claim is made.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.launcher_agent_keep_alive),
+                        style = HavenType.body,
+                        color = h.text
+                    )
+                    Text(
+                        text = stringResource(R.string.launcher_agent_keep_alive_hint),
+                        style = HavenType.small,
+                        color = h.muted,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                HToggle(
+                    checked = keepSessionAlive,
+                    onCheckedChange = onKeepSessionAliveChange
+                )
+            }
+        }
+        Text(
+            text = stringResource(R.string.launcher_agent_permission_hint),
+            style = HavenType.small,
+            color = h.muted,
+            modifier = Modifier.padding(top = 10.dp)
+        )
+    }
+}
+
+/** the resolved `/mnt/shared` state for an app that requires storage. */
+@Composable
+private fun SharedStorageStatusLine(enabled: Boolean?) {
+    val h = HavenTheme.colors
+    Text(
+        text = stringResource(
+            R.string.launcher_storage_status,
+            stringResource(bridgeStateRes(enabled))
+        ),
+        style = HavenType.small,
+        color = if (enabled == false) h.amber else h.muted,
+        modifier = Modifier.padding(top = 6.dp)
+    )
+}
+
+/**
+ * the one localized reason for a disabled action. Kept next to the
+ * menu that first renders it; the details page calls the same helper so the
+ * wording can never drift between surfaces.
+ */
+@Composable
+internal fun disabledReasonText(reason: AppStatePolicy.DisabledReason): String = when (reason) {
+    AppStatePolicy.DisabledReason.SESSION_RUNNING ->
+        stringResource(R.string.app_detail_uninstall_running_reason)
+}
+
+private fun bridgeLabelRes(bridge: LauncherSecurity.Bridge): Int = when (bridge) {
+    LauncherSecurity.Bridge.SHARED_STORAGE -> R.string.launcher_agent_bridge_shared_storage
+    LauncherSecurity.Bridge.CLIPBOARD -> R.string.launcher_agent_bridge_clipboard
+    LauncherSecurity.Bridge.NOTIFICATIONS -> R.string.launcher_agent_bridge_notifications
+}
+
+private fun bridgeStateRes(enabled: Boolean?): Int = when (enabled) {
+    true -> R.string.launcher_agent_state_on
+    false -> R.string.launcher_agent_state_off
+    null -> R.string.launcher_agent_state_unknown
+}
+
+/** `network` → `Network`; catalog tokens are ASCII by schema. */
+private fun displayToken(token: String): String =
+    token.replaceFirstChar { it.uppercaseChar() }

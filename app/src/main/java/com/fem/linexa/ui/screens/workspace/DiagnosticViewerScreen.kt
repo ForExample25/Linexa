@@ -1,9 +1,11 @@
 package com.fem.linexa.ui.screens.workspace
 
+import com.fem.linexa.ui.components.haven.havenChipShape
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -56,13 +58,18 @@ import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.R
 import com.fem.linexa.core.format.FileSizeFormatter
 import com.fem.linexa.data.Workspace
+import com.fem.linexa.domain.runtime.LinuxRuntimeCapabilityReport
+import com.fem.linexa.domain.runtime.LinuxRuntimeCapabilityReportCodec
 import com.fem.linexa.domain.workspace.WorkspaceReadiness
+import com.fem.linexa.service.runtime.diagnostics.LinuxRuntimeCapabilityProbe
+import com.fem.linexa.service.runtime.diagnostics.ProbeDeviceContext
 import com.fem.linexa.ui.components.haven.HButton
 import com.fem.linexa.ui.components.haven.HCard
 import com.fem.linexa.ui.components.haven.HChevron
 import com.fem.linexa.ui.components.haven.HChip
 import com.fem.linexa.ui.components.haven.HDialog
 import com.fem.linexa.ui.components.haven.HExpandablePanel
+import com.fem.linexa.ui.i18n.EmbeddedLinuxSurface
 import com.fem.linexa.ui.components.haven.HHairline
 import com.fem.linexa.ui.components.haven.HIconCircle
 import com.fem.linexa.ui.components.haven.HIconGhost
@@ -90,7 +97,7 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * §1.53: Engineering-grade diagnostic viewer for error reports — HAVEN
+ * Engineering-grade diagnostic viewer for error reports — HAVEN
  * (concept frame `fr-diag`).
  *
  * Chrome is the sub-screen header (back circle + workspace title + "Diagnostics
@@ -106,7 +113,7 @@ import java.util.Locale
  * - Selectable text (SelectionContainer)
  * - Monospace font for command output
  * - Sticky/floating Copy, Share, Retry buttons (Save/Delete moved to the
- *   header menu so the bar never overflows on narrow screens — § P1)
+ *  header menu so the bar never overflows on narrow screens —)
  * - Expand/Collapse sections
  * - Jump-to-section navigation
  * - Search inside report
@@ -150,7 +157,20 @@ fun DiagnosticViewerScreen(
     // Header overflow menu (Save / Delete)
     var menuExpanded by remember { mutableStateOf(false) }
 
-    // Phase 7 consistency pass: system back must agree with the header back
+    // Linux runtime capability probe (Diagnostics only; never affects launch).
+    var capabilityReport by remember { mutableStateOf<LinuxRuntimeCapabilityReport?>(null) }
+    var probeRunning by remember { mutableStateOf(false) }
+    val capabilityProbe = remember {
+        LinuxRuntimeCapabilityProbe(
+            deviceContext = ProbeDeviceContext(
+                sdk = Build.VERSION.SDK_INT,
+                abi = Build.SUPPORTED_ABIS.firstOrNull(),
+                disposableRoot = context.cacheDir.absolutePath
+            )
+        )
+    }
+
+    //  consistency pass: system back must agree with the header back
     // circle. Before this BackHandler, the search overlay and jump menu were local
     // UI state with no system-back interception — system back popped the outer
     // WORKSPACE route directly, leaving the Blocked workspace the user was just
@@ -286,6 +306,13 @@ fun DiagnosticViewerScreen(
                             )
                         }
 
+                        // ── Linux runtime capability probe results ──
+                        capabilityReport?.let { report ->
+                            item {
+                                LinuxCapabilityPanel(report = report)
+                            }
+                        }
+
                         // ── Log file location footer ──
                         if (logPath != null) {
                             item {
@@ -302,7 +329,61 @@ fun DiagnosticViewerScreen(
                         context = context,
                         scope = scope,
                         onRetry = onRetry,
-                        canRetry = canRetry
+                        canRetry = canRetry,
+                        probeRunning = probeRunning,
+                        hasCapabilityReport = capabilityReport != null,
+                        onRunProbe = {
+                            scope.launch {
+                                probeRunning = true
+                                try {
+                                    capabilityReport = withContext(Dispatchers.IO) { capabilityProbe.run() }
+                                } finally {
+                                    probeRunning = false
+                                }
+                            }
+                        },
+                        onCopyCapabilityReport = {
+                            val report = capabilityReport
+                            if (report == null) {
+                                Toast.makeText(
+                                    context,
+                                    R.string.diagnostic_linux_probe_no_report,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                copyPlainText(
+                                    context = context,
+                                    label = "Linexa Capability Report",
+                                    text = report.toPlainText()
+                                )
+                                Toast.makeText(
+                                    context,
+                                    R.string.diagnostic_linux_probe_copied,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
+                        onCopyJsonReport = {
+                            val report = capabilityReport
+                            if (report == null) {
+                                Toast.makeText(
+                                    context,
+                                    R.string.diagnostic_linux_probe_no_report,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                copyPlainText(
+                                    context = context,
+                                    label = "Linexa Capability Report JSON",
+                                    text = LinuxRuntimeCapabilityReportCodec.encode(report)
+                                )
+                                Toast.makeText(
+                                    context,
+                                    R.string.diagnostic_linux_probe_copied,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
                     )
                 }
             }
@@ -346,6 +427,10 @@ private data class DiagnosticSection(
     val level: Int = 0
 )
 
+private val SECTION_EQUALS_REGEX = Regex("^===\\s+.+\\s+===$")
+private val SECTION_DASHES_REGEX = Regex("^---\\s+.+\\s+---$")
+private val INVALID_FILENAME_CHARS = Regex("[^a-zA-Z0-9._-]")
+
 private fun parseDiagnosticSections(diagnostics: String): List<DiagnosticSection> {
     val sections = mutableListOf<DiagnosticSection>()
     val lines = diagnostics.lines()
@@ -355,7 +440,7 @@ private fun parseDiagnosticSections(diagnostics: String): List<DiagnosticSection
     for (line in lines) {
         when {
             // Match === Section === headers
-            line.matches(Regex("^===\\s+.+\\s+===$")) -> {
+            SECTION_EQUALS_REGEX.matches(line) -> {
                 if (currentContent.isNotEmpty()) {
                     sections.add(DiagnosticSection(currentTitle, currentContent.toString().trimEnd()))
                     currentContent.clear()
@@ -363,7 +448,7 @@ private fun parseDiagnosticSections(diagnostics: String): List<DiagnosticSection
                 currentTitle = line.trim('=', ' ')
             }
             // Match --- Section --- headers
-            line.matches(Regex("^---\\s+.+\\s+---$")) -> {
+            SECTION_DASHES_REGEX.matches(line) -> {
                 if (currentContent.isNotEmpty()) {
                     sections.add(DiagnosticSection(currentTitle, currentContent.toString().trimEnd()))
                     currentContent.clear()
@@ -485,7 +570,7 @@ private fun MetaChip(label: String, value: String) {
     Row(
         modifier = Modifier
             .height(26.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(havenChipShape())
             .background(h.surface2)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -605,33 +690,39 @@ private fun DiagnosticSectionCard(
 
         // Section content (expandable)
         HExpandablePanel(expanded = isExpanded) {
-            SelectionContainer {
-                if (searchQuery.isNullOrBlank()) {
-                    HMonoBlock(
-                        text = section.content,
-                        modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                    )
-                } else {
-                    // HMonoBlock takes a plain String, so the highlighted search
-                    // view builds the same block from the same tokens to keep
-                    // the AnnotatedString highlight.
-                    Box(
-                        modifier = Modifier
-                            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(HavenDim.rMonoBlock))
-                            .background(h.surface2)
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Text(
-                            text = highlightSearch(
-                                text = section.content,
-                                query = searchQuery,
-                                highlight = h.primary.copy(alpha = 0x55 / 255f)
-                            ),
-                            style = HavenType.monoBlock,
-                            color = h.text2
+            // LTR island: the report is captured command output, log lines and
+            // paths. Only the section chrome around it (chevron, title, line
+            // count) mirrors; the report body keeps its native left-to-right
+            // column order and selection behaviour.
+            EmbeddedLinuxSurface {
+                SelectionContainer {
+                    if (searchQuery.isNullOrBlank()) {
+                        HMonoBlock(
+                            text = section.content,
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                         )
+                    } else {
+                        // HMonoBlock takes a plain String, so the highlighted search
+                        // view builds the same block from the same tokens to keep
+                        // the AnnotatedString highlight.
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(HavenDim.rMonoBlock))
+                                .background(h.surface2)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = highlightSearch(
+                                    text = section.content,
+                                    query = searchQuery,
+                                    highlight = h.primary.copy(alpha = 0x55 / 255f)
+                                ),
+                                style = HavenType.monoBlock,
+                                color = h.text2
+                            )
+                        }
                     }
                 }
             }
@@ -674,11 +765,17 @@ private fun DiagnosticActionBar(
     context: Context,
     scope: kotlinx.coroutines.CoroutineScope,
     onRetry: () -> Unit,
-    canRetry: Boolean
+    canRetry: Boolean,
+    probeRunning: Boolean,
+    hasCapabilityReport: Boolean,
+    onRunProbe: () -> Unit,
+    onCopyCapabilityReport: () -> Unit,
+    onCopyJsonReport: () -> Unit
 ) {
     val h = HavenTheme.colors
     val shareChooserTitle = stringResource(R.string.diagnostic_share_chooser)
 
+    Column {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -753,6 +850,44 @@ private fun DiagnosticActionBar(
             )
         }
     }
+
+    // Capability probe actions — Diagnostics only, never part of launch.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HButton(
+            label = stringResource(
+                if (probeRunning) R.string.diagnostic_linux_probe_running
+                else R.string.diagnostic_linux_probe_run
+            ),
+            onClick = onRunProbe,
+            enabled = !probeRunning,
+            variant = HavenButtonVariant.PRIMARY,
+            size = HavenButtonSize.SMALL,
+            modifier = Modifier.weight(1.4f)
+        )
+        HButton(
+            label = stringResource(R.string.diagnostic_linux_probe_copy),
+            onClick = onCopyCapabilityReport,
+            enabled = hasCapabilityReport,
+            variant = HavenButtonVariant.SECONDARY,
+            size = HavenButtonSize.SMALL,
+            modifier = Modifier.weight(1f)
+        )
+        HButton(
+            label = stringResource(R.string.diagnostic_linux_probe_copy_json),
+            onClick = onCopyJsonReport,
+            enabled = hasCapabilityReport,
+            variant = HavenButtonVariant.SECONDARY,
+            size = HavenButtonSize.SMALL,
+            modifier = Modifier.weight(1f)
+        )
+    }
+    }
 }
 
 // ── Helpers ──
@@ -788,6 +923,11 @@ private fun highlightSearch(
 
 private fun formatBytes(bytes: Long): String = FileSizeFormatter.format(bytes)
 
+private fun copyPlainText(context: Context, label: String, text: String) {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
 private suspend fun saveDiagnosticsToFile(
     context: Context,
     diagnostics: String,
@@ -797,7 +937,7 @@ private suspend fun saveDiagnosticsToFile(
     withContext(Dispatchers.IO) {
         try {
             val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-            val safeName = workspaceName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val safeName = workspaceName.replace(INVALID_FILENAME_CHARS, "_")
             val fileName = "diagnostics-${safeName}-${timestamp}.txt"
 
             // Save to the workspace's logs directory if available, otherwise Downloads

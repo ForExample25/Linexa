@@ -6,7 +6,7 @@ import kotlinx.serialization.json.Json
 /**
  * The workspace's pinned and favorited command ids (App-grid redesign).
  *
- * Two independent, order-preserving sets of [Shortcut] ids:
+ * Three independent, order-preserving sets of [Shortcut] ids:
  *
  *  - **Pinned** ("Pin to top") — the ids the user lifted to the top of the
  *    Commands grid. A pinned id is rendered at the root level even when the
@@ -15,25 +15,35 @@ import kotlinx.serialization.json.Json
  *  - **Favorites** ("Add to favorites") — a quieter bookmark. Favorites do
  *    not move a command; they mark it (star) and sort it ahead of its
  *    unmarked siblings inside their own level.
+ *  - **Hidden** ("Hide from catalog") — launcher-only visibility. Hiding is
+ *    deliberately not an uninstall: the app, its packages and its data stay
+ *    untouched. The hidden list is persisted with the same payload and
+ *    defaults to empty, so payloads written before this field decode
+ *    unchanged.
  *
- * The two sets are independent on purpose — a user can favorite without
- * pinning — and both are **id lists, not maps**: order is the user's ordering
- * (most recent pin first, mirroring how launchers order pinned apps), so the
+ * The sets are independent on purpose — a user can favorite without pinning —
+ * and all are **id lists, not maps**: order is the user's ordering (most
+ * recent pin/hide first, mirroring how launchers order pinned apps), so the
  * codec must never silently sort.
  *
  * @property pinned pinned [Shortcut.id]s, most recent first.
  * @property favorites favorite [Shortcut.id]s, most recent first.
+ * @property hidden launcher-hidden [Shortcut.id]s, most recent first.
  */
 @Serializable
 data class ShortcutPins(
     val pinned: List<String> = emptyList(),
-    val favorites: List<String> = emptyList()
+    val favorites: List<String> = emptyList(),
+    val hidden: List<String> = emptyList()
 ) {
     /** True when [id] is pinned. O(n) with a tiny n; fine for grid sizes. */
     fun isPinned(id: String): Boolean = id in pinned
 
     /** True when [id] is favorited. */
     fun isFavorite(id: String): Boolean = id in favorites
+
+    /** True when [id] is hidden from the launcher grid. */
+    fun isHidden(id: String): Boolean = id in hidden
 
     /**
      * A new pins value with [id]'s pinned state set to [pinned].
@@ -52,6 +62,16 @@ data class ShortcutPins(
     fun withFavorite(id: String, favorite: Boolean): ShortcutPins = when {
         favorite && id !in favorites -> copy(favorites = listOf(id) + favorites)
         !favorite -> copy(favorites = favorites - id)
+        else -> this
+    }
+
+    /**
+     * The hidden-state twin of [withPinned]. Hiding changes only visibility;
+     * it never touches pinned/favorites and never represents an uninstall.
+     */
+    fun withHidden(id: String, hidden: Boolean): ShortcutPins = when {
+        hidden && id !in this.hidden -> copy(hidden = listOf(id) + this.hidden)
+        !hidden -> copy(hidden = this.hidden - id)
         else -> this
     }
 
@@ -90,6 +110,9 @@ object ShortcutPinsCodec {
                 .filter { it.isNotBlank() }
                 .take(ShortcutPins.MAX_PER_LIST),
             favorites = parsed.favorites
+                .filter { it.isNotBlank() }
+                .take(ShortcutPins.MAX_PER_LIST),
+            hidden = parsed.hidden
                 .filter { it.isNotBlank() }
                 .take(ShortcutPins.MAX_PER_LIST)
         )

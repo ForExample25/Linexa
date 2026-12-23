@@ -9,7 +9,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * P0-1 (2026-11-23 performance remediation): the one-shot exec convergence
+ *  (2026-11-23 performance remediation): the one-shot exec convergence
  * stamp. These tests pin exactly the conditions under which an exec may skip
  * the idempotent guest-repair battery, and every condition that must force a
  * re-run.

@@ -22,7 +22,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * RF-010 — cancelling an installation must stop the extraction child tree and
+ * cancelling an installation must stop the extraction child tree and
  * end the coroutine as cancelled, not run to completion (or to the timeout).
  *
  * The REAL extractor runs against [FakeProot]'s `IGNORES_TERM` scenario: the
@@ -68,7 +68,7 @@ class RootfsExtractorCancellationTest {
     @Before
     fun setUp() {
         ProotRuntimeTestHarness.resetSeccompMemo()
-        // RF-013 gated the §1.46 execve preflights behind debug capture.
+        //  gated the execve preflights behind debug capture.
         // This FakeProot scenario's invocation counting still assumes the
         // preflights consumed #1/#2, so enable capture for the test — the
         // same configuration a debugging build runs with.

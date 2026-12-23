@@ -7,14 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.114 — JVM tests for [VncPixels], the framebuffer composition rules.
+ * JVM tests for [VncPixels], the framebuffer composition rules.
  *
  * These exist because every defect in this area is *silent*: a mis-positioned
  * blit, a zero alpha, or a backwards overlapping CopyRect all produce a session
  * that connects, authenticates, and then simply looks wrong or frozen. There is
  * no exception and no log line to notice.
  *
- * §1.164 merged the Raw decode with the copy that followed it. Every property the
+ *  merged the Raw decode with the copy that followed it. Every property the
  * two separate functions asserted is re-asserted below against the merged one —
  * wire byte order, forced opacity, placement at the rectangle's own offset,
  * clipping, the written count — because the merge is only safe if the rules did not
@@ -65,7 +65,7 @@ class VncPixelsTest {
     @Test
     fun forcesOpaqueAlphaWhenTheServerZeroFillsTheUndefinedByte() {
         // depth 24 leaves the 4th byte undefined; a zero-filling server made the
-        // pre-§1.114 viewer draw a fully transparent (black) desktop.
+        // pre- viewer draw a fully transparent (black) desktop.
         val dest = IntArray(1)
         VncPixels.decodeArgbInto(
             dest, 1, 1, x = 0, y = 0, srcWidth = 1, srcHeight = 1,
@@ -118,7 +118,7 @@ class VncPixelsTest {
 
     @Test
     fun decodePlacesTheRectangleAtItsOwnOffset() {
-        // The core §1.114 bug: rectangles were published as whole frames, so
+        // The core bug: rectangles were published as whole frames, so
         // every incremental update after the first was dropped by the viewer.
         val dest = IntArray(4 * 4)
         val seven = argb(0xFF, 7, 7, 7)
@@ -241,7 +241,7 @@ class VncPixelsTest {
         // Not the same case as an out-of-bounds pixel, which is dropped. A payload
         // shorter than the header claims means the bytes read off the socket do not
         // match the rectangle described, so the stream position is already wrong and
-        // every rectangle after it would decode from a wrong offset — §1.114's
+        // every rectangle after it would decode from a wrong offset — 's
         // silent-desync mode, which that section settled by failing loud.
         val dest = IntArray(4)
         assertThrows(IllegalStateException::class.java) {
@@ -340,5 +340,102 @@ class VncPixelsTest {
             VncFrame(IntArray(4), 2, 2, generation = 1),
             VncFrame(IntArray(4), 2, 2, generation = 1)
         )
+    }
+
+    // ---- decodeRgb565Into: optional 16-bit smooth-mode wire format ----
+
+    private fun rgb565Word(value: Int) =
+        byteArrayOf((value and 0xFF).toByte(), ((value shr 8) and 0xFF).toByte())
+
+    @Test
+    fun rgb565DecodesLittleEndian565ToOpaqueArgb() {
+        // Little-endian 5-6-5: red at bits 11..15, green at 5..10, blue at 0..4.
+        // Expansion replicates the high bits into the low bits so full-scale
+        // channels reach 0xFF and black stays opaque black (not transparent).
+        val words = byteArrayOf(
+            *rgb565Word(0xF800), // pure red
+            *rgb565Word(0x07E0), // pure green
+            *rgb565Word(0x001F), // pure blue
+            *rgb565Word(0x0000), // black
+            *rgb565Word(0xFFFF)  // white
+        )
+        val dest = IntArray(5)
+        val written = VncPixels.decodeRgb565Into(
+            dest, 5, 1, x = 0, y = 0, srcWidth = 5, srcHeight = 1, bytes = words
+        )
+        assertEquals(5, written)
+        assertEquals(listOf(
+            argb(0xFF, 0xFF, 0x00, 0x00),
+            argb(0xFF, 0x00, 0xFF, 0x00),
+            argb(0xFF, 0x00, 0x00, 0xFF),
+            argb(0xFF, 0x00, 0x00, 0x00),
+            argb(0xFF, 0xFF, 0xFF, 0xFF)
+        ), dest.toList())
+    }
+
+    @Test
+    fun rgb565ExpansionReplicatesHighBitsForIntermediateChannels() {
+        // 0xAD55: r5=21 (10101), g6=42 (101010), b5=21 (10101).
+        // Replication: r=(21<<3)|(21>>2)=173 (0xAD), g=(42<<2)|(42>>4)=170 (0xAA),
+        // b=173 (0xAD) — a plain shift would leave max channel values below 255.
+        val dest = IntArray(1)
+        VncPixels.decodeRgb565Into(
+            dest, 1, 1, 0, 0, 1, 1, rgb565Word(0xAD55)
+        )
+        assertEquals(argb(0xFF, 0xAD, 0xAA, 0xAD), dest[0])
+    }
+
+    @Test
+    fun rgb565DecodePlacesAndClipsAtTheRectangleOffset() {
+        val dest = IntArray(3 * 2)
+        // 2x2 rectangle at (1, 1) in a 3x2 framebuffer: row 0 fits columns 1..2,
+        // row 1 is clipped completely; the second row must still read pixels 2/3,
+        // not rewind to pixel 0.
+        val bytes = rgb565Word(0x0000) + rgb565Word(0xF800) +
+            rgb565Word(0x07E0) + rgb565Word(0x001F)
+        val written = VncPixels.decodeRgb565Into(
+            dest, destWidth = 3, destHeight = 2, x = 1, y = 1,
+            srcWidth = 2, srcHeight = 2, bytes = bytes
+        )
+        assertEquals(2, written)
+        assertEquals(argb(0xFF, 0x00, 0x00, 0x00), dest[3 + 1])
+        assertEquals(argb(0xFF, 0xFF, 0x00, 0x00), dest[3 + 2])
+        assertEquals(0, dest[0])
+        assertEquals(0, dest[1])
+        assertEquals(0, dest[2])
+    }
+
+    @Test
+    fun rgb565DecodeRespectsExplicitPayloadLength() {
+        // A reused buffer may still hold tail bytes from a larger earlier
+        // rectangle; only `byteLength` counts as this rectangle's payload.
+        val dest = IntArray(1)
+        val bytes = rgb565Word(0xF800) + rgb565Word(0x001F)
+        val written = VncPixels.decodeRgb565Into(
+            dest, 1, 1, 0, 0, 1, 1, bytes = bytes, byteLength = 2
+        )
+        assertEquals(1, written)
+        assertEquals(argb(0xFF, 0xFF, 0x00, 0x00), dest[0])
+    }
+
+    @Test
+    fun rgb565DecodeRejectsATruncatedPayload() {
+        assertThrows(IllegalStateException::class.java) {
+            VncPixels.decodeRgb565Into(
+                IntArray(4), 2, 2, 0, 0, 2, 2,
+                bytes = rgb565Word(0xFFFF) + rgb565Word(0xFFFF) + rgb565Word(0xFFFF),
+                byteLength = 6
+            )
+        }
+    }
+
+    @Test
+    fun rgb565DecodeOfAnEmptyRectangleWritesNothing() {
+        val dest = IntArray(4) { 7 }
+        assertEquals(
+            0,
+            VncPixels.decodeRgb565Into(dest, 2, 2, 0, 0, 0, 0, ByteArray(0))
+        )
+        assertTrue(dest.all { it == 7 })
     }
 }

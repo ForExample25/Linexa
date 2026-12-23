@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * JVM tests for [DesktopPreset] (§16): fail-open id resolution, the
+ * JVM tests for [DesktopPreset]: fail-open id resolution, the
  * probe-before-install contract, and the full preset × package-manager
  * install-command matrix (every combination must be a single line that
  * names the right packages and always includes dbus-x11).
@@ -81,9 +81,13 @@ class DesktopPresetTest {
 
     @Test
     fun xfceInstallCommandsNameXfcePackages() {
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "apt")!!.contains("xfce4 xfce4-terminal"))
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "apt")!!.contains("apt-get update"))
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "apt")!!.contains("DEBIAN_FRONTEND=noninteractive"))
+        val apt = DesktopPreset.installCommand(DesktopPreset.XFCE, "apt")!!
+        assertTrue(apt.contains("xfce4 xfce4-session"))
+        assertTrue(apt.contains("xfce4-terminal"))
+        assertTrue(apt.contains("xfwm4"))
+        assertTrue(apt.contains("thunar"))
+        assertTrue(apt.contains("apt-get update"))
+        assertTrue(apt.contains("DEBIAN_FRONTEND=noninteractive"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "pacman")!!.contains("--needed xfce4"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "apk")!!.contains("apk add xfce4"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "dnf")!!.contains("@xfce-desktop-environment"))
@@ -92,7 +96,11 @@ class DesktopPresetTest {
 
     @Test
     fun lxqtInstallCommandsNameLxqtPackages() {
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "apt")!!.contains("lxqt-core lxqt-terminal"))
+        val apt = DesktopPreset.installCommand(DesktopPreset.LXQT, "apt")!!
+        assertTrue(apt.contains("lxqt-core lxqt-session"))
+        assertTrue(apt.contains("openbox"))
+        assertTrue(apt.contains("pcmanfm-qt"))
+        assertTrue(apt.contains("qterminal"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "pacman")!!.contains("--needed lxqt"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "apk")!!.contains("apk add lxqt-core"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "dnf")!!.contains("@lxqt-desktop-environment"))
@@ -126,7 +134,7 @@ class DesktopPresetTest {
     }
 
     /**
-     * 2026-09-02 (desktop prerequisites, Phase 2): [DesktopPreset]
+     * 2026-09-02 (desktop prerequisites,): [DesktopPreset]
      * .sessionBinaryNames is the single source of truth for the static
      * filesystem probe (`DesktopEnvironmentProbe`); this pins that every
      * name it yields is genuinely present in this preset's
@@ -152,7 +160,7 @@ class DesktopPresetTest {
         }
     }
 
-    // ── 2026-09-02 guided desktop installer (Phase 3) ──────────────────────
+    // ── 2026-09-02 guided desktop installer ──────────────────────
 
     @Test
     fun aptPackageListsMatchTheAptInstallCommand() {
@@ -182,5 +190,64 @@ class DesktopPresetTest {
         assertNull(DesktopPreset.simulateCommand(DesktopPreset.XFCE, "zypper"))
         assertNull(DesktopPreset.simulateCommand(DesktopPreset.XFCE, "unknown"))
         assertNull(DesktopPreset.simulateCommand(DesktopPreset.NONE, "apt"))
+    }
+
+    @Test
+    fun aptInitialInstallUsesTheLighterPresetOptions() {
+        // The guided installer's apt branch is a one-shot initial install:
+        // no translation indexes, no Recommends (the explicit package list
+        // carries the desktop pieces), and --force-unsafe-io only on the
+        // install half because the command never upgrades or repeats.
+        for (preset in listOf(DesktopPreset.XFCE, DesktopPreset.LXQT, DesktopPreset.OPENBOX)) {
+            val cmd = DesktopPreset.installCommand(preset, "apt")!!
+            val updatePart = cmd.substringBefore(" && ")
+            val installPart = cmd.substringAfter(" && ")
+            assertTrue("update must drop translation indexes: $cmd", updatePart.contains("-o Acquire::Languages=none"))
+            assertFalse("update must not set Dpkg unsafe-io: $updatePart", updatePart.contains("Dpkg::Options"))
+            assertTrue("install must pass --no-install-recommends: $cmd", installPart.contains("--no-install-recommends"))
+            assertTrue("install must drop translation indexes: $cmd", installPart.contains("-o Acquire::Languages=none"))
+            assertTrue(
+                "install is the one-shot initial install and carries unsafe-io: $cmd",
+                installPart.contains("-o Dpkg::Options::=--force-unsafe-io")
+            )
+            assertTrue("install must stay noninteractive: $cmd", installPart.contains("DEBIAN_FRONTEND=noninteractive"))
+        }
+    }
+
+    @Test
+    fun aptSimulationMirrorsTheInstallOptionsAndPackageOrder() {
+        // The size quote is generated by `apt-get -s install`, so its options
+        // and package order must describe the same transaction as the real
+        // install command. A divergence makes the quoted size misleading.
+        for (preset in listOf(DesktopPreset.XFCE, DesktopPreset.LXQT, DesktopPreset.OPENBOX)) {
+            val install = DesktopPreset.installCommand(preset, "apt")!!
+            val simulate = DesktopPreset.simulateCommand(preset, "apt")!!
+            val options = "--no-install-recommends " +
+                "-o Dpkg::Options::=--force-unsafe-io " +
+                "-o Acquire::Languages=none"
+            assertTrue("simulation must carry the install options: $simulate", simulate.contains(options))
+            assertTrue("install must carry the install options: $install", install.contains(options))
+            val packages = DesktopPreset.aptPackageNames(preset).joinToString(" ")
+            assertTrue("simulation must name the packages in order: $simulate", simulate.endsWith(" $packages"))
+            assertTrue("install must name the packages in order: $install", install.endsWith(" $packages"))
+        }
+    }
+
+    @Test
+    fun aptPresetListsCarryTheDesktopCoreExplicitly() {
+        // With --no-install-recommends, relying on Recommends would drop the
+        // panel/session/terminal pieces on a real Debian/Ubuntu guest. These
+        // package names are declarative constants until device-validated.
+        val xfce = DesktopPreset.aptPackageNames(DesktopPreset.XFCE)
+        listOf(
+            "xfce4", "xfce4-session", "xfwm4", "xfce4-panel", "xfce4-settings",
+            "xfdesktop4", "thunar", "xfce4-terminal", "xfconf", "dbus-x11"
+        ).forEach { assertTrue("XFCE apt list must name $it: $xfce", xfce.contains(it)) }
+        val lxqt = DesktopPreset.aptPackageNames(DesktopPreset.LXQT)
+        listOf(
+            "lxqt-core", "lxqt-session", "lxqt-panel", "lxqt-runner",
+            "lxqt-config", "openbox", "pcmanfm-qt", "qterminal", "dbus-x11"
+        ).forEach { assertTrue("LXQt apt list must name $it: $lxqt", lxqt.contains(it)) }
+        assertEquals(listOf("openbox", "xterm", "dbus-x11"), DesktopPreset.aptPackageNames(DesktopPreset.OPENBOX))
     }
 }

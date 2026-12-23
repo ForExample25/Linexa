@@ -5,12 +5,13 @@ import android.content.SharedPreferences
 import com.fem.linexa.core.i18n.AppLocale
 import com.fem.linexa.domain.settings.AppLanguage
 import com.fem.linexa.domain.settings.ColorTheme
+import com.fem.linexa.domain.settings.DesignStyle
+import com.fem.linexa.domain.runtime.TerminalLimits
 import com.fem.linexa.domain.settings.RecentSessionsLayout
 import com.fem.linexa.domain.settings.SettingsRepository
 import com.fem.linexa.domain.settings.TerminalFontPreference
 import com.fem.linexa.domain.settings.TerminalToolbarSettings
 import com.fem.linexa.domain.settings.ThemeMode
-import com.fem.linexa.domain.whatsnew.WhatsNewDecision
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,7 +23,7 @@ import javax.inject.Singleton
  * SharedPreferences-backed [SettingsRepository].
  *
  * One prefs file, `linexa_settings`, for settings introduced through this
- * repository (Debug, theme mode, the acknowledged What's New version). The
+ * repository (Debug, theme mode, appearance, intro state). The
  * terminal font size is deliberately NOT here (2026-08-29 terminal migration):
  * the terminal owns its appearance, persisted terminal-locally in
  * [TerminalFontPreference.PREFS_FILE] by the terminal adapter itself — a
@@ -62,10 +63,21 @@ class SettingsRepositoryImpl @Inject constructor(
         ColorTheme.fromKey(prefs.getString(KEY_COLOR_THEME, null))
     )
 
+    private val designStyleState = MutableStateFlow(
+        // Same shape as the two axes above: parsed by stable key, total. A fresh
+        // install, an existing install on its first run of a build that knows
+        // this setting (no stored value), and an unreadable value all resolve to
+        // DesignStyle.DEFAULT (Prompt Native — decision D4). It is only ever
+        // *written* when the user picks a style, so "no preference yet" stays
+        // distinguishable on disk from "chose the default".
+        DesignStyle.fromKey(prefs.getString(KEY_DESIGN_STYLE, null))
+    )
+
     /**
      * The app-language preference. Defaults to SYSTEM: a fresh install follows
-     * the device when it is English or Persian, and every other device language
-     * falls back to English. An explicit choice is written under a stable key,
+     * the device when it is English, Persian, Chinese, Hindi or Russian, and
+     * every other device language falls back to English. An explicit choice is
+     * written under a stable key,
      * so it survives updates, reboots and every workspace lifecycle event.
      */
     private val appLanguageState = MutableStateFlow(
@@ -91,17 +103,30 @@ class SettingsRepositoryImpl @Inject constructor(
     )
 
     /**
-     * The newest `versionCode` whose changelog the user has seen.
-     *
-     * Not sanitized or clamped: any Int that ended up here was
-     * written by some build of this app as its own `versionCode`, and the only thing
-     * ever done with the value is an ordering comparison against the running build's.
-     * The absent case is the one that carries meaning, and
-     * [WhatsNewDecision.NOTHING_ACKNOWLEDGED] is the default precisely so it sorts
-     * below every real version code.
+     * the per-workspace terminal cap. Seeded from prefs here so both the
+     * manager's non-suspend capacity check and the UI's first frame read the
+     * same in-memory value. Corrupt/out-of-range persisted values are clamped
+     * rather than rejecting the whole settings file.
      */
-    private val lastAcknowledgedWhatsNewState = MutableStateFlow(
-        prefs.getInt(KEY_WHATS_NEW_ACKNOWLEDGED, WhatsNewDecision.NOTHING_ACKNOWLEDGED)
+    private val terminalLimitState = MutableStateFlow(
+        TerminalLimits.clampPerWorkspace(
+            prefs.getInt(KEY_TERMINAL_LIMIT, TerminalLimits.DEFAULT_PER_WORKSPACE)
+        )
+    )
+
+    /**
+     * The first-run Intro's one-bit gate. Absent means "not seen"; the screen
+     * decides whether to render from that alone
+     * ([com.fem.linexa.domain.onboarding.IntroGate]).
+     *
+     * The `_v2` suffix is deliberate. The first Intro build wrote `intro_seen`
+     * for existing installations *without showing anything*, so that key would
+     * hide the deck from exactly the people reviewing this build. A new key
+     * means "has seen the Intro" once more; it is written only when the final
+     * page's call to action completes the overlay.
+     */
+    private val introSeenState = MutableStateFlow(
+        prefs.getBoolean(KEY_INTRO_SEEN, false)
     )
 
     // ── Diagnostics ────────────────────────────────────────────────────────
@@ -138,6 +163,19 @@ class SettingsRepositoryImpl @Inject constructor(
     override suspend fun setColorTheme(theme: ColorTheme) {
         prefs.edit().putString(KEY_COLOR_THEME, theme.key).apply()
         colorThemeState.value = theme
+    }
+
+    // ── Design style ───────────────────────────────────────────────────────
+
+    override fun observeDesignStyle(): Flow<DesignStyle> = designStyleState.asStateFlow()
+
+    override fun currentDesignStyle(): DesignStyle = designStyleState.value
+
+    override suspend fun setDesignStyle(style: DesignStyle) {
+        // Writes exactly one key. It must not touch theme_mode, color_theme or
+        // any other preference: the three appearance axes are independent.
+        prefs.edit().putString(KEY_DESIGN_STYLE, style.key).apply()
+        designStyleState.value = style
     }
 
     // ── Language ───────────────────────────────────────────────────────────
@@ -178,14 +216,27 @@ class SettingsRepositoryImpl @Inject constructor(
         terminalToolbarState.value = repaired
     }
 
-    // ── What's New ─────────────────────────────────────────────────────────
+    // ── Terminal capacity ──────────────────────────────────────────────────
 
-    override fun observeLastAcknowledgedWhatsNewVersion(): Flow<Int> =
-        lastAcknowledgedWhatsNewState.asStateFlow()
+    override fun observeTerminalLimit(): Flow<Int> = terminalLimitState.asStateFlow()
 
-    override suspend fun setLastAcknowledgedWhatsNewVersion(versionCode: Int) {
-        prefs.edit().putInt(KEY_WHATS_NEW_ACKNOWLEDGED, versionCode).apply()
-        lastAcknowledgedWhatsNewState.value = versionCode
+    override fun currentTerminalLimit(): Int = terminalLimitState.value
+
+    override suspend fun setTerminalLimit(limit: Int) {
+        val clamped = TerminalLimits.clampPerWorkspace(limit)
+        prefs.edit().putInt(KEY_TERMINAL_LIMIT, clamped).apply()
+        terminalLimitState.value = clamped
+    }
+
+    // ── First-run Intro ────────────────────────────────────────────────────
+
+    override fun observeIntroSeen(): Flow<Boolean> = introSeenState.asStateFlow()
+
+    override fun currentIntroSeen(): Boolean = introSeenState.value
+
+    override suspend fun setIntroSeen(seen: Boolean) {
+        prefs.edit().putBoolean(KEY_INTRO_SEEN, seen).apply()
+        introSeenState.value = seen
     }
 
     private companion object {
@@ -193,13 +244,15 @@ class SettingsRepositoryImpl @Inject constructor(
         const val KEY_DEBUG_ENABLED = "debug_enabled"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_COLOR_THEME = "color_theme"
+        const val KEY_DESIGN_STYLE = "design_style"
         const val KEY_APP_LANGUAGE = AppLocale.KEY_APP_LANGUAGE
         const val KEY_RECENT_SESSIONS_LAYOUT = "recent_sessions_layout"
         const val KEY_TOOLBAR_PRESET = "terminal_toolbar_preset"
         const val KEY_TOOLBAR_ROW_MODE = "terminal_toolbar_row_mode"
         const val KEY_TOOLBAR_CUSTOM_ROW_1 = "terminal_toolbar_custom_row_1"
         const val KEY_TOOLBAR_CUSTOM_ROW_2 = "terminal_toolbar_custom_row_2"
-        const val KEY_WHATS_NEW_ACKNOWLEDGED = "whats_new_acknowledged_version"
+        const val KEY_TERMINAL_LIMIT = "terminal_limit"
+        const val KEY_INTRO_SEEN = "intro_seen_v2"
         const val DEBUG_DEFAULT = false
     }
 }

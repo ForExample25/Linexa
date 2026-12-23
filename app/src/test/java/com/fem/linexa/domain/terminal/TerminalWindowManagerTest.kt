@@ -119,25 +119,6 @@ class TerminalWindowManagerTest {
     }
 
     @Test
-    fun closeConfirmationFollowsProcessStateNotWindowState() {
-        val manager = TerminalWindowManager()
-        manager.syncSessions(
-            listOf(
-                session("T0", TerminalState.Running),
-                session("T1", TerminalState.Error("boom")),
-                session("T2", TerminalState.Starting),
-                session("T3", TerminalState.Stopped)
-            )
-        )
-
-        assertTrue(manager.requiresCloseConfirmation("T0"))
-        assertTrue(manager.requiresCloseConfirmation("T2"))
-        assertFalse(manager.requiresCloseConfirmation("T1"))
-        assertFalse(manager.requiresCloseConfirmation("T3"))
-        assertFalse(manager.requiresCloseConfirmation("missing"))
-    }
-
-    @Test
     fun titlePrefersAppIdentityThenOscTitleThenStableFallback() {
         val manager = TerminalWindowManager()
         manager.syncSessions(
@@ -216,6 +197,23 @@ class TerminalWindowManagerTest {
             TerminalWindowUiState.MINIMIZED,
             manager.state.window("T2")?.uiState
         )
+    }
+
+    @Test
+    fun repeatedIdenticalPreviewAndTitleProbesDoNotRepublishState() {
+        val manager = TerminalWindowManager()
+        manager.syncSessions(listOf(session("T0", runtimeTitle = "bash")))
+
+        val initial = manager.updatePreview("T0", "prompt$ ", "bash")
+        val same = manager.updatePreview("T0", "prompt$ ", "bash")
+        assertTrue("an unchanged preview must be a no-op", initial === same)
+        assertTrue("state must keep its identity", manager.state === initial)
+
+        val sameTitle = manager.updateRuntimeTitle("T0", "bash")
+        assertTrue("an unchanged OSC title must be a no-op", initial === sameTitle)
+
+        val changed = manager.updatePreview("T0", "prompt$ ls", "bash")
+        assertFalse("a real preview change must publish a new state", initial === changed)
     }
 
     @Test

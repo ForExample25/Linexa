@@ -11,7 +11,7 @@ import org.junit.Test
 import java.time.Instant
 
 /**
- * UI/UX Phase 5B — what the performance panel says, in the three states that must
+ * UI/UX — what the performance panel says, in the three states that must
  * stay distinguishable.
  *
  * The plan's requirement for this panel is that a metric which cannot be
@@ -19,7 +19,7 @@ import java.time.Instant
  * data. That makes **stopped**, **unknown** and **measured zero** three different
  * things, and the failure mode being guarded is that they collapse into a
  * confident `0%` — which is exactly what a screenshot cannot distinguish, and this
- * repo has no Compose UI test harness (§1.124(a)) to catch it either.
+ * repo has no Compose UI test harness ((a)) to catch it either.
  */
 class WorkspacePerformanceContentTest {
 

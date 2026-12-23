@@ -16,7 +16,7 @@ package com.fem.linexa.domain.runtime
  * reason this file exists.
  *
  * Lives in `domain.runtime` alongside [DEFAULT_TERMINAL_ID] /
- * [CommandResult] / [RuntimeState] / [TerminalState] for the same Phase 6a
+ * [CommandResult] / [RuntimeState] / [TerminalState] for the same
  * precedent: it is a *runtime-domain-level shared constant*, not part of the
  * container seam. The practical consequence: `ui.screens.workspace.FeatureConfig`
  * (whose `NON_CONFIGURABLE_RATIONALE` names this feature) can reference it
@@ -79,7 +79,7 @@ const val FEATURE_DESKTOP: String = "desktop"
  * the host-side daemon and the guest env it provisions are part of the
  * launch argv/env, not a post-launch reconciler step.
  *
- * Unlike the §1.117-removed decorative `gpu` toggle, this id has a real
+ * Unlike the decorative `gpu` toggle, this id has a real
  * consumer: the supervisor probes the bundled host binaries
  * (`VirglHostServer.probe`), supervises the server process, and reports its
  * condition through [com.fem.linexa.service.runtime.WorkspaceHealthRegistry].

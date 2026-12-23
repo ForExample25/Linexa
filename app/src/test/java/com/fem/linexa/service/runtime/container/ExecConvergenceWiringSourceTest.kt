@@ -6,7 +6,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * P0-1 (2026-11-23 performance remediation) structural guard.
+ *  (2026-11-23 performance remediation) structural guard.
  *
  * The convergence stamp is behavioural (GuestConvergenceRegistryTest), but
  * the wiring is what makes it effective — and a future edit could restore the

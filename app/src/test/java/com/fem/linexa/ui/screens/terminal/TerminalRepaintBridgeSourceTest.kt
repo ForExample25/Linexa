@@ -7,7 +7,7 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.145 structural guard for the terminal's **repaint bridge** — the half of
+ *  structural guard for the terminal's **repaint bridge** — the half of
  * the freeze that was a UI-side defect rather than a dispatch one.
  *
  * `TermuxPtySession` is the library session's `SessionChangedCallback`, so
@@ -30,11 +30,11 @@ import org.junit.Test
  *    survived so long.
  *
  * This is asserted against source because the failure is a `remember` **key**,
- * and there is no Compose UI test harness in this repo (§1.124(a)). The
+ * and there is no Compose UI test harness in this repo ((a)). The
  * alternative is no coverage: the bug compiles, every ViewModel test passes, and
  * the only observable is pixels that stop changing. Same technique and rationale
- * as `DesktopInputWiringSourceTest` (§1.138) and `SettingsWiringSourceTest`
- * (§1.129).
+ * as `DesktopInputWiringSourceTest` and `SettingsWiringSourceTest`
+ * .
  */
 class TerminalRepaintBridgeSourceTest {
 
@@ -206,7 +206,7 @@ class TerminalRepaintBridgeSourceTest {
                 "(setClipChildren(false) + unclipped window canvas) and paints the " +
                 "whole screen the terminal background color while the chrome " +
                 "remains clickable underneath",
-            realTerminalView.contains("modifier.clipToBounds()")
+            realTerminalView.contains(".clipToBounds()")
         )
         // The clip must sit ON the AndroidView's modifier chain (the fill
         // escapes exactly at that node), not somewhere arbitrary in the file.
@@ -214,7 +214,11 @@ class TerminalRepaintBridgeSourceTest {
             .substringBefore("factory =")
         assertTrue(
             "clipToBounds must be applied to the AndroidView's own modifier",
-            androidViewBlock.contains("modifier.clipToBounds()")
+            androidViewBlock.contains(".clipToBounds()")
+        )
+        assertTrue(
+            "the emulator viewport must be a scoped LTR island, not a global direction pin",
+            realTerminalView.contains("EmbeddedLinuxSurface(modifier = modifier)")
         )
     }
 }

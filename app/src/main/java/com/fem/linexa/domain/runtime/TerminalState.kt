@@ -2,16 +2,16 @@ package com.fem.linexa.domain.runtime
 
 /**
  * Ephemeral per-terminal process state for one terminal inside a running
- * Workspace (§1.97/W2).
+ * Workspace.
  *
  * Lives only inside [com.fem.linexa.service.runtime.WorkspaceTerminalManager]
  * while the app process is alive. Models the terminal's **process** lifetime
- * only (audit §9.2): UI attachment is deliberately NOT part of it — a terminal
+ * only (audit): UI attachment is deliberately NOT part of it — a terminal
  * is [Running] whether or not a TerminalView is attached, and a screen pop
  * detaches the UI client without touching the process.
  *
  * This is an independent state machine from the workspace-level [RuntimeState]
- * (§1.16 discipline): a workspace can be Running while one of its terminals is
+ * (discipline): a workspace can be Running while one of its terminals is
  * [Error], and a terminal [Error] never drives the workspace to
  * [RuntimeState.Error].
  */
@@ -32,7 +32,7 @@ sealed interface TerminalState {
      * Terminal died unexpectedly, or failed to open.
      *
      * @param reason human-readable cause, already surfaced in the UI.
-     * @param exitCode §1.191: the child's raw exit status when the terminal died
+     * @param exitCode: the child's raw exit status when the terminal died
      *   from a *process exit* — null when there is no exit status to report
      *   (a failure to open, where no child ever ran, or an exit observer that
      *   could not obtain one). The terminal backend's
@@ -51,7 +51,11 @@ sealed interface TerminalState {
     data class Error(
         val reason: String,
         val exitCode: Int? = null,
-        val hint: String? = null
+        val hint: String? = null,
+        /** Stable semantic row from [TerminalExitDescription], if one exists. */
+        val exitKind: TerminalExitKind? = null,
+        /** Signal number for signal deaths, else null. */
+        val signalNumber: Int? = null
     ) : TerminalState {
 
         val killedBySigkill: Boolean get() = exitCode == SIGKILL_EXIT_STATUS
@@ -59,7 +63,7 @@ sealed interface TerminalState {
 
     companion object {
         /**
-         * §1.191: the terminal backend's exit status for a SIGKILLed child
+         * the terminal backend's exit status for a SIGKILLed child
          * (negated signal number — see [Error.exitCode]).
          */
         const val SIGKILL_EXIT_STATUS: Int = -9

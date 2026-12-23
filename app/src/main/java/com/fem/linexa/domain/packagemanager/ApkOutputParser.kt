@@ -1,9 +1,9 @@
 package com.fem.linexa.domain.packagemanager
 
 /**
- * §1.92 — Pure parsers for apk command output (JVM-testable).
+ * Pure parsers for apk command output (JVM-testable).
  *
- * §1.146 — corrected and extended against real apk output captured from two
+ * corrected and extended against real apk output captured from two
  * generations (Alpine 3.18 / apk-tools 2.14.4 and Alpine 3.24 / apk-tools
  * 3.0.6):
  *
@@ -47,8 +47,8 @@ internal object ApkOutputParser {
     }
 
     /**
-     * Parse `apk info -e -v <names>` / `apk info -v` output — one
-     * `name-version` per line, no sizes:
+     * Parse `apk info -v` (all installed) / `apk info -e -v <names>` output —
+     * one `name-version` per line, no sizes:
      * ```
      * alpine-baselayout-3.7.2-r1
      * bash-5.3.9-r1
@@ -127,7 +127,7 @@ internal object ApkOutputParser {
         output.lines().mapNotNull { parseSearchLine(it) }
 
     /**
-     * F-038 / R-27: parse only the requested page while still counting the
+     * parse only the requested page while still counting the
      * whole result set, so a broad query does not materialize every row.
      */
     fun parseSearchPage(output: String, offset: Int, limit: Int): SearchPage {
@@ -160,7 +160,7 @@ internal object ApkOutputParser {
         )
     }
 
-    /** One page of search results plus the full count (F-038). */
+    /** One page of search results plus the full count. */
     data class SearchPage(val total: Int, val packages: List<AvailablePkg>)
 
     /**
@@ -191,6 +191,121 @@ internal object ApkOutputParser {
 
     /** Fields requested from `apk query` (apk-tools 3+); order matches the output. */
     const val QUERY_FIELDS = "name,version,description,installed-size"
+
+    /**
+     * Fields requested for the installed-name/presence query (apk-tools 3+):
+     * the real installed package names plus every virtual name they provide
+     * (e.g. `openssh-client-default` provides `openssh-client`, which is what
+     * the app catalog installs and verifies).
+     */
+    const val NAME_PROVIDES_FIELDS = "name,provides"
+
+    /**
+     * Parse `apk query --installed --format yaml --fields name,provides '*'`
+     * (apk-tools 3+) into the complete set of installed names **including
+     * virtual provides**:
+     * ```
+     * # 2 items
+     * - name: openssh-client-default
+     *   provides: # 2 items
+     *     - openssh-client=10.3_p1-r2
+     *     - cmd:ssh=10.3_p1-r2
+     * - name: alpine-base
+     * ```
+     * Only top-level (`- name:`) entries are packages; nested `- ...` lines
+     * under `provides:` are dependency tokens whose version operator suffix
+     * is stripped. Packages without provides omit the field entirely.
+     */
+    fun parseQueryNamesAndProvidesYaml(output: String): Set<String> {
+        val result = LinkedHashSet<String>()
+        var inProvides = false
+
+        output.lineSequence().forEach { raw ->
+            val line = raw.trimEnd('\r')
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) return@forEach
+            if (line.startsWith("- ")) {
+                inProvides = false
+                val body = line.removePrefix("- ").trim()
+                val colon = body.indexOf(": ")
+                if (colon > 0) {
+                    val key = body.substring(0, colon).trim()
+                    val value = body.substring(colon + 2).trim()
+                    if (key == "name") {
+                        unquoteYamlScalar(value)?.let(result::add)
+                    } else if (key == "provides") {
+                        inProvides = true
+                    }
+                }
+                return@forEach
+            }
+            if (trimmed.startsWith("#")) return@forEach
+            if (trimmed.startsWith("- ")) {
+                if (inProvides) {
+                    val token = trimmed.removePrefix("- ").trim()
+                    dependencyBaseName(token)?.let(result::add)
+                }
+                return@forEach
+            }
+            val colon = trimmed.indexOf(": ")
+            if (colon > 0) {
+                val key = trimmed.substring(0, colon).trim()
+                inProvides = key == "provides"
+            }
+        }
+        return result
+    }
+
+    /**
+     * Parse the verbose `apk info -v -P <names>` fallback used on apk-tools 2
+     * (which has no `apk query`):
+     * ```
+     * openssh-client-default: openssh-client=10.3_p1-r2 cmd:ssh=10.3_p1-r2
+     * alpine-base:
+     * ```
+     * Each line is `<package>: <provides tokens>`; only the provided names
+     * (with version operators stripped) are returned, not the package names
+     * themselves.
+     */
+    fun parseProvidedNames(output: String): Set<String> {
+        val result = LinkedHashSet<String>()
+        output.lines().forEach { raw ->
+            val line = raw.trim()
+            if (line.isEmpty() || line.startsWith("WARNING:") || line.startsWith("ERROR:")) return@forEach
+            val sep = raw.indexOf(": ")
+            if (sep <= 0) return@forEach
+            raw.substring(sep + 2)
+                .split(Regex("\\s+"))
+                .forEach { token ->
+                    dependencyBaseName(token)?.let(result::add)
+                }
+        }
+        return result
+    }
+
+    /** Strip an optional single-quote YAML scalar wrapper. */
+    private fun unquoteYamlScalar(value: String): String? {
+        val trimmed = value.trim()
+        val unquoted = if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        return unquoted.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Base name of an apk dependency/provides token, stripping any version
+     * operator (`=`, `<`, `>`, `~`) and conflict marker. Returns null for
+     * empty or unusable tokens rather than guessing.
+     */
+    private fun dependencyBaseName(token: String): String? {
+        val cleaned = unquoteYamlScalar(token) ?: return null
+        if (cleaned.startsWith("!")) return null
+        val cut = cleaned.indexOfFirst { it == '=' || it == '<' || it == '>' || it == '~' }
+        val name = if (cut >= 0) cleaned.substring(0, cut) else cleaned
+        return name.trim().takeIf { it.isNotEmpty() }
+    }
 
     /**
      * Parse `apk info -w <names>` output into name → upstream URL:

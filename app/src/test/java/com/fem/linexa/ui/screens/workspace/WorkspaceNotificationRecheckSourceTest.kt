@@ -7,21 +7,27 @@ import org.junit.Before
 import org.junit.Test
 
 /**
- * §1.166 — structural source-invariant test for the notification re-check.
+ * structural source-invariant test for the notification re-check.
  *
- * The defect being guarded against is *the absence of a second trigger*: the
- * §W6 recovery for a late POST_NOTIFICATIONS grant lived only in the
+ * The defect being guarded against is *the absence of a lifecycle trigger*: the
+ *  recovery for a late POST_NOTIFICATIONS grant lived only in the
  * `rememberLauncherForActivityResult` callback, so a grant that arrived any
  * other way (Settings → Access, or a callback lost to activity/process
  * recreation) left the foreground notification hidden for the whole session.
+ *
+ * .1 removed the workspace-entry request entirely (entering a workspace
+ * is not consent), so the launcher callback is gone and the `ON_RESUME`
+ * observer is the *only* re-check. That makes this test doubly important: a
+ * future refactor that deletes the observer would leave no recovery path at
+ * all.
  *
  * "A trigger exists" is not observable from a pure JVM test — the wiring is a
  * Compose lifecycle observer inside `WorkspaceNavGraph`, and this repo runs no
  * Compose UI test framework on the JVM (see [LifecycleConformanceSourceTest] for
  * the same reasoning). So the invariant is asserted against the source, the same
- * way the §1.100 lifecycle contract is: a future refactor that deletes the
+ * way the lifecycle contract is: a future refactor that deletes the
  * resume observer, or "simplifies" it to the CompositionLocal that throws
- * (§1.105), fails the build.
+ * , fails the build.
  *
  * The idempotence half of the fix is a behavioural test, not a source one — see
  * [com.fem.linexa.service.runtime.RuntimeNotificationPresenceTest].
@@ -70,14 +76,32 @@ class WorkspaceNotificationRecheckSourceTest {
     }
 
     @Test
-    fun theRefreshIsNotOnlyReachableFromThePermissionCallback() {
-        // The regression: exactly one `refreshNotificationIntent` call site, inside
-        // the permission launcher's callback. There must now be at least two — the
-        // fast path (dialog resolved) and the lifecycle recovery.
-        val callSites = Regex("refreshNotificationIntent\\(").findAll(navGraph).count()
+    fun entryNeverRequestsPermissionAndRefreshIsLifecycleDriven() {
+        val src = navGraph
+        // .1: entering a workspace must not launch a permission dialog.
+        // The explicit "Allow notifications" action is the only requester.
         assertTrue(
-            "expected the permission-callback trigger AND a lifecycle trigger, found $callSites call site(s)",
-            callSites >= 2
+            "WorkspaceNavGraph must not create a permission launcher",
+            !src.contains("rememberNotificationPermissionLauncher")
+        )
+        assertTrue(
+            "WorkspaceNavGraph must not launch POST_NOTIFICATIONS",
+            !src.contains("notificationPermissionLauncher.launch") &&
+                !src.contains("Manifest.permission.POST_NOTIFICATIONS")
+        )
+        // The notification re-check is now lifecycle-driven only. The original
+        //  regression (a refresh reachable solely from the permission
+        // callback) would fail this: there is no callback left.
+        val callSites = Regex("refreshNotificationIntent\\(").findAll(src).count()
+        assertTrue(
+            "expected the ON_RESUME trigger, found $callSites refresh call site(s)",
+            callSites >= 1
+        )
+        val resumeBranch = src.indexOf("Lifecycle.Event.ON_RESUME")
+        val refreshInResume = src.indexOf("refreshNotificationIntent(", resumeBranch)
+        assertTrue(
+            "the refresh must be sent from the ON_RESUME branch",
+            resumeBranch >= 0 && refreshInResume > resumeBranch
         )
     }
 
@@ -96,7 +120,7 @@ class WorkspaceNotificationRecheckSourceTest {
 
     @Test
     fun resumeObserverUsesTheComposeUiLifecycleOwner() {
-        // §1.105: androidx.lifecycle.compose's identically-named LocalLifecycleOwner
+        // androidx.lifecycle.compose's identically-named LocalLifecycleOwner
         // is not provided by compose-ui 1.6.x and throws at read time, taking the
         // screen down. AccessSettingsGroup already learned this.
         assertTrue(

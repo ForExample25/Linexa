@@ -1,6 +1,6 @@
 # Build and Development
 
-**Status:** Current — describes the implemented build configuration and development workflow, verified against source for `0.2.0`.
+**Status:** Current — describes the implemented build configuration and development workflow, verified against source for `0.3.0` stable.
 
 **Project:** Linexa Linux Workspace (`com.fem.linexa`)
 
@@ -49,10 +49,10 @@ Out of scope:
 | JVM target 17 | Implemented | `app/build.gradle.kts` |
 | ABI filters arm64-v8a + armeabi-v7a | Implemented | `app/build.gradle.kts` ndk block |
 | R8 code shrinking, optimization, resource shrinking (release) | Implemented | `app/build.gradle.kts` `isMinifyEnabled`/`isShrinkResources` |
-| Pinned per-release `versionCode`, `BuildConfig.IS_BETA` | Implemented | `app/build.gradle.kts` |
+| Pinned per-release `versionCode`, `BuildConfig.IS_BETA` (0.3.0: 1003, stable, `IS_BETA=false`) | Implemented | `app/build.gradle.kts` |
 | Signing from `local.properties`, fail-loud | Implemented | `app/build.gradle.kts` `signingConfigs` |
 | APK signing-certificate continuity check | Implemented | `ReleaseSigningIdentity`, `ApkValidator` |
-| CI workflow (`assembleDebug`, unit tests, lint) | Implemented | `.github/workflows/ci.yml` |
+| CI workflow (`assembleDebug`, JVM tests, lint, terminal-emulator tests, hard-link gate) | Implemented | `.github/workflows/ci.yml` |
 | Release workflow (tag build, manual publish) | Implemented | `.github/workflows/release.yml` |
 | Lint gate | Implemented | `app/build.gradle.kts` `lint` block |
 
@@ -96,12 +96,12 @@ No x86_64 `libproot.so` exists; x86_64 emulators cannot launch workspaces (insta
 ### 4.4 Versioning and signing
 
 `versionName` and `versionCode` are pinned per release in `app/build.gradle.kts`.
-`0.2.0` ships `versionCode = 1002`, strictly greater than the published
-`0.1.0-beta` value `1`. The value can be overridden for a CI hotfix with
+`0.3.0` ships `versionCode = 1003`, strictly greater than `0.2.0` (`1002`) and
+`0.1.0-beta` (`1`). The value can be overridden for a CI hotfix with
 `LINEXA_VERSION_CODE` or `-Plinexa.versionCode=…`, but the artifact and the
 `ReleaseNotesCatalog` entry must agree. `BuildConfig.IS_BETA` records whether
-the release is a beta; `0.2.0` sets it to `true` because the version name has
-no `-beta` suffix.
+the release is a beta; `0.3.0` is the first stable release and defaults to
+`false`.
 
 Release signing reads four properties from `local.properties` (gitignored): `signing.storeFile`, `signing.storePassword`, `signing.keyAlias`, and `signing.keyPassword`. The release build fails loudly when the credentials or the keystore file are missing; it does not silently produce an unsigned release APK.
 
@@ -117,6 +117,8 @@ Release signing reads four properties from `local.properties` (gitignored): `sig
 ./gradlew :app:assembleDebug          # debug APK
 ./gradlew :app:assembleRelease        # signed release APK
 ./gradlew :app:testDebugUnitTest      # JVM unit-test suite
+./gradlew :terminal-emulator:testDebugUnitTest  # vendored terminal tests
+./gradlew :app:testReleaseUnitTest --tests 'com.fem.linexa.domain.whatsnew.ReleaseNotesCatalogTest'
 ./gradlew :app:verifyUnitTestReport   # zero-test / failing-suite gate
 ./gradlew :app:lintDebug              # lint gate (errors fail the build)
 ```
@@ -130,16 +132,23 @@ Record the exact command and full result on every verification run. Do not repor
 ### 4.6 CI and release automation
 
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests. It
-sets up Temurin JDK 17 and Android SDK 34, runs
-`./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`, and
-uploads the lint report, unit-test report, and debug APK.
+sets up Temurin JDK 17 and Android SDK 34 with read-only repository
+permissions, runs
+`./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+:terminal-emulator:testDebugUnitTest`, requires the workspace hard-link JVM
+test to run and pass on Linux (it may skip only on Android hosts whose SELinux
+policy denies `link(2)`), and uploads the lint report, unit-test reports and
+debug APK.
 
 `.github/workflows/release.yml` builds and verifies a tagged release but does
-not publish automatically. A manual `workflow_dispatch` with `publish: true`
-publishes the curated GitHub release, so the signed APK and checksum can be
-attached deliberately. Signing material is supplied only through repository
-secrets and decoded into the runner's temporary directory; it is never
-committed.
+not publish automatically: a tag push builds and tests only. A manual
+`workflow_dispatch` with `publish: true` creates the GitHub Release, refusing
+to overwrite an existing release. It runs the JVM and terminal-emulator tests,
+`lintRelease`, the running-build `ReleaseNotesCatalogTest`, builds the signed
+APK and AAB, verifies APK signature and zipalign, writes `SHA256SUMS`, and
+publishes the assets with GitHub's generated release notes. Signing material is
+supplied only through repository secrets and decoded into the runner's
+temporary directory; it is never committed.
 
 ### 4.7 Termux/Bionic hosts
 
@@ -154,17 +163,22 @@ paths.
 
 ## 5. Limitations and known issues
 
-- CI does not run instrumentation tests or a release build; those are verified
-  locally or on the publication runner.
+- CI does not run instrumentation tests or a signed release build; those are
+  verified locally or on the publication runner.
 - Instrumentation smoke tests live in `app/src/androidTest/`; they require a
   connected device or emulator.
-- Target SDK 34. Store-policy target requirements are external, and the
-  toolchain is frozen for this release.
+- Target SDK 34. Store-policy target requirements are external; keep the
+  committed toolchain versions unchanged for feature work.
 - No version catalog; dependency guard tests key on coordinates in
-  `build.gradle.kts`. Adopting a version catalog is a mechanical refactor that
-  needs explicit sign-off.
-- Robolectric/Compose tests cannot run on an aarch64 Termux JVM because of
-  missing Conscrypt natives; CI covers them.
+  `build.gradle.kts`. Adopting a version catalog is deferred.
+- Seven Robolectric/Compose classes cannot run on an aarch64 Linux/Termux JVM
+  because of missing Conscrypt natives; the default task excludes only those
+  classes on `aarch64`, and CI covers them on x86_64. See
+  [`TESTING_STRATEGY.md`](./TESTING_STRATEGY.md).
+- `libtermux.so` is not yet 16 KB page-aligned; rebuilding the native library
+  remains a 0.3.x task. See [`DEVICE_COMPATIBILITY.md`](./DEVICE_COMPATIBILITY.md).
+- Some CI actions are tag-pinned rather than commit-SHA pinned, and no SBOM or
+  signature-verification step is produced yet.
 
 ---
 

@@ -6,7 +6,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Phase 9B (OPT-ARCH-002) — the rootfs-identity source contracts.
+ * the rootfs-identity source contracts.
  *
  * The workspace ID is the single rootfs identity crossing a process
  * boundary; the rootfs path is derived inside [RuntimeService] from

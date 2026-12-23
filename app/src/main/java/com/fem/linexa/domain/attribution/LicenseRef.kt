@@ -1,7 +1,7 @@
 package com.fem.linexa.domain.attribution
 
 /**
- * §1.130 — a license Linexa has an attribution obligation under, as a closed set.
+ * a license Linexa has an attribution obligation under, as a closed set.
  *
  * Three properties are deliberate:
  *

@@ -3,10 +3,12 @@ package com.fem.linexa.ui.screens.filemanager
 import android.app.Application
 import com.fem.linexa.domain.filemanager.FileInfo
 import com.fem.linexa.domain.filemanager.FileManager
+import com.fem.linexa.domain.filemanager.WorkspaceBinaryIo
 import com.fem.linexa.domain.resource.WorkspaceStorage
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.runtime.container.WorkspaceHomeLayout
 import com.fem.linexa.service.runtime.container.WorkspaceUserHome
+import com.fem.linexa.service.transfer.FileTransferEngine
 import com.fem.linexa.ui.screens.filemanager.FileManagerViewModel.AndroidStorage
 import com.fem.linexa.ui.screens.filemanager.FileManagerViewModel.BrowserMode
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +25,7 @@ import org.junit.Test
 import org.mockito.Mockito
 
 /**
- * Phase 08 (audit OPT-PERF-001): the File Manager screen now collects ONE
+ * the File Manager screen now collects ONE
  * [FileManagerScreenState] instead of 19 flows (17 at the screen root — one of
  * them never read — plus 2 inside the overview branch).
  *
@@ -156,11 +158,16 @@ class FileManagerScreenStateMappingTest {
         val dispatcher = StandardTestDispatcher()
         Dispatchers.setMain(dispatcher)
         try {
+            val transfers = Mockito.mock(FileTransferEngine::class.java).also { engine ->
+                Mockito.`when`(engine.state).thenReturn(MutableStateFlow(null))
+            }
             val viewModel = FileManagerViewModel(
                 Mockito.mock(Application::class.java),
                 Mockito.mock(FileManager::class.java),
                 Mockito.mock(WorkspaceFileManager::class.java),
-                Mockito.mock(WorkspaceUserHome::class.java)
+                Mockito.mock(WorkspaceUserHome::class.java),
+                transfers,
+                Mockito.mock(WorkspaceBinaryIo::class.java)
             )
             // The stateIn initialValue IS the pre-first-emission state: the
             // same snapshot 17 separate collectAsState() calls rendered before

@@ -1,7 +1,7 @@
 package com.fem.linexa.service.rootfs
 
 /**
- * §1.118 — Linexa's **native** RootFS metadata: the typed form of the
+ * Linexa's **native** RootFS metadata: the typed form of the
  * `linexa.yaml` file an archive carries at its root.
  *
  * The full schema — every block, the validation rules, the runtime consumers,
@@ -10,7 +10,7 @@ package com.fem.linexa.service.rootfs
  * documented in `docs/ROOTFS_METADATA_SCHEMA.md`.
  *
  * This is Linexa's own format, not a re-use of tiny_container's `.tiny.yaml`
- * (see §1.118 for the compatibility decision). It exists so the app does not
+ * (see for the compatibility decision). It exists so the app does not
  * have to *discover* by probing what an archive author already knows:
  *
  * - which distribution/version/codename this rootfs is,
@@ -31,14 +31,14 @@ package com.fem.linexa.service.rootfs
  * `desktop:` block or an unknown architecture fails the import loudly rather
  * than silently degrading to a guess.
  *
- * Security model (unchanged from §1.27/§1.49/§1.73): **this metadata is data,
+ * Security model (unchanged from): **this metadata is data,
  * never code.** There is no free-form command string anywhere in it —
  * [DeclaredPackageManager] carries a *type key* that selects one of the
  * vetted [com.fem.linexa.domain.packagemanager.PackageProvider]
  * implementations whose commands are compiled into the app, and
  * [DeclaredDesktop.session] / [DeclaredEnvironment.shell] are single,
  * whitespace-free argv tokens validated before they can reach a guest
- * command. See §1.118's "why `package_manager.commands:` is deliberately not
+ * command. See 's "why `package_manager.commands:` is deliberately not
  * in the schema" note.
  */
 data class RootFsMetadata(
@@ -60,7 +60,7 @@ data class RootFsMetadata(
     val healthCheck: DeclaredHealthCheck? = null,
     val presentation: DeclaredPresentation? = null,
     /**
-     * §1.120 — `linexa.shortcuts`, the image's own Shortcuts catalog.
+     * `linexa.shortcuts`, the image's own Shortcuts catalog.
      *
      * **Nullable on purpose, and an empty list is not the same as null.** The
      * key's absence and an explicit `shortcuts: []` are different statements by
@@ -69,7 +69,7 @@ data class RootFsMetadata(
      *
      *  - `null` — the key was absent. The app keeps its built-in catalog
      *    Quick Commands catalog asset), which is
-     *    what every pre-§1.120 image and every workspace installed before this
+     *  what every pre- image and every workspace installed before this
      *    schema existed relies on.
      *  - empty list — the author declared none deliberately. Only the app's own
      *    Custom Command card remains.
@@ -108,7 +108,7 @@ data class DeclaredDistro(
     val codename: String? = null
 ) {
     /**
-     * UI/UX Phase 5C — the distribution rendered as one line, e.g.
+     * UI/UX — the distribution rendered as one line, e.g.
      * `Debian GNU/Linux 13 (trixie)`.
      *
      * Composed from [name], [version] and [codename] rather than from a
@@ -117,7 +117,7 @@ data class DeclaredDistro(
      * label degrades to `Arch Linux ARM` instead of `Arch Linux ARM null ()`.
      *
      * Deliberately built from the **declaration** and nowhere else. This is the
-     * text Phase 5C attributes a command to, and a probe-detected identity —
+     * text attributes a command to, and a probe-detected identity
      * however accurate — is not the image author stating which distribution
      * shipped that command.
      */
@@ -210,7 +210,7 @@ data class DeclaredDesktop(
  * straight to the vetted provider whose commands *and output parsers* are
  * compiled into the app.
  *
- * §1.118 deliberately does **not** accept per-operation command strings here.
+ *  deliberately does **not** accept per-operation command strings here.
  * A package manager is not just its command spelling: every provider also
  * needs an output parser for `dpkg-query`/`pacman -Q`/`apk info`/… formats,
  * and no YAML string can supply that. Accepting `commands:` would therefore
@@ -227,7 +227,7 @@ data class DeclaredPackageManager(
  *
  * @param shell absolute guest path of the login shell, replacing the
  *   `/bin/bash` → `/usr/bin/bash` → `/bin/sh` probe. A `linexa.launch.shell`
- *   override (§1.73) still wins over this, since that block exists precisely
+ *  override still wins over this, since that block exists precisely
  *   to override launch behaviour.
  * @param user `linexa.environment.user` — the effective guest identity name
  *   exposed via `USER`/`LOGNAME`. Under PRoot `-0` the guest runs with an
@@ -240,7 +240,7 @@ data class DeclaredPackageManager(
  *   guest path without traversal.
  * @param shellArgs `linexa.environment.shell_args` — argv for the declared
  *   shell, replacing the default `["--login"]`. A `linexa.launch.shellArgs`
- *   override (§1.73) still wins.
+ *  override still wins.
  * @param variables `linexa.environment.variables` — extra guest environment
  *   variables declared by the image, merged into every launch with the SAME
  *   host-key protection as the config `linexa.env` block (the runtime's
@@ -314,7 +314,7 @@ data class DeclaredShellConfig(
  * [postInstall] runs first (the image's "right after install" steps), then
  * [firstBoot] (the image's "before you first use me" steps).
  *
- * Security posture is the shortcuts' posture (§1.120): these are guest shell
+ * Security posture is the shortcuts' posture: these are guest shell
  * commands with the same power a user's first typed command has — never host
  * execution — and they run visibly in the runtime trace. They exist so a
  * distribution image can carry its own light initialization (create the
@@ -366,8 +366,8 @@ data class DeclaredHealthCheck(
  *   as the pre-filled container name on the confirmation screen; the user can
  *   always edit it.
  * @param description one-paragraph description shown on the confirmation
- *   screen and, since §1.121, on the Home card.
- * @param previewImagePath §1.121 — `linexa.metadata.preview`, an image
+ *  screen and, since, on the Home card.
+ * @param previewImagePath — `linexa.metadata.preview`, an image
  *   **inside the rootfs** to show instead of the letter avatar.
  *
  *   Stored **rootfs-relative and normalized** (`opt/linexa/preview.png`), never
@@ -387,10 +387,10 @@ data class DeclaredPresentation(
 )
 
 /**
- * §1.120 — one entry of `linexa.shortcuts`: a labelled command the Shortcuts
+ * one entry of `linexa.shortcuts`: a labelled command the Shortcuts
  * tab offers for **this** image.
  *
- * Why the schema carries commands at all, when §1.118 deliberately refused
+ * Why the schema carries commands at all, when deliberately refused
  * `package_manager.commands:`. The two are different questions:
  *
  *  - `package_manager.type` selects a compiled-in
@@ -412,7 +412,7 @@ data class DeclaredPresentation(
  * declared shortcut can do anything a shortcut could already do, and nothing
  * more. It is confined to the PRoot guest, runs only when the **user taps the
  * card**, and never runs at import, at launch, or in the background. It is
- * *not* host execution and never reaches the launcher argv that §1.49/§1.73
+ * *not* host execution and never reaches the launcher argv that
  * protect.
  *
  * What is still enforced, because "the user tapped it" is only meaningful if

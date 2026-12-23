@@ -5,12 +5,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 /**
- * §1.88 JVM tests for the GNU tar `--checkpoint` parser that drives the
+ *  JVM tests for the GNU tar `--checkpoint` parser that drives the
  * extraction progress bar. GNU tar's default checkpoint action echoes
  * `Read checkpoint N` (some builds prefix `tar: `) to stderr every 100
  * records of ~10240 bytes; [parseCheckpointRecords] extracts N.
  *
- * Strictly defensive, like the §1.67 proot-tracee parser: any line that
+ * Strictly defensive, like the proot-tracee parser: any line that
  * doesn't match yields null (indeterminate progress), never a throw.
  */
 class CheckpointProgressTest {

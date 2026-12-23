@@ -18,7 +18,7 @@ package com.fem.linexa.domain.runtime
  *
  * Lives in `domain.runtime` alongside [DEFAULT_TERMINAL_ID] /
  * [RuntimeState] / [TerminalState] for the same reason `DEFAULT_TERMINAL_ID`
- * does (Phase 6a precedent): it is a *runtime-domain-level value type*, not
+ * does (precedent): it is a *runtime-domain-level value type*, not
  * part of the container seam. The practical consequence: every domain,
  * service, and ui class that consumes the result of a one-shot container
  * command can name it without importing from `service.runtime.container` —
@@ -40,5 +40,18 @@ package com.fem.linexa.domain.runtime
 data class CommandResult(
     val exitCode: Int,
     val output: String,
-    val error: String = ""
+    val error: String = "",
+    /**
+     * distinguishes a cancelled or timed-out operation from an
+     * ordinary non-zero exit. Defaults to [CommandOutcome.COMPLETED] so every
+     * existing constructor and consumer keeps its exact behavior.
+     */
+    val outcome: CommandOutcome = CommandOutcome.COMPLETED
 )
+
+/** How a one-shot command ended, independent of its exit code. */
+enum class CommandOutcome {
+    COMPLETED,
+    CANCELLED,
+    TIMED_OUT
+}

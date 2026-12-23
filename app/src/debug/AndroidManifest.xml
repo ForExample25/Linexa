@@ -6,6 +6,15 @@
             android:name=".audit.AuditHarnessActivity"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/Theme.Linexa" />
+        <!-- Debug-only P3 primitive gallery: 2 styles × 2 themes × (en, fa). -->
+        <activity
+            android:name=".design.PrimitiveGalleryActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="Linexa primitive gallery"
             android:theme="@style/Theme.Linexa" />
     </application>
 </manifest>

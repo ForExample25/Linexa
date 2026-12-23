@@ -12,7 +12,7 @@ import org.junit.rules.TemporaryFolder
 
 /**
  * JVM tests for the desktop-capability probes (desktop prerequisites,
- * Phase 2, 2026-09-02): [RootFsCapabilityProbe.hasDesktopCapability] and
+ * , 2026-09-02): [RootFsCapabilityProbe.hasDesktopCapability] and
  * [DesktopEnvironmentProbe] against real temporary directory trees.
  */
 class RootFsCapabilityProbeDesktopTest {
@@ -69,7 +69,7 @@ class RootFsCapabilityProbeDesktopTest {
     fun familyBinariesAreMatchedPerPreset() {
         val rootfs = tmp.newFolder("families")
         File(rootfs, "bin").mkdirs()
-        // LXQt: only lxqt-session present (the §E fix case — startlxqt absent).
+        // LXQt: only lxqt-session present (the fix case — startlxqt absent).
         assertTrue(File(rootfs, "bin/lxqt-session").createNewFile())
         assertEquals("bin/lxqt-session", DesktopEnvironmentProbe.anySessionPresent(rootfs, DesktopPreset.LXQT))
         // Openbox: session launcher preferred over the bare WM.

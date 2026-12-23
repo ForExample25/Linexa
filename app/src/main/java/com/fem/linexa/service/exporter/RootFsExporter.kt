@@ -5,7 +5,7 @@ import java.io.InputStream
 import java.io.OutputStream
 
 /**
- * Exports an installed Workspace's RootFS as a RootFS archive (§ export).
+ * Exports an installed Workspace's RootFS as a RootFS archive.
  *
  * The counterpart of
  * [com.fem.linexa.service.installer.RootFsInstaller]: install consumes a

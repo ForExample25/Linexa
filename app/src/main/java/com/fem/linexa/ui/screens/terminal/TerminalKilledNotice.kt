@@ -1,5 +1,9 @@
 package com.fem.linexa.ui.screens.terminal
 
+import com.fem.linexa.ui.components.haven.havenCardStrokeOver
+import com.fem.linexa.ui.components.haven.HTextButton
+import com.fem.linexa.ui.theme.haven.HavenDim
+import com.fem.linexa.ui.theme.haven.ShapeRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +17,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -35,7 +38,7 @@ import com.fem.linexa.ui.components.requestIgnoreBatteryOptimizations
 import com.fem.linexa.ui.theme.LinexaColors
 
 /**
- * §1.191 — the actionable explanation for a terminal that died on SIGKILL.
+ * the actionable explanation for a terminal that died on SIGKILL.
  *
  * A SIGKILLed process cannot say anything about its own death: the guest gets
  * no signal handler, writes nothing to the pty, and the transcript is silent.
@@ -49,7 +52,7 @@ import com.fem.linexa.ui.theme.LinexaColors
  * is rendered for ONE terminal, alongside siblings that are still Running, and
  * it takes over nothing: no Activity, no route, no dialog, no back-stack entry.
  * That is the point. Linexa's error model is per-terminal, not per-workspace
- * (§P0 — a dead terminal never drives the workspace or its siblings anywhere),
+ * (— a dead terminal never drives the workspace or its siblings anywhere),
  * and a full-screen takeover would contradict that model by making one
  * terminal's death look like the workspace's. tiny_container's dedicated
  * `Signal9Activity` is the pattern being rejected here, not followed: it can
@@ -66,7 +69,7 @@ import com.fem.linexa.ui.theme.LinexaColors
  *
  * Diagnosis only: this composable reads state and launches a system settings
  * screen. It never restarts, closes, or otherwise touches the terminal, so the
- * §P0 per-terminal error handling stays exactly as it was.
+ *  per-terminal error handling stays exactly as it was.
  */
 @Composable
 fun TerminalKilledNotice(modifier: Modifier = Modifier) {
@@ -85,16 +88,19 @@ fun TerminalKilledNotice(modifier: Modifier = Modifier) {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    // §1.105 crash guard, inherited with the pattern: this binds compose-ui's
+    //  crash guard, inherited with the pattern: this binds compose-ui's
     // LocalLifecycleOwner (androidx.compose.ui.platform), NOT the
     // identically-named CompositionLocal from androidx.lifecycle.compose, which
     // compose-ui 1.6.x never provides. Do not "simplify" to LifecycleResumeEffect.
 
     val exempt = remember(refreshKey) { isIgnoringBatteryOptimizations(context) }
 
+    val shape = RoundedCornerShape(HavenDim.radius(ShapeRole.CARD, 16.dp))
     Surface(
-        modifier = modifier.widthIn(max = 420.dp),
-        shape = RoundedCornerShape(16.dp),
+        modifier = modifier
+            .widthIn(max = 420.dp)
+            .havenCardStrokeOver(shape, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+        shape = shape,
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.22f)
     ) {
         Column(
@@ -127,21 +133,17 @@ fun TerminalKilledNotice(modifier: Modifier = Modifier) {
             // is not the only cause of a SIGKILL, so hiding the affordance would
             // leave them with an explanation and nothing to look at. The
             // underlying launcher opens the full battery list in that case.
-            TextButton(
+            HTextButton(
+                label = stringResource(
+                    if (exempt) {
+                        R.string.terminal_killed_action_granted
+                    } else {
+                        R.string.terminal_killed_action
+                    }
+                ),
                 onClick = { requestIgnoreBatteryOptimizations(context) },
                 modifier = Modifier.align(Alignment.End)
-            ) {
-                Text(
-                    text = stringResource(
-                        if (exempt) {
-                            R.string.terminal_killed_action_granted
-                        } else {
-                            R.string.terminal_killed_action
-                        }
-                    ),
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
+            )
         }
     }
 }

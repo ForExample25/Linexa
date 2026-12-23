@@ -13,7 +13,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * F-003 — the host-side read path must be fast AND unable to escape the
+ * the host-side read path must be fast AND unable to escape the
  * workspace rootfs through absolute symlinks, relative `..`, or cycles.
  */
 class HostFileAccessTest {

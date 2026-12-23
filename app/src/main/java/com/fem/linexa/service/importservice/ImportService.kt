@@ -11,8 +11,10 @@ import androidx.core.app.NotificationCompat
 import com.fem.linexa.R
 import com.fem.linexa.core.i18n.linexaString
 import com.fem.linexa.core.logging.Logger
+import com.fem.linexa.core.perf.ProgressPersistThrottle
 import com.fem.linexa.data.WorkspaceContent
 import com.fem.linexa.data.resolveFeatureToggles
+import com.fem.linexa.domain.process.OperationRegistry
 import com.fem.linexa.domain.workspace.DistroInfo
 import com.fem.linexa.domain.workspace.RuntimeConfig
 import com.fem.linexa.domain.workspace.TerminalSettings
@@ -21,11 +23,15 @@ import com.fem.linexa.domain.workspace.WorkspaceMetadata
 import com.fem.linexa.domain.workspace.WorkspaceRepository
 import com.fem.linexa.domain.workspace.WorkspaceStatus
 import com.fem.linexa.service.distro.DownloadService
+import com.fem.linexa.service.installer.AnalyzeResult
 import com.fem.linexa.service.installer.InstallProgress
 import com.fem.linexa.service.installer.InstallResult
 import com.fem.linexa.service.installer.RootFsCapabilityProbe
+import com.fem.linexa.service.installer.RootFsFinalizationResult
+import com.fem.linexa.service.installer.RootFsFinalizer
 import com.fem.linexa.service.installer.RootFsIdentityReader
 import com.fem.linexa.service.installer.RootFsInstaller
+import com.fem.linexa.service.installer.RootFsVerificationPlan
 import com.fem.linexa.service.runtime.WorkspaceFileManager
 import com.fem.linexa.service.workspaceconfig.WorkspaceConfigParser
 import com.fem.linexa.service.workspaceconfig.launchSnapshot
@@ -47,11 +53,11 @@ import javax.inject.Inject
  * Owns the Android Service lifecycle (foreground notification, Intent
  * actions, event broadcast) for importing a Workspace. The actual work —
  * streaming checksum, streaming validation, staged/atomic extraction — is
- * [RootFsInstaller] (§1.20); this class' job is the same as
+ * [RootFsInstaller]; this class' job is the same as
  * [com.fem.linexa.service.runtime.RuntimeService]'s relationship
  * to `ContainerRuntime`: own the OS-level lifecycle, delegate the work.
  *
- * §1.20 fix: before this, `startImport` had a literal comment — "Note: In
+ *  fix: before this, `startImport` had a literal comment — "Note: In
  * real implementation, we'd copy URI to temp file first" — and did nothing
  * but flip `WorkspaceStatus` from `Importing(0f)` straight to `Ready` with
  * no extraction happening at all. Every workspace "imported" had an empty
@@ -73,10 +79,12 @@ class ImportService : Service() {
     @Inject lateinit var repository: WorkspaceRepository
     @Inject lateinit var fileManager: WorkspaceFileManager
     @Inject lateinit var installer: RootFsInstaller
+    @Inject lateinit var rootFsFinalizer: RootFsFinalizer
     @Inject lateinit var configParser: WorkspaceConfigParser
+    @Inject lateinit var operationRegistry: OperationRegistry
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _events = MutableSharedFlow<ImportEvent>()
+    private val _events = MutableSharedFlow<ImportEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<ImportEvent> = _events.asSharedFlow()
 
     override fun onCreate() {
@@ -112,7 +120,50 @@ class ImportService : Service() {
         serviceScope.launch {
             val workspaceId = existingWorkspaceId ?: UUID.randomUUID().toString()
             val isRetry = existingWorkspaceId != null
+            val operationId = "rootfs-import-${UUID.randomUUID()}"
+            val ownerToken = UUID.randomUUID().toString()
+            val claim = operationRegistry.claim(
+                OperationRegistry.OperationSpec(
+                    id = operationId,
+                    ownerToken = ownerToken,
+                    type = OperationRegistry.Type.ROOTFS_IMPORT,
+                    policy = OperationRegistry.Policy.FOREGROUND_ONLY,
+                    title = "$distroName $distroVersion".trim(),
+                    description = "RootFS import",
+                    workspaceId = workspaceId,
+                    slot = OperationRegistry.ROOTFS_SLOT,
+                    phase = OperationRegistry.Phase.ANALYZING,
+                    cancellable = true
+                )
+            )
+            if (claim is OperationRegistry.Claim.Busy) {
+                // The active operation is never disturbed. Retry is rejected,
+                // not queued; its workspace row keeps its previous status.
+                Logger.w(
+                    "ImportService",
+                    "RootFS slot busy (${claim.active.title}) — import request rejected"
+                )
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return@launch
+            }
             Logger.i("ImportService", "${if (isRetry) "Retrying" else "Starting"} import for workspace: $workspaceId")
+
+            fun publish(
+                phase: OperationRegistry.Phase,
+                fraction: Float?,
+                activity: String? = null
+            ) {
+                operationRegistry.publish(
+                    id = operationId,
+                    ownerToken = ownerToken,
+                    state = OperationRegistry.State.RUNNING,
+                    phase = phase,
+                    progress = fraction,
+                    currentActivity = activity,
+                    cancellable = true
+                )
+            }
 
             tryTakePersistableUriPermission(uri)
 
@@ -123,7 +174,7 @@ class ImportService : Service() {
                         Logger.w("ImportService", "Retry requested for unknown workspace: $workspaceId")
                         return@launch
                     }
-                    // Phase 05: atomic attribute merge (was getById+update, a
+                    // atomic attribute merge (was getById+update, a
                     // stale-snapshot overwrite that could drop a concurrent
                     // writer's keys).
                     repository.mutate(workspaceId) { current ->
@@ -150,73 +201,207 @@ class ImportService : Service() {
                 _events.emit(ImportEvent.Started(workspaceId))
 
                 lastImportFraction = 0f // fresh import, fresh high-water mark
-                val result = installer.install(workspaceId, uri, expectedSha256) { progress ->
-                    // Issue #5 (2026-09-03): monotonic clamp — the analysis scan's
-                    // byte fraction is monotonic by nature, but an unknown content
-                    // length falls back to the ASSUMED size below, which can
-                    // over/under-estimate and wiggle the bar. The high-water mark
-                    // keeps the reported value honest (never above the real cap
-                    // of 0.99) and never backwards.
-                    val fraction = progressFraction(progress)
-                    lastImportFraction = maxOf(lastImportFraction, fraction)
-                    repository.updateStatus(workspaceId, WorkspaceStatus.Importing(lastImportFraction))
-                    _events.emit(ImportEvent.Progress(workspaceId, lastImportFraction))
-                }
-
-                when (result) {
-                    is InstallResult.Success -> {
-                        // Phase 05: file-I/O probes (config.yaml reads, desktop
-                        // probe, distro-id probe) outside the row mutex; only
-                        // their results go inside the atomic transform.
-                        val pre = repository.getById(workspaceId)
-                        if (pre != null) {
-                            val mirrored = mirrorLaunchConfig(workspaceId, pre.runtimeConfig)
-                            val declaredFeatures = readDeclaredFeatureOverrides(workspaceId)
-                            val initialToggles = resolveFeatureToggles(
-                                defaults = WorkspaceContent.builtinFeatureDefaults,
-                                overrides = declaredFeatures
-                            )
-                            // Explicit `linexa.features.desktop` in the archive
-                            // is a real choice and must survive the
-                            // defaults-merged toggle map (see
-                            // WorkspaceCapabilities.ATTR_DESKTOP_INTENT).
-                            val desktopIntent = WorkspaceCapabilities
-                                .desktopIntentAttribute(declaredFeatures)
-                            val desktopCapable = RootFsCapabilityProbe
-                                .hasDesktopCapability(fileManager.getRootfsPath(workspaceId))
-                            val distroAttrs = importDistroIdAttributes(workspaceId)
-                            repository.mutate(workspaceId) { current ->
-                                current.copy(
-                                    runtimeConfig = mirrored,
-                                    featureToggles = initialToggles,
-                                    attributes = current.attributes +
-                                        ("sha256" to result.sha256) +
-                                        (WorkspaceCapabilities.ATTR_DESKTOP to desktopCapable.toString()) +
-                                        (desktopIntent?.let {
-                                            mapOf(WorkspaceCapabilities.ATTR_DESKTOP_INTENT to it)
-                                        } ?: emptyMap()) +
-                                        distroAttrs
-                                )
-                            }
+                // Persist progress at a UI-friendly cadence instead of on every
+                // 512 KiB tee/extraction callback; each Room status write wakes
+                // every observeAll() collector. OperationRegistry/event updates
+                // stay immediate.
+                val statusPersistThrottle = ProgressPersistThrottle()
+                // R2: explicit analyze step. The finalizer needs the analysis
+                // descriptor (declared health check, required layout) after
+                // extraction, and `InstallResult.Success` carries only the
+                // digest. Progress is forwarded to the scan exactly as the old
+                // one-shot call did; install-phase phase events stay unsurfaced
+                // so the bar never jumps backwards during extraction.
+                when (
+                    val analysis = installer.analyze(workspaceId, uri, expectedSha256) { progress ->
+                        // Issue #5 (2026-09-03): monotonic clamp — the analysis scan's
+                        // byte fraction is monotonic by nature, but an unknown content
+                        // length falls back to the ASSUMED size below, which can
+                        // over/under-estimate and wiggle the bar. The high-water mark
+                        // keeps the reported value honest (never above the real cap
+                        // of 0.99) and never backwards.
+                        val fraction = progressFraction(progress)
+                        lastImportFraction = maxOf(lastImportFraction, fraction)
+                        if (statusPersistThrottle.shouldPersist(OperationRegistry.Phase.EXTRACTING)) {
+                            repository.updateStatus(workspaceId, WorkspaceStatus.Importing(lastImportFraction))
                         }
-                        // Phase 05: ONE status write (was Installed then Ready —
-                        // a crash window between two writes for states every
-                        // consumer treats identically).
-                        repository.updateStatus(workspaceId, WorkspaceStatus.Ready)
-                        _events.emit(ImportEvent.Completed(workspaceId))
-                        Logger.i("ImportService", "Import completed for workspace: $workspaceId (sha256=${result.sha256})")
+                        _events.emit(ImportEvent.Progress(workspaceId, lastImportFraction))
+                        publish(
+                            OperationRegistry.Phase.EXTRACTING,
+                            lastImportFraction,
+                            progress.currentEntryName
+                        )
                     }
-                    is InstallResult.Failure -> {
-                        Logger.w("ImportService", "Import failed for $workspaceId: ${result.reason}")
-                        repository.updateStatus(workspaceId, WorkspaceStatus.Broken(result.reason))
-                        _events.emit(ImportEvent.Failed(workspaceId, result.reason))
+                ) {
+                    is AnalyzeResult.Failure -> failImport(
+                        workspaceId = workspaceId,
+                        operationId = operationId,
+                        ownerToken = ownerToken,
+                        reason = analysis.reason
+                    )
+
+                    is AnalyzeResult.Success -> {
+                        when (val result = installer.install(workspaceId, analysis)) {
+                            is InstallResult.Success -> {
+                                // file-I/O probes (config.yaml reads,
+                                // desktop probe, distro-id probe) outside the row
+                                // mutex; only their results go inside the atomic
+                                // transform the finalizer applies.
+                                val pre = repository.getById(workspaceId)
+                                if (pre == null) {
+                                    val reason = linexaString(
+                                        R.string.operation_error_workspace_persist_failed
+                                    )
+                                    Logger.e(
+                                        "ImportService",
+                                        "Workspace row for $workspaceId vanished before finalization"
+                                    )
+                                    _events.emit(ImportEvent.Failed(workspaceId, reason))
+                                    operationRegistry.finish(
+                                        operationId,
+                                        ownerToken,
+                                        OperationRegistry.State.FAILED,
+                                        error = reason
+                                    )
+                                } else {
+                                    val mirrored = mirrorLaunchConfig(workspaceId, pre.runtimeConfig)
+                                    val declaredFeatures = readDeclaredFeatureOverrides(workspaceId)
+                                    val initialToggles = resolveFeatureToggles(
+                                        defaults = WorkspaceContent.builtinFeatureDefaults,
+                                        overrides = declaredFeatures
+                                    )
+                                    // Explicit `linexa.features.desktop` in the archive
+                                    // is a real choice and must survive the
+                                    // defaults-merged toggle map (see
+                                    // WorkspaceCapabilities.ATTR_DESKTOP_INTENT).
+                                    val desktopIntent = WorkspaceCapabilities
+                                        .desktopIntentAttribute(declaredFeatures)
+                                    val desktopCapable = RootFsCapabilityProbe
+                                        .hasDesktopCapability(fileManager.getRootfsPath(workspaceId))
+                                    val distroAttrs = importDistroIdAttributes(workspaceId)
+                                    val metadata: (WorkspaceMetadata) -> WorkspaceMetadata = { current ->
+                                        current.copy(
+                                            runtimeConfig = mirrored,
+                                            featureToggles = initialToggles,
+                                            attributes = current.attributes +
+                                                ("sha256" to result.sha256) +
+                                                (WorkspaceCapabilities.ATTR_DESKTOP to desktopCapable.toString()) +
+                                                (desktopIntent?.let {
+                                                    mapOf(WorkspaceCapabilities.ATTR_DESKTOP_INTENT to it)
+                                                } ?: emptyMap()) +
+                                                distroAttrs
+                                        )
+                                    }
+                                    when (
+                                        val outcome = rootFsFinalizer.finalize(
+                                            RootFsVerificationPlan.forInstall(workspaceId, analysis),
+                                            metadata
+                                        )
+                                    ) {
+                                        is RootFsFinalizationResult.Ready -> {
+                                            _events.emit(ImportEvent.Completed(workspaceId))
+                                            Logger.i(
+                                                "ImportService",
+                                                "Import completed for workspace: $workspaceId " +
+                                                    "(sha256=${result.sha256})"
+                                            )
+                                            operationRegistry.finish(
+                                                operationId,
+                                                ownerToken,
+                                                OperationRegistry.State.COMPLETED,
+                                                result = workspaceId
+                                            )
+                                        }
+                                        is RootFsFinalizationResult.Failed -> {
+                                            Logger.w(
+                                                "ImportService",
+                                                "Finalization failed for $workspaceId: ${outcome.reason}"
+                                            )
+                                            _events.emit(
+                                                ImportEvent.Failed(workspaceId, outcome.reason)
+                                            )
+                                            operationRegistry.finish(
+                                                operationId,
+                                                ownerToken,
+                                                OperationRegistry.State.FAILED,
+                                                error = outcome.reason
+                                            )
+                                        }
+                                        RootFsFinalizationResult.WorkspaceMissing -> {
+                                            val reason = linexaString(
+                                                R.string.operation_error_workspace_persist_failed
+                                            )
+                                            Logger.e(
+                                                "ImportService",
+                                                "Workspace row for $workspaceId vanished during finalization"
+                                            )
+                                            _events.emit(ImportEvent.Failed(workspaceId, reason))
+                                            operationRegistry.finish(
+                                                operationId,
+                                                ownerToken,
+                                                OperationRegistry.State.FAILED,
+                                                error = reason
+                                            )
+                                        }
+                                        is RootFsFinalizationResult.StatusConflict -> {
+                                            val reason = linexaString(
+                                                R.string.operation_error_installation_failed
+                                            )
+                                            Logger.w(
+                                                "ImportService",
+                                                "Workspace $workspaceId moved to ${outcome.current} " +
+                                                    "during finalization — not overwriting it"
+                                            )
+                                            _events.emit(ImportEvent.Failed(workspaceId, reason))
+                                            operationRegistry.finish(
+                                                operationId,
+                                                ownerToken,
+                                                OperationRegistry.State.FAILED,
+                                                error = reason
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            is InstallResult.Failure -> failImport(
+                                workspaceId = workspaceId,
+                                operationId = operationId,
+                                ownerToken = ownerToken,
+                                reason = result.reason
+                            )
+                        }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Cancellation is not a failure and must not mark the row
+                // Broken. The slot is released after the worker has stopped.
+                Logger.i("ImportService", "Import cancelled for $workspaceId")
+                operationRegistry.finish(
+                    operationId,
+                    ownerToken,
+                    OperationRegistry.State.CANCELLED
+                )
+                throw e
             } catch (e: Exception) {
                 Logger.e("ImportService", "Import failed", e)
                 repository.updateStatus(workspaceId, WorkspaceStatus.Broken(e.message ?: "Unknown error"))
                 _events.emit(ImportEvent.Failed(workspaceId, e.message ?: "Unknown error"))
+                operationRegistry.finish(
+                    operationId,
+                    ownerToken,
+                    OperationRegistry.State.FAILED,
+                    error = e.message ?: "Unknown error"
+                )
             } finally {
+                // Defensive: any path that bypassed the explicit finishes (for
+                // example a provider exception before install) still releases
+                // the global slot exactly once; finish() is token-checked.
+                operationRegistry.finish(
+                    operationId,
+                    ownerToken,
+                    OperationRegistry.State.CANCELLED
+                )
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -242,7 +427,7 @@ class ImportService : Service() {
     }
 
     /**
-     * § desktop-capability: attribute map recording this imported rootfs's
+     * attribute map recording this imported rootfs's
      * catalog distro id (from [RootFsIdentityReader]) so the workspace gets
      * its branded icon immediately. Empty when the rootfs can't be identified
      * — callers keep their letter-avatar fallback, never a fake brand.
@@ -250,6 +435,29 @@ class ImportService : Service() {
     private fun importDistroIdAttributes(workspaceId: String): Map<String, String> {
         val catalogId = RootFsIdentityReader.catalogDistroId(fileManager.getRootfsPath(workspaceId))
         return if (catalogId != null) mapOf(DownloadService.ATTR_DISTRO_ID to catalogId) else emptyMap()
+    }
+
+    /**
+     * Analysis and extraction failures share one terminal contract: record
+     * `Broken`, emit the failure, and release the RootFS slot. Never writes
+     * `Ready`. Verification failures are handled separately because the
+     * finalizer already wrote `Broken`.
+     */
+    private suspend fun failImport(
+        workspaceId: String,
+        operationId: String,
+        ownerToken: String,
+        reason: String
+    ) {
+        Logger.w("ImportService", "Import failed for $workspaceId: $reason")
+        repository.updateStatus(workspaceId, WorkspaceStatus.Broken(reason))
+        _events.emit(ImportEvent.Failed(workspaceId, reason))
+        operationRegistry.finish(
+            operationId,
+            ownerToken,
+            OperationRegistry.State.FAILED,
+            error = reason
+        )
     }
 
     /** [InstallProgress.totalBytes] is sometimes unknown (a content provider that doesn't report length) — fall back to a fixed nominal size so progress still moves instead of staying at a frozen 0%. */
@@ -262,7 +470,7 @@ class ImportService : Service() {
     private var lastImportFraction = 0f
 
     /**
-     * §1.73: mirrors the persisted config.yaml's `linexa.launch` overrides
+     * mirrors the persisted config.yaml's `linexa.launch` overrides
      * into [RuntimeConfig] on the workspace record. Fail-open: missing or
      * unparseable config keeps the current runtime config untouched (the
      * file was hard-validated at scan time, so this only fires on later
@@ -284,7 +492,7 @@ class ImportService : Service() {
     }
 
     /**
-     * §1.81: reads the archive's `config.yaml` `linexa.features` block — the
+     * reads the archive's `config.yaml` `linexa.features` block — the
      * **raw** declared overrides, before the built-in defaults are merged.
      * Keeping the raw map is what lets the caller tell an explicit desktop
      * choice from the default (see
@@ -344,7 +552,7 @@ class ImportService : Service() {
         /** Workspace-attribute key for the persisted source archive URI (see class doc). */
         const val ATTR_SOURCE_URI = "sourceUri"
 
-        // §1.20: used only to keep progress moving when a content provider
+        // used only to keep progress moving when a content provider
         // doesn't report a length (see progressFraction) — not a real
         // assumption about any specific distro's size.
         private const val ASSUMED_ARCHIVE_SIZE_WHEN_UNKNOWN = 500L * 1024 * 1024

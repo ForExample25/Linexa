@@ -7,6 +7,7 @@ import java.io.IOException
 import java.nio.file.FileVisitResult
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
@@ -17,7 +18,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.168 — Pass 2.5 of the staged installer: makes PRoot's `--link2symlink`
+ * Pass 2.5 of the staged installer: makes PRoot's `--link2symlink`
  * hardlink emulation survive the staging → live rename.
  *
  * ## The defect this exists for
@@ -73,7 +74,8 @@ import javax.inject.Singleton
  *  2. its target is absolute — a relative target already survives a rename;
  *  3. the target's file name starts with [L2S_PREFIX] (`.l2s.`), PRoot's
  *     emulation prefix;
- *  4. the target lies inside the staging tree being installed.
+ *  4. the target names something inside the rootfs, under one of the
+ *     resolutions described below.
  *
  * An ordinary absolute rootfs symlink (`/etc/os-release`,
  * `/usr/bin/python3 -> /usr/bin/python3.11`) satisfies none of (3) and (4)
@@ -84,19 +86,52 @@ import javax.inject.Singleton
  * `.0004`), and a predicate that decoded them would silently stop matching
  * on a PRoot upgrade.
  *
- * A symlink satisfying (1)-(3) whose target points **outside** staging is
+ * ## Artifacts that were already in the archive
+ *
+ * Not every trio is produced by the import's own extraction. A rootfs built on
+ * another machine under `proot --link2symlink` — the Debian 13 image in this
+ * project was built in Termux — is *packaged* with its trios, and their targets
+ * name the build host's directory:
+ *
+ * ```
+ * usr/bin/perl -> /home/builder/projects/Rootfs/
+ *                 debian13-arm64-rootfs/usr/bin/.l2s.perl.dpkg-new0002
+ * ```
+ *
+ * Such a link is not hostile and not meaningless: PRoot's
+ * `move_and_symlink_path()` always places the sentinel and its data file
+ * beside the file being linked, so the relationship is entirely in-root even
+ * though the absolute prefix is not. [resolveArtifact] therefore resolves a
+ * target in this order:
+ *
+ *  - a host path inside this staging tree (the import's own extraction);
+ *  - a target spelling already resolved in this pass (a data file, directly);
+ *  - a sentinel already located in this pass, matched by the target's
+ *    trailing path components (a member link, including one in another
+ *    directory and one carrying a foreign build prefix);
+ *  - the target's own file name beside the link (PRoot's sibling rule);
+ *  - a guest-absolute path under the rootfs (`/usr/lib/.l2s.x0001`), which is
+ *    the same anchoring [ArchiveBoundaryAuditor] and
+ *    [com.fem.linexa.core.security.RealArchiveValidator] already use.
+ *
+ * The order matters: an exact target or a longest trailing-path match beats
+ * the sibling rule, so a foreign prefix is never guessed at when an exact
+ * relationship is available.
+ *
+ * A symlink satisfying (1)-(3) that none of those resolutions can place is
  * not skipped — it is a failure. Silently ignoring it is precisely how a
  * broken rootfs would ship: the whole point of the pass is that no absolute
  * `.l2s.` target may survive into the live tree.
  *
  * ## Security posture
  *
- * The rewrite is **target-preserving**: the relative path written is derived to
- * resolve to the very same location the absolute path named, and that identity
- * is asserted per link before anything is written. So this pass cannot widen
+ * The rewrite is **target-preserving**: the relative path written resolves to
+ * the in-root sentinel or data file the absolute target named — for a foreign
+ * build path, the sentinel PRoot's relationship places beside it — and that
+ * identity is asserted per link before anything is written. So this pass cannot widen
  * what a rootfs can reach — an archive that shipped a hostile
  * artifact-shaped link gets a link with the same reachability it already had,
- * and §1.14's [com.fem.linexa.core.security.ArchiveValidator] (which ran over
+ * and 's [com.fem.linexa.core.security.ArchiveValidator] (which ran over
  * every entry during Pass 1) remains the thing that decides whether such an
  * entry may exist at all.
  *
@@ -187,30 +222,67 @@ class L2sLinkRewriter @Inject constructor(
         }
 
         val plan = ArrayList<Rewrite>(collected.size)
-        for (artifact in collected) {
-            val targetRel = relativizeInsideStaging(artifact.target, roots)
-                ?: return failure(
-                    workspaceId,
-                    "hardlink symlink '${walkRoot.relativize(artifact.link)}' points outside the extracted " +
-                        "rootfs (${artifact.target}) — refusing to install a rootfs with unresolvable links"
-                )
+        // Original absolute target text → the staging-relative path it names.
+        // Covers a member that names a data file directly and the
+        // guest-absolute spelling of a target.
+        val resolvedTargets = HashMap<String, Path>()
+        // Staging-relative paths of artifacts already located, indexed by the
+        // artifact's own file name. A member names its *sentinel* by path, not
+        // by the sentinel's target, so the map above cannot answer for it;
+        // this index does, including across directories and across a foreign
+        // build prefix.
+        val resolvedLinks = HashMap<String, MutableList<Path>>()
+        var pending = collected.sortedBy { it.link.toString() }
 
-            val linkRel = walkRoot.relativize(artifact.link)
-            val linkDirRel = linkRel.parent ?: EMPTY_PATH
-            val relativeTarget = linkDirRel.relativize(targetRel)
+        // Fixed point rather than one pass: a family is a chain
+        // (member → sentinel → data file) and the walk order is the
+        // filesystem's, so a member may be visited before the sentinel it
+        // names. Each round resolves everything that is resolvable given the
+        // round before it; a round with no progress is a genuine dead end.
+        while (pending.isNotEmpty()) {
+            val stillPending = ArrayList<Artifact>(pending.size)
+            var progress = false
+            for (artifact in pending) {
+                val targetRel = resolveArtifact(walkRoot, artifact, roots, resolvedTargets, resolvedLinks)
+                if (targetRel == null) {
+                    stillPending += artifact
+                    continue
+                }
+                progress = true
+                resolvedTargets[artifact.target.toString()] = targetRel
+                // A member may name its sentinel with a guest-absolute spelling
+                // (`/usr/lib/.l2s.x0001`) rather than the host path PRoot wrote.
+                resolvedTargets[guestSpelling(targetRel)] = targetRel
+                resolvedLinks
+                    .getOrPut(artifact.link.fileName.toString()) { ArrayList() }
+                    .add(walkRoot.relativize(artifact.link))
 
-            // Containment is already established by the prefix match above;
-            // this asserts the arithmetic that derives the replacement, so a
-            // relativize() surprise can never write an escaping target.
-            val resolved = linkDirRel.resolve(relativeTarget).normalize()
-            if (resolved != targetRel.normalize() || resolved.startsWith(PARENT_PATH)) {
+                val linkRel = walkRoot.relativize(artifact.link)
+                val linkDirRel = linkRel.parent ?: EMPTY_PATH
+                val relativeTarget = linkDirRel.relativize(targetRel)
+
+                // Containment is already established by the resolution above;
+                // this asserts the arithmetic that derives the replacement, so
+                // a relativize() surprise can never write an escaping target.
+                val resolved = linkDirRel.resolve(relativeTarget).normalize()
+                if (resolved != targetRel.normalize() || resolved.startsWith(PARENT_PATH)) {
+                    return failure(
+                        workspaceId,
+                        "refusing to rewrite hardlink symlink '$linkRel': computed target '$relativeTarget' " +
+                            "does not resolve back to '$targetRel'"
+                    )
+                }
+                plan += Rewrite(artifact.link, linkRel, relativeTarget)
+            }
+            if (!progress) {
+                val stuck = stillPending.first()
                 return failure(
                     workspaceId,
-                    "refusing to rewrite hardlink symlink '$linkRel': computed target '$relativeTarget' " +
-                        "does not resolve back to '$targetRel'"
+                    "hardlink symlink '${walkRoot.relativize(stuck.link)}' points outside the extracted " +
+                        "rootfs (${stuck.target}) — refusing to install a rootfs with unresolvable links"
                 )
             }
-            plan += Rewrite(artifact.link, linkRel, relativeTarget)
+            pending = stillPending
         }
 
         // Deterministic order: the plan is sorted by staging-relative path, so
@@ -296,6 +368,102 @@ class L2sLinkRewriter @Inject constructor(
         }
         return null
     }
+
+    /**
+     * Resolves one artifact's absolute target to a path relative to [walkRoot],
+     * or null when the target has no in-root meaning.
+     *
+     * Five shapes reach this pass, tried in this order:
+     *
+     * 1. **PRoot ran during this import.** The target is the host path of the
+     *    data file or sentinel inside *this* staging tree.
+     *
+     * 2. **The target text was already resolved.** This covers a member that
+     *    names a data file directly, and the guest-absolute spelling of a
+     *    target (`/usr/lib/.l2s.x0001.0002`).
+     *
+     * 3. **A member names its sentinel by path.** PRoot points every member at
+     *    the sentinel's absolute path — possibly under a foreign build host's
+     *    root — while the sentinel is a link this pass has already located.
+     *    Only the trailing path components are portable, so the target is
+     *    matched against the staging-relative paths of resolved artifacts,
+     *    longest match first. This is what carries a member in another
+     *    directory; the sibling rule below cannot.
+     *
+     * 4. **PRoot's sibling rule.** `move_and_symlink_path()` always renames the
+     *    data-carrying file to `.l2s.<name><NNNN>.<NNNN>` **beside the file
+     *    being linked** and puts the sentinel next to it, so a target's own
+     *    file name is a sibling of the link. This is exact for a sentinel and
+     *    for a member in the same directory, and it is what resolves a
+     *    sentinel whose foreign target names a data file.
+     *
+     * 5. **The target is guest-absolute** (`/usr/lib/.l2s.x0001`). Inside a
+     *    rootfs `/x` means `{root}/x`; this is the same rule
+     *    [ArchiveBoundaryAuditor] applies to every other absolute link, and the
+     *    same rule [com.fem.linexa.core.security.RealArchiveValidator] used to
+     *    admit the entry in the first place.
+     *
+     * Every step returns a path inside [walkRoot]; the caller derives the
+     * written link from it and asserts the arithmetic. A target with no in-root
+     * counterpart still returns null and fails the pass.
+     */
+    private fun resolveArtifact(
+        walkRoot: Path,
+        artifact: Artifact,
+        roots: Set<Path>,
+        resolvedTargets: Map<String, Path>,
+        resolvedLinks: Map<String, List<Path>>
+    ): Path? {
+        val target = artifact.target
+
+        // 1. Written by PRoot during this import.
+        relativizeInsideStaging(target, roots)?.let { return it }
+        if (!target.isAbsolute) return null
+
+        // 2. A target this pass already resolved, by its exact spelling.
+        resolvedTargets[target.toString()]?.let { return it }
+
+        val targetName = target.fileName?.toString() ?: return null
+
+        // 3. A sentinel this pass already located, named by the trailing
+        //    components of the member's target. PRoot points every member at
+        //    its sentinel's path, which may carry a foreign build prefix;
+        //    longest match wins, so `usr/lib/x` beats `lib/x`.
+        resolvedLinks[targetName]
+            ?.filter { target.endsWith(it) }
+            ?.maxByOrNull { it.nameCount }
+            ?.let { return it }
+
+        // 4. PRoot's sibling rule: sentinel and data file live beside the file
+        //    being linked, so the target's own file name is the sibling.
+        val parent = artifact.link.parent
+        if (parent != null) {
+            val sibling = parent.resolve(targetName).normalize()
+            if (sibling.startsWith(walkRoot) && Files.exists(sibling, LinkOption.NOFOLLOW_LINKS)) {
+                return walkRoot.relativize(sibling)
+            }
+        }
+
+        // 5. Guest-absolute.
+        val guest = guestAbsoluteInside(walkRoot, target) ?: return null
+        return if (Files.exists(guest, LinkOption.NOFOLLOW_LINKS)) walkRoot.relativize(guest) else null
+    }
+
+    /**
+     * [target] read as a guest-absolute path under [root], or null when it is
+     * the root itself or climbs out of it.
+     */
+    private fun guestAbsoluteInside(root: Path, target: Path): Path? {
+        val text = target.toString().trimStart('/')
+        if (text.isEmpty()) return null
+        val resolved = root.resolve(text).normalize()
+        return if (resolved != root && resolved.startsWith(root)) resolved else null
+    }
+
+    /** The guest-absolute spelling of a staging-relative path, for the map key. */
+    private fun guestSpelling(relative: Path): String =
+        "/" + relative.toString().replace(File.separatorChar, '/')
+
 
     /**
      * Replaces [Rewrite.link] with a symlink to [Rewrite.relativeTarget].
@@ -402,7 +570,7 @@ class L2sLinkRewriter @Inject constructor(
         return reason
     }
 
-    /** Best-effort append to the workspace's `extraction.log` (§1.53). */
+    /** Best-effort append to the workspace's `extraction.log`. */
     private fun logEvent(workspaceId: String, content: String) {
         try {
             diagnosticLogManager.appendLog(workspaceId, LOG_FILE, "$content\n")
@@ -440,7 +608,7 @@ class L2sLinkRewriter @Inject constructor(
          */
         private const val TEMP_PREFIX = ".l2s-rewrite."
 
-        /** Per-workspace log the extraction phase already writes to (§1.53). */
+        /** Per-workspace log the extraction phase already writes to. */
         private const val LOG_FILE = "extraction.log"
 
         /** `Paths.get("")` — the relative path of a link sitting at the staging root. */

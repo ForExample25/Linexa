@@ -16,7 +16,7 @@ import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito
 
 /**
- * §1.190 — the two env outputs [BootstrapManager] projects from ONE
+ * the two env outputs [BootstrapManager] projects from ONE
  * computation, and the guarantee that each launch path consumes the right
  * one.
  *
@@ -40,14 +40,14 @@ import org.mockito.Mockito
  *    reason is enforced by [BootstrapManager.HOST_ENV_KEYS] membership so
  *    guest-authored `config.yaml` can never redirect it;
  *  - `prootEnv()` is layered on the guest output and adds only the
- *    per-invocation `PROOT_TMP_DIR` (§1.48).
+ *  per-invocation `PROOT_TMP_DIR`.
  *
  * JVM-only, mock [Application], no `setup()` required: every key under test
  * is derived from `filesDir`/`nativeLibraryDir` path getters. `PROOT_LOADER`
  * and `TERMINFO` are absent here (the loader artifact fails validation
  * against inert stand-ins, terminfo is not installed) — deliberately not
  * asserted, since this file is about WHICH output a consumer gets, not about
- * §1.47/§1.75 provisioning, which their own tests already cover.
+ *  provisioning, which their own tests already cover.
  */
 class BootstrapEnvOutputSplitTest {
 
@@ -151,7 +151,7 @@ class BootstrapEnvOutputSplitTest {
     /**
      * The structural reason the leak cannot get worse: because the guest
      * sees this key verbatim, a guest-authored `config.yaml` must not be
-     * able to redirect it. Enforced by data (§1.49), asserted here.
+     * able to redirect it. Enforced by data, asserted here.
      */
     @Test
     fun guestVisibleLinkerKeysAreConfigProtected() {
@@ -165,7 +165,7 @@ class BootstrapEnvOutputSplitTest {
     }
 
     /**
-     * §1.48/§1.190: `prootEnv` is the guest output plus exactly one
+     * `prootEnv` is the guest output plus exactly one
      * per-invocation key. Pins that it is layered on `guestLaunchEnv()` and
      * that `PROOT_TMP_DIR` stays caller-scoped rather than leaking into the
      * shared computation.
@@ -190,7 +190,7 @@ class BootstrapEnvOutputSplitTest {
     /**
      * The launch spec must actually consume the guest output, not be
      * assembled from some other env source. Checks the guest-facing
-     * overlays land on top of it (§1.49 layering) without displacing the
+     * overlays land on top of it (layering) without displacing the
      * host-owned *linker* keys.
      *
      * `PATH` is the one deliberate exception and worth stating explicitly:

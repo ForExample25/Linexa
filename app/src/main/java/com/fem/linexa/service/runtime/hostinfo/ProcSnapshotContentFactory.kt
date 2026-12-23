@@ -19,7 +19,7 @@ import kotlin.math.min
  * RootFS": every HOST-AUTHORITATIVE piece comes from a
  * [com.fem.linexa.domain.hostinfo.HostSystemInfoSnapshot], and anything the
  * host genuinely cannot see either stays byte-identical to the pre-existing
- * R-6 synthetic shape OR is produced by the documented environment-scoped
+ *  synthetic shape OR is produced by the documented environment-scoped
  * accounting model — never invented wholesale.
  *
  * ══ Mode table (stat / loadavg) ══════════════════════════════════════════
@@ -32,7 +32,7 @@ import kotlin.math.min
  * | ENV     — stat restricted      | [EnvTickSampler.Snapshot] cumulative  |
  * |                                 | LXCFS-style accounting of the Linexa  |
  * |                                 | process tree; document-scope honest   |
- * | LEGACY  — first sample yet     | R-6 zeroed counters (unchanged shape) |
+ * | LEGACY — first sample yet | zeroed counters (unchanged shape) |
  *
  * loadavg follows the same precedence (real → environment EWMA → legacy).
  *
@@ -52,14 +52,14 @@ import kotlin.math.min
  */
 object ProcSnapshotContentFactory {
 
-    /** Fallback when the host uptime is somehow unmeasurable — matches R-6. */
+    /** Fallback when the host uptime is somehow unmeasurable — matches */
     private const val LEGACY_ZERO_UPTIME = "0.00 0.00\n"
 
     /** Same fallback rationale as above (loadavg unknowable on locked hosts). */
     private const val LEGACY_ZERO_LOADAVG = "0.00 0.00 0.00 1/1 1\n"
 
     /**
-     * Legacy stable btime (2026-01-01 UTC) kept verbatim from R-6 — process
+     * Legacy stable btime (2026-01-01 UTC) kept verbatim from — process
      * ages computed against it are wrong-by-a-few-weeks instead of nonsense;
      * replacing it silently with today's time each launch would make ps
      * print absurd negative elapsed times within one session.
@@ -109,7 +109,7 @@ object ProcSnapshotContentFactory {
         } ?: LEGACY_BTIME_EPOCH_SECONDS
         append("btime $btime\n")
         // Environment process counts when measured (REAL observations of our
-        // own tree); R-6 statics otherwise. Never a guess between the two.
+        // own tree); statics otherwise. Never a guess between the two.
         append("processes ${maxOf(1, envTicks?.seenProcsTotal ?: 1)}\n")
         append("procs_running ${maxOf(1, loadEmulationRunningProcs ?: envTicks?.runningProcs ?: 1)}\n")
         append("procs_blocked ${envTicks?.blockedProcs ?: 0}\n")
@@ -178,7 +178,7 @@ object ProcSnapshotContentFactory {
             }
         }
 
-        // Legacy shape (R-6): zeros keep parsers fed; same reasoning as ever.
+        // Legacy shape: zeros keep parsers fed; same reasoning as ever.
         repeat(rowCount) { index -> append(zeroCoreLine(index)) }
     }
 
@@ -264,7 +264,7 @@ object ProcSnapshotContentFactory {
     /**
      * Precedence documented on the class: REAL host averages → environment
      * EWMA of genuinely-runnable processes (restricted hosts) → legacy
-     * zeros. The running/total tail keeps its R-6 static shape.
+     * zeros. The running/total tail keeps its static shape.
      */
     fun loadavgContent(cpu: HostCpuInfo, envTicks: EnvTickSampler.Snapshot? = null): String {
         val l1: Float
@@ -292,7 +292,7 @@ object ProcSnapshotContentFactory {
 
     // ── /proc/vmstat ──────────────────────────────────────────────────────
 
-    /** Legacy R-6 minimal set verbatim — deliberately not host-derived. */
+    /** Legacy minimal set verbatim — deliberately not host-derived. */
     fun vmstatContent(): String = buildString {
         append("nr_running 1\n")
         append("nr_idle 0\n")
@@ -443,7 +443,7 @@ object ProcSnapshotContentFactory {
     /**
      * IPv4 routes from LinkProperties (READ_ONLY visibility — configuring
      * routes goes through privileged netlink SET operations this uid can
-     * never perform; see the Phase 14 negative tests in the expansion
+     * never perform; see the negative tests in the expansion
      * report). No routes known → header-only body (graceful, parseable).
      */
     fun netRouteContent(network: HostNetworkInfo): String {

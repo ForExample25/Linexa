@@ -7,9 +7,9 @@ import org.junit.Test
 import org.mockito.Mockito
 
 /**
- * §1.70 — Roadmap Item 1: unit coverage for
+ * Roadmap Item 1: unit coverage for
  * [BootstrapManager.isSeccompKernelBugFailure], the exact-string seccomp
- * detector that gates the §1.50 PROOT_NO_SECCOMP=1 fallback.
+ * detector that gates the PROOT_NO_SECCOMP=1 fallback.
  *
  * The contract under test: detection must fire ONLY on the known marker
  * string (byte-for-byte, case-sensitive, mid-stream OK) and must NEVER fire

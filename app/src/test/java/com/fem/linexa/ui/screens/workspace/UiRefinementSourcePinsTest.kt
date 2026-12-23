@@ -35,14 +35,46 @@ class UiRefinementSourcePinsTest {
     private val fmVm get() = src("ui/screens/filemanager/FileManagerViewModel.kt")
 
     @Test
-    fun notInstalledAppsOpenTheInstallSheetNeverTheManagementMenu() {
+    fun longPressOpensOneMenuWhileTapStillUsesTheSheetForUninstalledApps() {
         assertTrue(launcher.contains("AppInstallSheet("))
-        // Long-press on a non-installed app must route to the sheet.
-        assertTrue(launcher.contains("menuTargetId = null\n                        installTarget = appId"))
-        // The menu's items are empty unless the MEASURED state is INSTALLED,
-        // and never while a package operation is running.
-        assertTrue(launcher.contains("expanded = menuOpen && isInstalled && !jobRunning"))
-        assertTrue(launcher.contains("items = if (!isInstalled || jobRunning) emptyList()"))
+        // long-press is no longer a second install-sheet gesture. The
+        // menu opens for every measured state and its matrix decides items.
+        assertTrue(launcher.contains("onLongPress = { onMenuToggle(row.app.id) }"))
+        assertTrue(launcher.contains("hasLaunchCommand = AppStatePolicy.hasLaunchCommand(app)"))
+        assertTrue(launcher.contains("expanded = menuOpen,"))
+        val handler = launcher
+            .substringAfter("onMenuToggle = { appId ->")
+            .substringBefore("menuTargetId = menuTargetId")
+        assertTrue("long-press must toggle the menu", handler.contains("menuTargetId = if"))
+        assertFalse(
+            "long-press must not route an uninstalled tile to the install sheet",
+            handler.contains("installTarget = appId")
+        )
+    }
+
+    @Test
+    fun agentTapsShowTheWarningSheetBeforeLaunching() {
+        // an installed agent must not launch straight from the tile.
+        // The warning + isolated-cwd choice live on the detail sheet, and the
+        // Open action passes the toggle state to the launcher.
+        assertTrue(launcher.contains("LauncherSecurity.isAiAgent(app)"))
+        assertTrue(launcher.contains("installTarget = app.id"))
+        assertTrue(launcher.contains("launcher_agent_warning_title"))
+        assertTrue(launcher.contains("LauncherSecurity.isolatedWorkingDirectory(app)"))
+        assertTrue(
+            "the Open action still passes the isolated-cwd choice",
+            launcher.contains("agent && isolatedWorkingDirectory")
+        )
+        assertTrue(
+            "P5-05: the Open action also passes the experimental tmux choice",
+            launcher.contains("agent && keepSessionAlive")
+        )
+        assertTrue(launcher.contains("launcher_agent_keep_alive"))
+        assertTrue(launcher.contains("launcher_agent_keep_alive_hint"))
+        assertTrue(
+            "the toggle starts from the stored profile value (OFF unless chosen)",
+            launcher.contains("mutableStateOf(row.keepSessionAlive)")
+        )
     }
 
     @Test
@@ -54,8 +86,9 @@ class UiRefinementSourcePinsTest {
     @Test
     fun appsTabOwnsTheContentAreaWithoutNestingAScrollable() {
         assertTrue(launcher.contains("LazyVerticalGrid("))
-        // 2026-11 motion pass: the four segments live inside an AnimatedContent
-        // (directional quarter-slide + fade) whose container OWNS the content
+        // 2026-11 motion pass, refined 2026-12: the four segments live inside
+        // an AnimatedContent (28dp directional travel + fade, the concept's
+        // `vf`/`vb`) whose container OWNS the content
         // region below the fixed header + selector. The old conditional
         // `if (selectedSegment == 0) Modifier … else verticalScroll(...)` share
         // is gone: the Apps branch renders the launcher's grid directly, and
@@ -69,13 +102,23 @@ class UiRefinementSourcePinsTest {
         )
         val segmentBody = workspace.substringAfter(") { segment ->")
             .substringBefore("/**\n * The three non-launcher segments")
-        assertTrue(workspace.contains("0 -> AppLauncherSegment("))
+        assertTrue(workspace.contains("0 -> AppsSegmentHost("))
         // The launcher branch itself must stay scroller-free.
-        val appBranch = segmentBody.substringAfter("0 -> AppLauncherSegment(")
+        val appBranch = segmentBody.substringAfter("0 -> AppsSegmentHost(")
             .substringBefore("1 -> SegmentScrollPage(")
         assertFalse(
             "the Apps branch must render the grid directly, not wrapped in a vertical scroll",
             appBranch.contains("verticalScroll")
+        )
+        // the branch delegates to the segment host (which owns the
+        // launcher's lazy attach work); the host still renders the grid
+        // directly and never wraps it in a scrollable container.
+        val appsHost = workspace.substringAfter("private fun AppsSegmentHost(")
+            .substringBefore("private fun SegmentScrollPage(")
+        assertTrue(appsHost.contains("AppLauncherSegment("))
+        assertFalse(
+            "the Apps host must not wrap the launcher grid in a vertical scroll",
+            appsHost.contains("verticalScroll")
         )
     }
 
@@ -106,8 +149,8 @@ class UiRefinementSourcePinsTest {
     fun theActivitySegmentDropsTheProcessListUiAndKeepsTheEngine() {
         // The in-card expandable process list (Show/Hide Processes, kill
         // dialogs, subprocess rows) is gone from session cards; the engine —
-        // kinds, metrics, counts — stays, and Task Manager still renders the
-        // full process list via its own screen.
+        // kinds, metrics, counts — stays, and Activity still renders the
+        // full process list.
         val sessions = src("ui/screens/workspace/SessionsSegment.kt")
         assertFalse(
             "the expandable process-list UI must stay removed",
@@ -119,11 +162,12 @@ class UiRefinementSourcePinsTest {
             "the session engine stays (per-session process counts are card metadata)",
             sessions.contains("processCount")
         )
-        // The processes live in Task Manager's screen, not the session cards.
-        val tm = src("ui/screens/taskmanager/TaskManagerScreen.kt")
+        // The processes live in Activity's Host Process tab, not the session cards.
+        val activity = src("ui/screens/activity/ActivityScreen.kt")
         assertTrue(
-            "Task Manager keeps rendering the real process list",
-            tm.contains("private fun ProcessCard(") && tm.contains("WorkspaceProcessSample")
+            "Activity keeps rendering the real readable-process list",
+            activity.contains("HostProcessSample") &&
+                activity.contains("HostProcessPresentation.ordered(")
         )
     }
 
@@ -135,5 +179,21 @@ class UiRefinementSourcePinsTest {
         assertTrue(fmScreen.contains("onOpenLinux = { viewModel.openLinuxPlace(it) }"))
         // The overview is gated by explicit state, not by `currentPath == "/"`.
         assertFalse(fmScreen.contains("val atRoot = currentPath == \"/\""))
+    }
+
+    @Test
+    fun installSheetCancelIsWiredToTheCoordinatorAndNeverLies() {
+        val policy = src("ui/screens/workspace/AppStatePolicy.kt")
+        assertTrue(policy.contains("fun canCancel("))
+        // The sheet must call the real coordinator path, not just dismiss.
+        assertTrue(
+            launcher.contains("onCancelJob = { launcherViewModel.cancelJob(installRow.app) }")
+        )
+        assertTrue(launcher.contains("AppStatePolicy.canCancel(appState)"))
+        // Labels are state-dependent: Cancel install only when safe, Close otherwise.
+        assertTrue(launcher.contains("R.string.launcher_sheet_cancel_install"))
+        assertTrue(launcher.contains("R.string.common_close"))
+        // Once output exists, the sheet says the install continues — never "cancel".
+        assertTrue(launcher.contains("R.string.launcher_sheet_continues"))
     }
 }

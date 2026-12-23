@@ -26,6 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.fem.linexa.R
 import com.fem.linexa.ui.components.haven.HChevron
@@ -44,13 +47,13 @@ import com.fem.linexa.ui.theme.haven.HavenType
  * panel slides open in place beneath the row, indented to 72dp like the
  * concept's `padding:18px 20px 20px 72px`.
  *
- * §1.109: a feature whose guest-side half can be *in progress* or can *fail*
+ * a feature whose guest-side half can be *in progress* or can *fail*
  * (the `ssh` toggle is the first) reports that through [statusText] /
  * [statusIsError] / [busy]. The switch deliberately stays interactive while
  * [busy] so a user can cancel a long install by flipping it back — the
  * supervisor reconciles to whatever the latest desired state is.
  *
- * UI/UX Phase 6: a feature whose backend takes a parameter also carries a
+ * UI/UX: a feature whose backend takes a parameter also carries a
  * [settingsContent] panel, revealed in place. Which features those are is not
  * decided here — the caller passes a panel only for an id in
  * `FeatureConfig.CONFIGURABLE_FEATURE_IDS`, so this component cannot become a
@@ -69,6 +72,18 @@ import com.fem.linexa.ui.theme.haven.HavenType
  * - [summaryText] renders whether or not the row is expanded, so the current
  *   configuration is legible without interacting at all.
  */
+/**
+ * One additional policy/status line beneath a feature's description.
+ * [tone] carries meaning to the renderer, never to a screen reader: the text
+ * itself is already a complete localized sentence.
+ */
+enum class FeatureDetailTone { NORMAL, GOOD, WARNING, ERROR }
+
+data class FeatureDetailLine(
+    val text: String,
+    val tone: FeatureDetailTone = FeatureDetailTone.NORMAL
+)
+
 @Composable
 fun FeatureItem(
     @DrawableRes iconRes: Int,
@@ -80,7 +95,17 @@ fun FeatureItem(
     statusText: String? = null,
     statusIsError: Boolean = false,
     busy: Boolean = false,
+    /**
+     * False for a feature this build cannot provide (GPU without the VirGL
+     * binaries): the row still explains why, but the switch cannot be moved
+     * into a position the backend would silently ignore.
+     */
+    toggleEnabled: Boolean = true,
     summaryText: String? = null,
+    /** typed policy/permission lines, always visible. */
+    detailLines: List<FeatureDetailLine> = emptyList(),
+    /** a screen-reader summary of the row's combined state. */
+    stateDescription: String? = null,
     expanded: Boolean = false,
     onExpandedChange: ((Boolean) -> Unit)? = null,
     settingsContent: (@Composable () -> Unit)? = null
@@ -93,7 +118,14 @@ fun FeatureItem(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = HavenDim.rowMin)
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .then(
+                    if (stateDescription != null) {
+                        Modifier.semantics { this.stateDescription = stateDescription }
+                    } else {
+                        Modifier
+                    }
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(14.dp)
         ) {
@@ -111,7 +143,7 @@ fun FeatureItem(
                     color = h.text2,
                     modifier = Modifier.padding(top = 3.dp)
                 )
-                // §1.109: the guest-side condition of this feature, when it
+                // the guest-side condition of this feature, when it
                 // has one (sshd installing/starting/listening/failed).
                 if (statusText != null) {
                     Text(
@@ -121,13 +153,28 @@ fun FeatureItem(
                         modifier = Modifier.padding(top = 3.dp)
                     )
                 }
-                // Phase 6: the current configuration, always visible so the
+                // the current configuration, always visible so the
                 // panel does not have to be opened to see what is set.
                 if (summaryText != null) {
                     Text(
                         text = summaryText,
                         style = HavenType.desc,
                         color = h.text2,
+                        modifier = Modifier.padding(top = 3.dp)
+                    )
+                }
+                // profile default / explicit override / Android
+                // permission / effective state, in the same controlled row.
+                detailLines.forEach { line ->
+                    Text(
+                        text = line.text,
+                        style = HavenType.desc,
+                        color = when (line.tone) {
+                            FeatureDetailTone.NORMAL -> h.text2
+                            FeatureDetailTone.GOOD -> h.primary
+                            FeatureDetailTone.WARNING -> h.amber
+                            FeatureDetailTone.ERROR -> h.red
+                        },
                         modifier = Modifier.padding(top = 3.dp)
                     )
                 }
@@ -140,8 +187,20 @@ fun FeatureItem(
 
             // The toggle ends the main line — the primary action stands alone,
             // with the configure affordance on its own row below (UI/UX
-            // Phase 6; the old tog+chev squeeze is gone).
-            HToggle(checked = checked, onCheckedChange = onCheckedChange)
+            // ; the old tog+chev squeeze is gone).
+            // The switch is the focus target TalkBack lands on, so it must
+            // carry the row's name and typed state itself; the Row's
+            // stateDescription is not announced for a non-focusable container.
+            val toggleStateDescription = stateDescription
+            HToggle(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = toggleEnabled,
+                modifier = Modifier.semantics {
+                    contentDescription = title
+                    toggleStateDescription?.let { this.stateDescription = it }
+                }
+            )
         }
 
         // Secondary configuration row — only for features with a real panel.

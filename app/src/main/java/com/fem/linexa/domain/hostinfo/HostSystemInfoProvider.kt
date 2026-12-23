@@ -24,7 +24,7 @@ package com.fem.linexa.domain.hostinfo
  *   flags ([HostInfoAvailability.ERROR]) on a complete snapshot. A host-info
  *   failure must degrade a UI panel, never crash a session launch.
  *
- * Convenience accessors (`getCpuInfo()`…) exist because §13's API sketch
+ * Convenience accessors (`getCpuInfo`…) exist because 's API sketch
  * names them; each returns ONLY that category's model after refreshing just
  * that category when stale.
  */
@@ -52,7 +52,7 @@ interface HostSystemInfoProvider {
      * been collected); every other category rides the cache.
      *
      * This exists because a *polling* caller must never be able to defeat the
-     * TTL cache — `LINEXA-PERF-001` was exactly that: the runtime overlay
+     * TTL cache — `` was exactly that: the runtime overlay
      * ticker used [snapshotOf] every two seconds and therefore re-ran a full
      * host collection (identity strings, sysfs sweeps, volume enumeration)
      * on every tick no matter how fresh the cache was.

@@ -1,6 +1,7 @@
 package com.fem.linexa.domain.packagemanager
 
 import com.fem.linexa.domain.runtime.CommandExecutor
+import com.fem.linexa.domain.runtime.CommandOutcome
 import com.fem.linexa.domain.runtime.CommandResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -11,9 +12,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * §1.92 — openSUSE/SUSE provider, backed by zypper.
+ * openSUSE/SUSE provider, backed by zypper.
  *
- * §1.146 — rebuilt against real zypper (openSUSE Leap 16.0 arm64, zypper
+ * rebuilt against real zypper (openSUSE Leap 16.0 arm64, zypper
  * 1.14.98) after several of the original assumptions were verified wrong:
  *
  * - Installed: `zypper packages --installed-only` prints its table on
@@ -117,7 +118,7 @@ class ZypperProvider @Inject constructor() : PackageProvider {
     // ── helpers ─────────────────────────────────────────────────────────────
 
     /**
-     * §1.147 — attach the two per-package UI facts zypper reports separately.
+     * attach the two per-package UI facts zypper reports separately.
      *
      * - Updates come from `zypper list-updates`, zypper's own answer to "what
      *   would `zypper update` change". Exit 106 (unreachable repository) still
@@ -192,10 +193,14 @@ class ZypperProvider @Inject constructor() : PackageProvider {
         val result = runtimeBinder.execCommandStreaming(workspaceId, command) { line ->
             trySend(OperationEvent.Progress(line))
         }
-        if (result.exitCode == 0) {
-            send(OperationEvent.Success(result.output))
-        } else {
-            send(OperationEvent.Failure(messageFor(result, operation), result.output))
+        when (result.outcome) {
+            CommandOutcome.CANCELLED -> send(OperationEvent.Cancelled(result.output))
+            CommandOutcome.TIMED_OUT -> send(OperationEvent.TimedOut(result.output))
+            CommandOutcome.COMPLETED -> if (result.exitCode == 0) {
+                send(OperationEvent.Success(result.output))
+            } else {
+                send(OperationEvent.Failure(messageFor(result, operation), result.output))
+            }
         }
         close()
     }.flowOn(Dispatchers.IO)

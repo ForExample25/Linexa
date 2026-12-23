@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
  * The production [HostSystemInfoProvider]: composes the platform collectors
  * ([HostInfoSources]) behind a per-category TTL cache.
  *
- * ## Caching model (§13 of the host-info requirements)
+ * ## Caching model (of the host-info requirements)
  *
  * Each category owns one [Entry] `{model, status, collectedAt}`. `snapshot()`
  * checks every category against its [HostInfoRefreshPolicy] TTL and
@@ -70,7 +70,8 @@ class AndroidHostSystemInfoProvider(
         @Volatile var collector: () -> Any?,
         @Volatile var status: HostInfoAvailability = HostInfoAvailability.UNAVAILABLE,
         @Volatile var collectedAtMs: Long = 0L,
-        @Volatile var everSucceeded: Boolean = false
+        @Volatile var everSucceeded: Boolean = false,
+        @Volatile var generation: Long = 0L
     ) {
         fun isExpired(nowMs: Long): Boolean =
             nowMs - collectedAtMs >= policy.ttlMillis || collectedAtMs == 0L
@@ -80,6 +81,9 @@ class AndroidHostSystemInfoProvider(
             nowMs - collectedAtMs >= HostInfoRefreshPolicy.MIN_FORCED_REFRESH_MS
 
         fun invalidate() {
+            // Bumping the generation also discards a collection that was in
+            // flight outside entryLock when invalidateAll() arrived.
+            generation++
             collectedAtMs = 0L
             // Values intentionally kept: next read re-collects; meanwhile an
             // old but honest model beats a blank UI flash.
@@ -196,8 +200,10 @@ class AndroidHostSystemInfoProvider(
         force: Boolean,
         honourTtlForRequired: Boolean = false
     ) {
+        val entry: Entry
+        val generation: Long
         synchronized(entryLock) {
-            val entry = entries[category] ?: return
+            entry = entries[category] ?: return
             val nowMs = wallClockMs()
             // Three orthogonal reasons to pay for a collection:
             //  - force: caller demanded fresh data (rate-guarded);
@@ -212,16 +218,41 @@ class AndroidHostSystemInfoProvider(
                 else -> category in required
             }
             if (!shouldCollect) return
-            try {
-                entry.value = entry.collector.invoke()
-                entry.status = HostInfoAvailability.AVAILABLE
-                entry.everSucceeded = true
-                entry.collectedAtMs = wallClockMs()
-            } catch (t: Throwable) {
-                Logger.e(TAG, "host-info category $category failed to collect: ${t.javaClass.simpleName}: ${t.message}")
-                // Last-known-good stays; stamp untouched → visible staleness.
-                if (!entry.everSucceeded) entry.status = HostInfoAvailability.ERROR
+            generation = entry.generation
+        }
+        // Run the collector (file/binder/sysfs I/O, first GPU/EGL probe) OUTSIDE
+        // entryLock so a slow category cannot block every other snapshot
+        // consumer. refreshMutex still serializes refresh cycles; invalidateAll
+        // is handled by the generation guard below.
+        val value = try {
+            Result.success(entry.collector.invoke())
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+        synchronized(entryLock) {
+            if (entry.generation != generation) {
+                // invalidateAll() landed while we were collecting: keep the
+                // cache invalid so the next call re-collects rather than
+                // reviving a pre-invalidation value.
+                return
             }
+            value.fold(
+                onSuccess = { collected ->
+                    entry.value = collected
+                    entry.status = HostInfoAvailability.AVAILABLE
+                    entry.everSucceeded = true
+                    entry.collectedAtMs = wallClockMs()
+                },
+                onFailure = { t ->
+                    Logger.e(
+                        TAG,
+                        "host-info category $category failed to collect: " +
+                            "${t.javaClass.simpleName}: ${t.message}"
+                    )
+                    // Last-known-good stays; stamp untouched → visible staleness.
+                    if (!entry.everSucceeded) entry.status = HostInfoAvailability.ERROR
+                }
+            )
         }
     }
 

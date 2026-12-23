@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * §1.142 — the single owner of the Workspace-runtime wake lock (§1.100(5)).
+ * the single owner of the Workspace-runtime wake lock ((5)).
  *
  * ### What it protects
  *
@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
  * ### Why it cannot be tied to the session's lifetime
  *
  * The obvious design — hold while `RuntimeState.Running` — is the one this record
- * refuses. §1.100 makes workspace lifetime a *manual* enter/leave decision, so a
+ * refuses. makes workspace lifetime a *manual* enter/leave decision, so a
  * user who leaves a workspace entered has an indefinite hold, which is precisely
  * "an indefinite battery drain" restated. The lock is therefore bounded by its own
  * clock ([WakeLockPolicy.MAX_HOLD_MS]) and is *additionally* released by every
@@ -42,7 +42,7 @@ import kotlinx.coroutines.launch
  * 3. **The workspace stops.** [releaseFor] is called from the runtime teardown, so
  *    stopping/leaving/deleting a workspace cannot leave its lock behind.
  * 4. **Another workspace takes it.** [WakeLockPolicy.Decision.Replace] — there is
- *    never a second holder (§3.2: one workspace runs at a time, so a second holder
+ *  never a second holder (one workspace runs at a time, so a second holder
  *    could only be a leak).
  * 5. **The service dies.** [releaseAll] from `RuntimeService.onDestroy`.
  * 6. **The acquire itself fails.** A platform refusal leaves no hold recorded, so
@@ -53,12 +53,12 @@ import kotlinx.coroutines.launch
  * The expiry coroutine can outlive the hold it was armed for (a release, then a
  * re-arm, all inside one `MAX_HOLD_MS` window). It therefore captures a
  * generation, bumped on every acquire and every release, and does nothing unless
- * it is still current — the same technique §P0 used for the stale launch
+ * it is still current — the same technique used for the stale launch
  * coroutine, and for the same reason: a stale timer that fired blind would drop a
  * hold the user had just re-taken.
  *
  * Every method is synchronous and non-suspending: the release paths include
- * `Service.onDestroy`, which cannot wait on a coroutine (§1.20's `runBlocking`
+ * `Service.onDestroy`, which cannot wait on a coroutine ('s `runBlocking`
  * teardown exists for precisely that reason).
  */
 class WorkspaceWakeLockManager(
@@ -114,8 +114,8 @@ class WorkspaceWakeLockManager(
      *
      * Scoped to the workspace rather than releasing unconditionally so a teardown
      * of workspace A cannot silently drop a lock the user just took for B. In
-     * practice §3.2 makes that impossible, but a teardown that quietly reached
-     * past its own workspace would be exactly the kind of cross-talk §1.98/§1.100
+     * practice makes that impossible, but a teardown that quietly reached
+     * past its own workspace would be exactly the kind of cross-talk
      * spent two records removing.
      */
     fun releaseFor(workspaceId: String) {
@@ -203,7 +203,7 @@ class WorkspaceWakeLockManager(
 }
 
 /**
- * §1.142 — a live wake-lock hold: who took it and when.
+ * a live wake-lock hold: who took it and when.
  *
  * The acquisition instant is the value that matters: the ceiling is computed from
  * it ([WakeLockPolicy.expiryAtMs]) rather than tracked as a countdown, so a

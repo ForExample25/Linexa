@@ -1,7 +1,7 @@
 package com.fem.linexa.service.runtime.features
 
 /**
- * §1.111 — a recording [GuestNotificationBridge] for the JVM tests.
+ * a recording [GuestNotificationBridge] for the JVM tests.
  *
  * Lives next to [RecordingGuestFeatureHost] for the same reason: it fakes a
  * *seam* of the feature layer (the Android posting half), so the spool → parse →

@@ -3,12 +3,12 @@ package com.fem.linexa.service.rootfs.profile
 import com.fem.linexa.service.installer.RootFsProbe
 
 /**
- * §1.146 — a declarative description of how one distribution's rootfs
+ * a declarative description of how one distribution's rootfs
  * archives identify themselves and what installing one requires.
  *
  * ## Why profiles instead of `when (distro)`
  *
- * Before §1.146 the knowledge "how do I recognize Alpine" lived as literals
+ * Before the knowledge "how do I recognize Alpine" lived as literals
  * inside the scan loop, "what package manager does Alpine use" lived in
  * `PackageManagerDetector`, and "does Alpine need a /tmp" lived in a comment
  * in `GuestRootfsInitializer`. Adding a distribution meant touching every one
@@ -71,7 +71,7 @@ data class RootFsProfile(
     val allIds: Set<String> get() = aliases + id
 }
 
-/** §1.146 — where a resolved profile came from. Drives precedence. */
+/** where a resolved profile came from. Drives precedence. */
 enum class RootFsProfileSource {
     /** Declared by the archive itself (`.linexa.yaml`). Highest precedence. */
     EMBEDDED,
@@ -88,7 +88,7 @@ enum class RootFsProfileSource {
 }
 
 /**
- * §1.146 — how an archive of this distribution is recognized.
+ * how an archive of this distribution is recognized.
  *
  * All paths are **guest-relative, normalized** ([com.fem.linexa.service.rootfs.ArchiveEntryPath]),
  * so a `./`-packed archive matches the same rules as a bare-packed one — the
@@ -119,9 +119,9 @@ data class DetectionRules(
 )
 
 /**
- * §1.146 — structural expectations of the *extracted* tree.
+ * structural expectations of the *extracted* tree.
  *
- * Exists because the pre-§1.146 post-extraction check hardcoded
+ * Exists because the pre- post-extraction check hardcoded
  * `listOf("bin", "etc", "lib", "usr", "var")` for every distribution. That
  * list is a Debian assumption dressed as a universal one, and a distribution
  * that legitimately lacks one of those directories would be rejected with
@@ -141,7 +141,7 @@ data class LayoutRules(
 )
 
 /**
- * §1.146 — the container shape of the file the user supplied.
+ * the container shape of the file the user supplied.
  *
  * Distinct from [com.fem.linexa.service.rootfs.RootFsArchiveFormat], which is
  * the *compression* (gz/xz/zst). This is what the decompressed tar *contains*.
@@ -160,7 +160,7 @@ enum class ArchiveKind {
 }
 
 /**
- * §1.146 — the closed set of setup actions a profile may request.
+ * the closed set of setup actions a profile may request.
  *
  * Deliberately an **enum, not a command string**. An embedded profile arrives
  * from an untrusted archive; if this were `List<String>` of shell commands,
@@ -187,7 +187,7 @@ enum class InstallStep {
     /**
      * Create `/dev/shm` with mode 1777 if absent
      * ([com.fem.linexa.service.installer.GuestRootfsInitializer.ensureGuestDevShm]).
-     * F-5 (2026-08-25 audit): the guest's `/dev` is the Android HOST's `/dev`
+     *  (2026-08-25 audit): the guest's `/dev` is the Android HOST's `/dev`
      * (PRoot bind), which has no `/dev/shm` — so `shm_open`-dependent software
      * (Chromium/Electron, Qt WebEngine, some postgres workloads) degraded or
      * failed. PRoot cannot mount tmpfs, but glibc's `shm_open` works file-backed
@@ -202,7 +202,7 @@ enum class InstallStep {
     /**
      * Create `/run` with mode 1777 if absent
      * ([com.fem.linexa.service.installer.GuestRootfsInitializer.ensureGuestRun]).
-     * R-5 (2026-08-26 runtime parity audit): the guest's per-session runtime
+     *  (2026-08-26 runtime parity audit): the guest's per-session runtime
      * surface. Debian/Ubuntu/Fedora userspace writes pid files, socket dirs,
      * XDG_RUNTIME_DIR, and utmp to `/run`; without a working `/run` anything
      * that expects `/run/user/$UID` or `/run/utmp` fails (dbus, sshd,
@@ -216,7 +216,7 @@ enum class InstallStep {
      * Write static snapshot files for `/proc/stat`, `/proc/uptime`,
      * `/proc/loadavg`, `/proc/version`, `/proc/vmstat`
      * ([com.fem.linexa.service.installer.GuestRootfsInitializer.ensureProcSnapshots]).
-     * R-6 (2026-08-26 runtime parity audit): Android's `untrusted_app`
+     *  (2026-08-26 runtime parity audit): Android's `untrusted_app`
      * SELinux domain + `hidepid=invisible` on `/proc` means the guest reads
      * `EACCES` on these files and `btop`/`top`/`vmstat`/`uptime` refuse to
      * start. The runtime binds the snapshot files over the Android-restricted
@@ -246,7 +246,7 @@ enum class InstallStep {
     /**
      * Install `/usr/local/bin/linexa-hostinfo` (0755)
      * ([com.fem.linexa.service.installer.GuestRootfsInitializer.ensureGuestHostInfo]).
-     * 2026-08-27 host-bridge expansion, Phase 15: the guest-side viewer over
+     * 2026-08-27 host-bridge expansion,: the guest-side viewer over
      * `/run/linexa/hostinfo.conf`. Idempotent byte-compare; permission set is
      * the contract (fixes the observed `-rw-------` helper class of bug).
      */
@@ -260,7 +260,7 @@ enum class InstallStep {
 }
 
 /**
- * §1.146 — guest-side defaults this distribution needs.
+ * guest-side defaults this distribution needs.
  *
  * @param loginShell absolute guest path of the preferred login shell, or null
  *   to let the runtime probe. Alpine's `/bin/sh` (busybox ash) is the case

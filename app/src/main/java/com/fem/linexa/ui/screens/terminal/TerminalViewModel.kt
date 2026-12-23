@@ -21,30 +21,30 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
- * ViewModel for one terminal screen (§1.4, §7.2 Phase 2, §1.97/W3).
+ * ViewModel for one terminal screen (,).
  *
- * §1.97/W3: this ViewModel is **terminal-specific** — it operates on
+ * this ViewModel is **terminal-specific** — it operates on
  * `(workspaceId, terminalId)`, not just the workspace. It resolves exactly
  * the requested terminal's [PtySession] and never silently falls back to
  * another terminal (in particular never to "T0"). The workspace's single
  * [RuntimeBinder] (owned by the graph-scoped
- * [com.fem.linexa.service.runtime.RuntimeViewModel], §1.2) is passed in via
+ * [com.fem.linexa.service.runtime.RuntimeViewModel],) is passed in via
  * [attachBinder]; this ViewModel never binds the service itself.
  *
- * **Lifecycle invariant (§11 matrix): a terminal SCREEN does not own the
+ * **Lifecycle invariant (matrix): a terminal SCREEN does not own the
  * terminal PROCESS.** [detachBinder] (and [onCleared]) only drop the UI-side
  * reference — they never call `closeTerminal`, so the pty/session stays
  * alive in [com.fem.linexa.service.runtime.WorkspaceTerminalManager] and a
  * later re-entry re-attaches to the same live session.
  *
  * State: [terminalState] mirrors the per-terminal process state
- * ([TerminalState], audit §9.2 — Starting/Running/Stopping/Stopped/Error);
+ * ([TerminalState], audit — Starting/Running/Stopping/Stopped/Error);
  * `null` means the requested terminal id does not currently exist in the
- * workspace (deterministic "unavailable" state, §11 matrix — never a crash,
+ * workspace (deterministic "unavailable" state, matrix — never a crash,
  * never a silent fallback). [ptySession] is the live pty for that exact
  * terminal while it is open.
  *
- * §1.59 hardening carried over: the observation job is restarted whenever a
+ *  hardening carried over: the observation job is restarted whenever a
  * *different* binder instance is attached (service reconnect yields a new
  * `RuntimeBinder`), and while the terminal is [TerminalState.Starting]/[Running]
  * but the pty lookup returns null (service-side ordering hiccup), a bounded
@@ -164,7 +164,7 @@ class TerminalViewModel @Inject constructor(
      * Drops the UI-side reference to the terminal. **Detach only** — the pty
      * and its [TerminalSession] stay alive in the manager; re-entry via
      * [attachBinder] re-resolves the same live session. Never calls
-     * `closeTerminal` (§11 matrix: screen lifecycle != process lifecycle).
+     * `closeTerminal` (matrix: screen lifecycle!= process lifecycle).
      */
     fun detachBinder() {
         workspaceId = null
@@ -263,7 +263,7 @@ class TerminalViewModel @Inject constructor(
         // Seed from output that arrived before this screen subscribed. Done
         // AFTER the collector is launched so an output in between is caught by
         // at least one of the two paths. `recentOutput` is the product-facing
-        // snapshot; `currentTranscript` stays diagnostics-only (§16.2).
+        // snapshot; `currentTranscript` stays diagnostics-only.
         val existing = runCatching { pty.recentOutput(1) }.getOrDefault("")
         if (existing.isNotEmpty()) {
             markFirstOutput(pty, watchdog)

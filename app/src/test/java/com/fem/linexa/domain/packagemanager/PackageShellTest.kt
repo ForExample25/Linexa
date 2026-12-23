@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.92 — JVM tests for the shell-safety guards.
+ * JVM tests for the shell-safety guards.
  *
  * A regression here is a security issue: every value these accept is
  * interpolated verbatim into a shell command inside a Linux workspace.

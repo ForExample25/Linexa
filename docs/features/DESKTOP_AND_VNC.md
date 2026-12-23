@@ -26,9 +26,10 @@ In scope:
 - Run modes: VNC and WebView
 - Backends for VNC mode: X11 and VNC
 - Desktop presets: XFCE, LXQt, Openbox
-- Embedded RFB 3.8 client: CopyRect, Raw, optional ZRLE, DesktopSize, VNC-Auth
+- Embedded RFB 3.8 client: CopyRect, Raw, optional ZRLE, optional RGB565,
+  DesktopSize, VNC-Auth, background update pause
 - VNC password provisioning and loopback binding
-- Geometry, DPI, input, and text entry
+- Geometry, DPI, smooth scaling (100/75/67), input, and text entry
 - Known limitations
 
 Out of scope:
@@ -136,6 +137,21 @@ launcher is probed and used for subsequent starts.
 Preset installation runs through the streaming exec path with the package
 operation budget and the per-workspace package queue.
 
+APT preset installs use explicit package lists per preset with
+`--no-install-recommends`, `-o Acquire::Languages=none` on both update and
+install, and `-o Dpkg::Options::=--force-unsafe-io` only for the one-shot
+initial install (never for upgrades or repeated installs). The package-size
+simulation (`apt-get -s install`) uses the same options and package order as
+the real install. Package names are declarative constants; live-device
+validation per distribution remains pending.
+
+XFCE starts run a query-first compositor guard before the session daemon
+starts: `xfconf-query` reads `xfwm4` / `/general/use_compositing`; only when
+the property does not exist yet (first launch) does Linexa create it as
+`false` (`-n -t bool -s false`). An existing user choice (`false` or `true`)
+is left untouched, and a missing `xfconf-query` or any failure is a silent
+no-op so it can never block desktop start.
+
 ---
 
 ## 6. RFB client
@@ -143,8 +159,11 @@ operation budget and the per-workspace package queue.
 `VncClient` implements RFB 3.8 with:
 
 - **Encodings:** CopyRect and Raw by default; ZRLE is available and offered
-  when the workspace opts in (`feature.desktop.vnc.zrle`). A server that sends
-  ZRLE unasked is still decoded, because the decoder is present.
+  when the workspace opts in (`feature.desktop.vnc.zrle`). RGB565
+  (`feature.desktop.vnc.rgb565`) requests 16-bit/depth-16 pixel format and
+  suppresses the ZRLE offer; a ZRLE rectangle arriving in an RGB565 session
+  fails loudly instead of desynchronizing. A server that sends ZRLE unasked
+  in a 32-bit session is still decoded, because the decoder is present.
 - **DesktopSize pseudo-encoding:** a guest resolution change updates the
   client framebuffer and viewer geometry for the rest of the session.
 - **VNC authentication:** when a password is configured, the client performs
@@ -153,10 +172,27 @@ operation budget and the per-workspace package queue.
   inflate output are bounded so a malicious or broken server cannot exhaust
   memory.
 
-The receive loop and pointer/key writes run on `Dispatchers.IO` from the
-start. `connect()` performs one explicit hop from the composition's Main
-scope. `disconnect()` is the only thing that stops the client's coroutines;
-`DesktopScreen` calls it from a `DisposableEffect`.
+The receive loop and handshake writes run on `Dispatchers.IO`. Keyboard,
+pointer and wheel writes are dispatched to a single-lane
+`Dispatchers.IO.limitedParallelism(1)` writer so a key release cannot
+overtake its press and a pointer move cannot overtake the click that
+produced it; write coalescing is not implemented. `connect()` performs one
+explicit hop from the composition's Main scope. `disconnect()` is the only
+thing that stops the client's coroutines; `DesktopScreen` calls it from a
+`DisposableEffect`.
+
+Raw rectangle payloads reuse a growable wire buffer (grown only for a larger
+rectangle and reset on disconnect), read exact lengths with a bounded
+length-aware helper, and decode in batches into the shared framebuffer.
+`VncViewer` streams frames directly into `VncSurfaceView.submitFrame` without
+making the frame composition state; only the distinct boolean "has frame" is
+collected for the viewer chrome.
+
+`DesktopScreen` observes the host lifecycle: `ON_STOP` pauses framebuffer
+update requests while keeping the socket and server connected, and `ON_START`
+resumes and sends one update request unless one is already outstanding. The
+default geometry remains 1:1 and the default pixel format remains 32-bit
+ARGB_8888.
 
 Dirty-region uploads are tracked per published generation. An acknowledgement
 retires every generation it covers, so a late acknowledgement cannot leave a
@@ -213,6 +249,15 @@ or 1080p) can be selected for performance or legibility. DPI is scaled from the
 device density and framebuffer size so guest fonts render at a sensible
 physical size.
 
+**Smooth mode.** `DesktopScale` (persisted as `feature.desktop.scale`)
+uniformly scales the chosen geometry to 100%, 75% or 67% while preserving its
+aspect ratio and even-dimension rounding. `dpiFor` applies the same ratio so
+text keeps its physical size. The default is 100% (1:1). The optional
+**16-bit color (RGB565)** setting (`feature.desktop.vnc.rgb565`) requests
+16-bit pixels and uses RGB565 bitmaps, halving wire payload and bitmap memory
+at a small color-accuracy cost; it is off by default. Both settings take
+effect on the next desktop start.
+
 The framebuffer geometry is fixed when Xvnc starts. A guest-side resolution
 change announced through DesktopSize is followed by the client, but there is
 no client-driven resize request.
@@ -224,6 +269,9 @@ Input handling supports:
 - Gestures for scroll/wheel
 - Hardware and on-screen keyboard input, including composed text
 - Pinch-to-zoom of the viewer
+
+Pointer, key and wheel writes share the serialized IO writer lane described
+in section 6.
 
 ---
 
@@ -250,6 +298,24 @@ Input handling supports:
 - **WebView content is user-supplied.** The app restricts the origin and
   disables file access, but the guest web server's own authentication and
   behavior are outside Linexa's control.
+- **Device verification of XFCE/VNC teardown is pending.** The validation
+  device had no `Xvnc`, `xfce4-session`, `sshd` or `tmux` binary in any rootfs
+  and no network, so the `stopAllDaemons`/`killTmuxServer` path could not be
+  exercised. Close/Stop without a desktop was verified on device (zero owned
+  processes and zero zombies). To close this gap, install the desktop packages
+  in the target rootfs, start the desktop, stop the workspace, and check
+  `ps`/`/proc` for `Xvnc`/`xfce`/`sshd`.
+- **Desktop optimization behavior is JVM/source-verified only.** Smooth
+  scaling, RGB565, background pause/resume, the first-run XFCE compositor
+  guard, lightweight APT preset installs, and the serialized writer lane have
+  JVM/source tests but no live-device XFCE/Xvnc/apt validation and no recorded
+  `VncRenderStats` or timing measurements.
+- **Deferred desktop optimizations.** Removing `PROOT_NO_SECCOMP=1` for
+  privileged launches requires on-device measurement and a reproducer;
+  Baseline Profiles are blocked by dependency-verification metadata and the
+  offline module cache; GPU VirGL is not bundled (required
+  `virgl_test_server`, `libvirglrenderer` and `libepoxy` native libraries are
+  absent); `-rfbunixpath` and VNC input coalescing are not implemented.
 
 ---
 

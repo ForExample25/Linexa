@@ -7,9 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.118 — the declared-`linexa.desktop` half of [DesktopSessionProvisioner].
+ * the declared-`linexa.desktop` half of [DesktopSessionProvisioner].
  *
- * The §1.114 tests above cover the no-declaration behaviour and must keep
+ * The tests above cover the no-declaration behaviour and must keep
  * passing unchanged; these cover the two things a declaration is allowed to do
  * (reorder candidates, add one the built-in list doesn't know) and, more
  * importantly, the two it is **not**: override what the guest actually has, or
@@ -155,7 +155,7 @@ class DesktopSessionProvisionerDeclaredTest {
 
     @Test
     fun aWhitespaceBearingDeclaredSessionIsNeverInterpolated() {
-        // Validation rejects this upstream (§1.14); the command builder
+        // Validation rejects this upstream; the command builder
         // re-checks because it is where the value enters a command string.
         val command = DesktopSessionProvisioner.detectSessionCommand("evil; rm -rf /")
         assertFalse(command.contains("rm -rf"))

@@ -4,7 +4,7 @@ import java.io.File
 import java.io.IOException
 
 /**
- * §1.121 — the two-stage safety rule for a declared preview image, shared by
+ * the two-stage safety rule for a declared preview image, shared by
  * both metadata formats (`linexa.metadata.preview` and `.tiny.yaml`'s
  * `preview:`).
  *
@@ -37,7 +37,7 @@ import java.io.IOException
  *    value is already the narrow shape.
  *
  * **A failed check is "no preview", never an error.** The image is decoration:
- * the Home card's letter avatar/branded icon is the pre-§1.121 rendering and
+ * the Home card's letter avatar/branded icon is the pre- rendering and
  * remains a complete answer. Failing an install because a cosmetic field named
  * a bad path would reject an otherwise working rootfs over nothing, and
  * throwing at read time would break the Home list — so every rejection here

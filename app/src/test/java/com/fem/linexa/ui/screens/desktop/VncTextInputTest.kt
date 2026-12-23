@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * §1.125 — JVM tests for [VncTextInput] and [XKeysyms.unicodeKeysym].
+ * JVM tests for [VncTextInput] and [XKeysyms.unicodeKeysym].
  *
  * An IME cannot be driven from a JVM test, which is precisely why the conversion
  * from a committed `CharSequence` to a list of RFB keysyms was extracted as a pure

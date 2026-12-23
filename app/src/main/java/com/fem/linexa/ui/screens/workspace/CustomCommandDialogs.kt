@@ -1,18 +1,11 @@
 package com.fem.linexa.ui.screens.workspace
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,15 +14,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.fem.linexa.R
 import com.fem.linexa.domain.commands.CustomCommand
 import com.fem.linexa.domain.commands.CustomCommandInput
+import com.fem.linexa.ui.components.haven.HButton
+import com.fem.linexa.ui.components.haven.HDialog
+import com.fem.linexa.ui.components.haven.HField
+import com.fem.linexa.ui.components.haven.HTextButton
+import com.fem.linexa.ui.components.haven.HavenButtonSize
 
 /**
  * The Add / Edit form for a saved custom command — the feature's whole
@@ -80,104 +76,100 @@ fun CustomCommandFormDialog(
     val canConfirm = input != null
     val overLimit = command.isNotBlank() && command.trim().length > CustomCommand.MAX_COMMAND_CHARS
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    HDialog(
+        title = title,
+        onDismiss = onDismiss,
         modifier = modifier,
-        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text(stringResource(R.string.custom_command_name_label)) },
-                    placeholder = { Text(stringResource(R.string.custom_command_name_hint)) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Sentences,
-                        imeAction = ImeAction.Next
-                    ),
+        content = {
+            HField(
+                value = name,
+                onValueChange = { name = it },
+                label = stringResource(R.string.custom_command_name_label),
+                placeholder = stringResource(R.string.custom_command_name_hint),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Sentences,
+                    imeAction = ImeAction.Next
+                ),
+                focusRequester = focusRequester,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 16.dp)
+            )
+            HField(
+                value = command,
+                onValueChange = { command = it },
+                label = stringResource(R.string.custom_command_command_label),
+                placeholder = stringResource(R.string.custom_command_command_hint),
+                mono = true,
+                singleLine = true,
+                isError = overLimit,
+                supportingText = if (overLimit) {
+                    stringResource(R.string.custom_command_too_long)
+                } else {
+                    null
+                },
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = {
+                        if (canConfirm) {
+                            onSave(input!!.name, input.command)
+                            onDismiss()
+                        }
+                    }
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            )
+            if (onDelete != null || onRunOnce != null) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .focusRequester(focusRequester)
-                )
-                OutlinedTextField(
-                    value = command,
-                    onValueChange = { command = it },
-                    label = { Text(stringResource(R.string.custom_command_command_label)) },
-                    placeholder = { Text(stringResource(R.string.custom_command_command_hint)) },
-                    singleLine = true,
-                    isError = overLimit,
-                    supportingText = if (overLimit) {
-                        { Text(stringResource(R.string.custom_command_too_long)) }
-                    } else {
-                        null
-                    },
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            if (canConfirm) {
-                                onSave(input!!.name, input.command)
-                                onDismiss()
-                            }
-                        }
-                    ),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp)
-                )
-                if (onDelete != null || onRunOnce != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                    ) {
-                        if (onDelete != null) {
-                            TextButton(onClick = onDelete) {
-                                Text(
-                                    stringResource(R.string.common_delete),
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.weight(1f))
-                        if (onRunOnce != null) {
-                            TextButton(
-                                onClick = {
-                                    input?.let {
-                                        onRunOnce(it.command)
-                                        onDismiss()
-                                    }
-                                },
-                                enabled = input != null
-                            ) {
-                                Text(stringResource(R.string.custom_command_run_once))
-                            }
-                        }
+                        .padding(top = 6.dp)
+                ) {
+                    if (onDelete != null) {
+                        HTextButton(
+                            label = stringResource(R.string.common_delete),
+                            onClick = onDelete,
+                            danger = true
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    if (onRunOnce != null) {
+                        HTextButton(
+                            label = stringResource(R.string.custom_command_run_once),
+                            onClick = {
+                                input?.let {
+                                    onRunOnce(it.command)
+                                    onDismiss()
+                                }
+                            },
+                            enabled = input != null
+                        )
                     }
                 }
             }
         },
-        confirmButton = {
-            Button(
+        actions = {
+            HTextButton(
+                label = stringResource(R.string.common_cancel),
+                onClick = onDismiss
+            )
+            HButton(
+                label = confirmLabel,
                 onClick = {
                     if (canConfirm) {
                         onSave(input!!.name, input.command)
                         onDismiss()
                     }
                 },
-                enabled = canConfirm
-            ) {
-                Text(confirmLabel)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.common_cancel))
-            }
+                enabled = canConfirm,
+                size = HavenButtonSize.SMALL
+            )
         }
     )
 }

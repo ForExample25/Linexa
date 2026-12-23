@@ -12,12 +12,15 @@ import java.net.Socket
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
  * Network Configuration — applies a workspace's persisted network settings
- * to its *running* guest at every session start (§20 of the transformation
+ * to its *running* guest at every session start (of the transformation
  * spec: "boot-time/application-time network provisioning").
  *
  * ## Custom DNS is an explicit, optional feature (2026-08-29 redesign)
@@ -71,10 +74,10 @@ import kotlinx.coroutines.withContext
  *    Linexa-managed section ([HostsFileMerger] — marker-delimited,
  *    idempotent, user lines preserved), writes it back with root ownership
  *    parity with resolv.conf. Only entries Linexa previously wrote are ever
- *    removed (§21). This runs on EVERY start — including fully-default
+ *  removed. This runs on EVERY start — including fully-default
  *    workspaces — so loopback entries are re-established even after an
  *    image/config wipe (the old `isEffectivelyDefault` early-return skipped
- *    them, contradicting §21).
+ *  them, contradicting).
  * 3. **Package mirror** ([PackageMirrorMode.CUSTOM] only): applies the ([PackageMirrorMode.CUSTOM] only): applies the
  *    per-PM mirror switch ([PackageMirrorPlanner], distribution-aware with
  *    backup/restore). The PM is resolved through the SAME detection the
@@ -85,18 +88,18 @@ import kotlinx.coroutines.withContext
  *
  * Everything runs through [GuestFeatureHost] one-shot execs — the same
  * seam the other features use — and the whole provisioner is fail-open:
- * a DNS or mirror failure must never cost the user their session (§28:
+ * a DNS or mirror failure must never cost the user their session (
  * "preserve workspace runtime, expose diagnostic, allow retry"). The last
  * outcome is returned from [provisionOnStart] and kept in memory
- * ([lastResultFor]) for the workspace diagnostics surface (§29) and the
- * workspace health registry (§6 — Degraded health on failure).
+ * ([lastResultFor]) for the workspace diagnostics surface and the
+ * workspace health registry (— Degraded health on failure).
  */
 @Singleton
 class WorkspaceNetworkProvisioner @Inject constructor(
     private val workspaceRepository: WorkspaceRepository,
     private val guestHost: GuestFeatureHost,
     /**
-     * Transformation spec §19/§20: the host's live DNS servers for the
+     * Transformation spec: the host's live DNS servers for the
      * custom-DNS-DISABLED (default) path. Replaces every hardcoded resolver
      * literal Linexa used to seed.
      */
@@ -105,6 +108,19 @@ class WorkspaceNetworkProvisioner @Inject constructor(
 
     /** Per-workspace last provisioning outcome, for the diagnostics surface. */
     private val lastResults = java.util.concurrent.ConcurrentHashMap<String, ProvisionResult>()
+
+    /**
+     * Diagnostic reachability probes are fire-and-forget: they log whether a
+     * resolver answers TCP/53, but they must never sit on the workspace-start
+     * critical path (two unreachable servers used to add ~4 s before start
+     * returned). The scope is process-wide and only ever runs bounded probes.
+     */
+    private val diagnosticScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private fun scheduleReachabilityProbe(workspaceId: String, servers: List<String>) {
+        if (servers.isEmpty()) return
+        diagnosticScope.launch { probeReachability(workspaceId, servers) }
+    }
 
     /** The last known outcome for [workspaceId], or null before the first start. */
     fun lastResultFor(workspaceId: String): ProvisionResult? = lastResults[workspaceId]
@@ -171,7 +187,7 @@ class WorkspaceNetworkProvisioner @Inject constructor(
                     )
                     return Triple(false, null, DnsOutcome(ProvisionResult.DnsSource.SKIPPED))
                 }
-                probeReachability(workspaceId, settings.dnsServers)
+                scheduleReachabilityProbe(workspaceId, settings.dnsServers)
                 val body = settings.dnsServers.joinToString("\n") { "nameserver $it" }
                 val result = guestHost.execCommand(workspaceId, DnsResolvConfCommand.build(body))
                 if (result.exitCode != 0) {
@@ -207,7 +223,7 @@ class WorkspaceNetworkProvisioner @Inject constructor(
                     .filter { NetworkSettings.validateDnsServers(it) == null }
                     .distinct()
                 if (hostServers.isNotEmpty()) {
-                    probeReachability(workspaceId, hostServers)
+                    scheduleReachabilityProbe(workspaceId, hostServers)
                     val body = hostServers.joinToString("\n") { "nameserver $it" }
                     val result = guestHost.execCommand(workspaceId, DnsResolvConfCommand.build(body))
                     if (result.exitCode != 0) {
@@ -374,7 +390,7 @@ class WorkspaceNetworkProvisioner @Inject constructor(
         if (!NetworkSettings.validateMirrorUrl(url)) {
             return false to "mirror url rejected"
         }
-        // §B fix: the SAME probe + os-release tie-break the Package Manager
+        //  fix: the SAME probe + os-release tie-break the Package Manager
         // tab uses — the previous ad-hoc `which … | head -1` could mirror the
         // wrong manager on a multi-PM guest (e.g. apk present on a Debian).
         val which = guestHost.execCommand(workspaceId, PackageManagerDetector.PROBE_COMMAND)
@@ -412,7 +428,7 @@ class WorkspaceNetworkProvisioner @Inject constructor(
 
     /**
      * The outcome of one [provisionOnStart] run. All fields are
-     * observability facts for the workspace diagnostics surface (§29) —
+     * observability facts for the workspace diagnostics surface
      * "Network configured? DNS applied?" must be answerable without logcat.
      */
     data class ProvisionResult(
@@ -422,7 +438,7 @@ class WorkspaceNetworkProvisioner @Inject constructor(
         val hostsFailure: String? = null,
         val mirrorApplied: Boolean,
         val mirrorFailure: String? = null,
-        /** Where the DNS provisioning came from (§20 observability). */
+        /** Where the DNS provisioning came from (observability). */
         val dnsSource: DnsSource = DnsSource.SKIPPED,
         /**
          * The resolver list actually written this run (empty when nothing
@@ -504,6 +520,7 @@ object DnsResolvConfCommand {
         val safeBody = body.replace("'", "'\\''")
         return "rm -f /etc/resolv.conf && printf '%b' '$safeBody\n' > /etc/resolv.conf.linexa && " +
             "chown 0:0 /etc/resolv.conf.linexa 2>/dev/null; " +
+            "chmod 0644 /etc/resolv.conf.linexa 2>/dev/null; " +
             "mv -f /etc/resolv.conf.linexa /etc/resolv.conf && echo '# managed by Linexa' >> /etc/resolv.conf"
     }
 
@@ -523,14 +540,20 @@ object DnsResolvConfCommand {
      * as [build]; [content] comes from [HostsFileMerger] and is written
      * through a single-quoted heredoc-safe printf.
      *
-     * §B parity fix: `chown 0:0` now matches [build] — the hosts file is a
+     *  parity fix: `chown 0:0` now matches [build] — the hosts file is a
      * root-owned system file on every distribution, and a write that leaves
      * it with a different owner than resolv.conf is an inconsistent posture.
+     *
+     * the app process umask produced a 0600 file (the install
+     * baseline is 0644), so both writers now restore the world-readable mode
+     * explicitly. A root-only /etc/hosts breaks non-root guest readers on a
+     * real distro even though PRoot's fake root hides it on Android.
      */
     fun writeHostsCommand(content: String): String {
         val safe = content.replace("\\", "\\\\").replace("%", "%%").replace("'", "'\\''")
         return "rm -f /etc/hosts && printf '%b' '$safe' > /etc/hosts.linexa && " +
             "chown 0:0 /etc/hosts.linexa 2>/dev/null; " +
+            "chmod 0644 /etc/hosts.linexa 2>/dev/null; " +
             "mv -f /etc/hosts.linexa /etc/hosts"
     }
 }

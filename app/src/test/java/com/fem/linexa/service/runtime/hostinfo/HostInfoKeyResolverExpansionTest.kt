@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Phase 2/15 additions to the key contract: the configured/granted/online
+ * /15 additions to the key contract: the configured/granted/online
  * triad renders as DISTINCT keys (never merged), compact-range formatting
  * matches taskset conventions, and sanitized network exposure stays at
  * name-and-primary-address grain.
