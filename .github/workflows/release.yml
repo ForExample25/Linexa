@@ -25,8 +25,11 @@ on:
         type: boolean
         default: false
 
+# Least privilege by default: the build job only reads the repository and has
+# no write token; publishing to a GitHub Release is a separate job that
+# receives `contents: write` only when inputs.publish is true.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
@@ -37,25 +40,27 @@ jobs:
     name: Build signed APK and AAB
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
 
     steps:
       - name: Check out the tagged commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: Set up JDK 17 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
-          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
+          packages: "platform-tools platforms;android-36 build-tools;36.0.0"
 
       - name: Check signing secrets
         env:
@@ -148,11 +153,11 @@ jobs:
       - name: Verify the signed APK
         run: |
           set -euo pipefail
-          APKSIGNER="$ANDROID_HOME/build-tools/34.0.0/apksigner"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
           APK="app/build/outputs/apk/release/app-release.apk"
           test -f "$APK"
           "$APKSIGNER" verify --print-certs --verbose "$APK"
-          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -v 4 "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -P 16 -c -v 4 "$APK"
 
       - name: Write checksums
         run: |
@@ -164,7 +169,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linexa-${{ github.event.inputs.tag || github.ref_name }}
           if-no-files-found: error
@@ -175,19 +180,45 @@ jobs:
             app/build/outputs/mapping/release/mapping.txt
             SHA256SUMS
 
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/linexa-release.jks" local.properties
+          echo "Removed temporary signing material."
+
+  publish:
+    name: Publish GitHub Release
+    # Tag pushes build and verify the artifact but do not publish: the release
+    # is created deliberately through a manual dispatch with `publish: true`.
+    # An existing release is never modified or overwritten by this workflow.
+    needs: build
+    if: inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linexa-${{ github.event.inputs.tag || github.ref_name }}
+          path: release-assets
+
       - name: Publish to the GitHub Release
-        # Tag pushes build and verify the artifact but do not publish: the
-        # release is created deliberately through a manual dispatch with
-        # `publish: true`. An existing release is never modified or overwritten
-        # by this workflow.
-        if: inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job: tell gh which repository to publish to.
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/release/app-release.apk"
-          AAB="app/build/outputs/bundle/release/app-release.aab"
+          APK="release-assets/app-release.apk"
+          AAB="release-assets/app-release.aab"
+          SUMS="release-assets/SHA256SUMS"
+          test -s "$APK"
+          test -s "$AAB"
+          test -s "$SUMS"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "::error::Release $TAG already exists; refusing to overwrite it."
             exit 1
@@ -196,15 +227,9 @@ jobs:
           case "$TAG" in
             *-beta*|*-rc*|*-alpha*) prerelease_flag=(--prerelease) ;;
           esac
-          gh release create "$TAG" "$APK" "$AAB" "SHA256SUMS" \
+          gh release create "$TAG" "$APK" "$AAB" "$SUMS" \
             --title "Linexa $TAG" \
             --verify-tag \
             --generate-notes \
             "${prerelease_flag[@]}"
           echo "Published release assets for $TAG."
-
-      - name: Remove signing material
-        if: always()
-        run: |
-          rm -f "$RUNNER_TEMP/linexa-release.jks" local.properties
-          echo "Removed temporary signing material."

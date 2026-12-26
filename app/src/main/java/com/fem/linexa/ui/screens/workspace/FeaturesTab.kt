@@ -52,6 +52,8 @@ import com.fem.linexa.service.runtime.features.AudioFeatureState
 import com.fem.linexa.service.runtime.features.ClipboardBridgeProvisioner
 import com.fem.linexa.service.runtime.features.ClipboardFeatureState
 import com.fem.linexa.service.runtime.features.FeatureSettings
+import com.fem.linexa.service.runtime.features.MicBridgeProvisioner
+import com.fem.linexa.service.runtime.features.MicFeatureState
 import com.fem.linexa.service.runtime.features.NotificationFeatureState
 import com.fem.linexa.service.runtime.features.NotifySendProvisioner
 import com.fem.linexa.service.runtime.features.OpenUrlFeatureState
@@ -71,12 +73,18 @@ import com.fem.linexa.ui.components.haven.HSectionHeader
 import com.fem.linexa.ui.components.haven.HavenBadgeKind
 import com.fem.linexa.ui.components.haven.HavenButtonSize
 import com.fem.linexa.ui.components.haven.HavenButtonVariant
+import com.fem.linexa.ui.permissions.MicrophonePermissionUiState
 import com.fem.linexa.ui.permissions.NotificationPermissionUiState
+import com.fem.linexa.ui.permissions.canRequestMicrophonePermission
 import com.fem.linexa.ui.permissions.canRequestNotificationPermission
 import com.fem.linexa.ui.permissions.hostingActivity
+import com.fem.linexa.ui.permissions.microphonePermissionGranted
+import com.fem.linexa.ui.permissions.microphonePermissionUiState
 import com.fem.linexa.ui.permissions.notificationPermissionGranted
 import com.fem.linexa.ui.permissions.notificationPermissionUiState
+import com.fem.linexa.ui.permissions.openAppMicrophoneSettings
 import com.fem.linexa.ui.permissions.openAppNotificationSettings
+import com.fem.linexa.ui.permissions.rememberMicrophonePermissionLauncher
 import com.fem.linexa.ui.permissions.rememberNotificationPermissionLauncher
 import com.fem.linexa.ui.theme.Spacing
 import com.fem.linexa.ui.theme.haven.HavenDim
@@ -150,6 +158,7 @@ fun FeaturesTab(
     val notificationState by viewModel.notificationState.collectAsState()
     val clipboardState by viewModel.clipboardState.collectAsState()
     val audioState by viewModel.audioState.collectAsState()
+    val micState by viewModel.micState.collectAsState()
     val openUrlState by viewModel.openUrlState.collectAsState()
     // 2026-09-02 (guided desktop installer,): the guided install
     // state machine, rendered by the Desktop settings panel.
@@ -165,6 +174,9 @@ fun FeaturesTab(
         ?: false
     val audioToggled = toggles[AudioBridgeProvisioner.FEATURE_AUDIO]
         ?: features.firstOrNull { it.id == AudioBridgeProvisioner.FEATURE_AUDIO }?.enabledByDefault
+        ?: false
+    val micToggled = toggles[MicBridgeProvisioner.FEATURE_MIC]
+        ?: features.firstOrNull { it.id == MicBridgeProvisioner.FEATURE_MIC }?.enabledByDefault
         ?: false
     val openUrlToggled = toggles[XdgOpenProvisioner.FEATURE_OPEN_URL]
         ?: features.firstOrNull { it.id == XdgOpenProvisioner.FEATURE_OPEN_URL }?.enabledByDefault
@@ -210,6 +222,38 @@ fun FeaturesTab(
         onNotificationPermissionChanged()
     }
 
+    // Microphone permission: same platform-fact model as notifications, but
+    // requested only when the user turns Microphone on (or taps the explicit
+    // card action). The persisted toggle is NOT turned on before a grant, so
+    // the switch can never imply capture is active while Android denies it.
+    var microphonePermissionRequested by rememberSaveable { mutableStateOf(false) }
+    var pendingMicEnable by rememberSaveable { mutableStateOf(false) }
+    val microphoneGranted = remember(accessRefreshKey) {
+        microphonePermissionGranted(context)
+    }
+    val microphonePermission = microphonePermissionUiState(
+        granted = microphoneGranted,
+        requested = microphonePermissionRequested,
+        canAskAgain = remember(accessRefreshKey, microphonePermissionRequested) {
+            canRequestMicrophonePermission(context.hostingActivity())
+        }
+    )
+    val microphoneLauncher = rememberMicrophonePermissionLauncher { granted ->
+        val enableAfterGrant = pendingMicEnable
+        pendingMicEnable = false
+        microphonePermissionRequested = true
+        accessRefreshKey++
+        if (granted) {
+            if (enableAfterGrant && !micToggled) {
+                onToggleChange(MicBridgeProvisioner.FEATURE_MIC, true)
+            }
+            if (enableAfterGrant || micToggled) {
+                viewModel.setMicEnabled(true)
+            }
+        }
+        onNotificationPermissionChanged()
+    }
+
     val gpuFeature = features.firstOrNull { it.id == FEATURE_GPU }
     val gpuDisplay = GpuFeatureDisplay.resolve(
         enabled = toggles[FEATURE_GPU] ?: gpuFeature?.enabledByDefault ?: false,
@@ -222,7 +266,8 @@ fun FeaturesTab(
         featureToggles = toggles
     )
     val authorizationOverrides = mapOf(
-        WorkspaceCapability.NOTIFICATIONS_OUT to notificationPermission.toAuthorizationState()
+        WorkspaceCapability.NOTIFICATIONS_OUT to notificationPermission.toAuthorizationState(),
+        WorkspaceCapability.AUDIO_INPUT to microphonePermission.toAuthorizationState()
     )
     val runtimeSignals = mapOf(
         WorkspaceCapability.SSH_SERVER to when (sshState) {
@@ -246,6 +291,13 @@ fun FeaturesTab(
             is AudioFeatureState.Unsupported,
             is AudioFeatureState.Conflict -> CapabilityRuntimeSignal.DEGRADED
             is AudioFeatureState.Failed -> CapabilityRuntimeSignal.ERROR
+            else -> CapabilityRuntimeSignal.NONE
+        },
+        WorkspaceCapability.AUDIO_INPUT to when (micState) {
+            is MicFeatureState.Active -> CapabilityRuntimeSignal.RUNNING
+            is MicFeatureState.Unsupported,
+            is MicFeatureState.Conflict -> CapabilityRuntimeSignal.DEGRADED
+            is MicFeatureState.Failed -> CapabilityRuntimeSignal.ERROR
             else -> CapabilityRuntimeSignal.NONE
         },
         WorkspaceCapability.GPU_ACCELERATION to when (gpuDisplay.state) {
@@ -314,6 +366,10 @@ fun FeaturesTab(
                 viewModel.syncClipboardOnAttach(clipboardToggled, settings.selectedAliases)
                 // same for the audio bridge.
                 viewModel.syncAudioOnAttach(audioToggled)
+                // Microphone: default off, so an off toggle runs nothing; on
+                // reconciles and reports PermissionDenied without guest work
+                // when RECORD_AUDIO is missing.
+                viewModel.syncMicOnAttach(micToggled)
                 // same for the xdg-open shim.
                 viewModel.syncOpenUrlOnAttach(openUrlToggled)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -325,6 +381,18 @@ fun FeaturesTab(
                     e
                 )
             }
+        }
+    }
+
+    // Returning from system settings with a grant while the persisted toggle is
+    // already on: the supervisor had reported PermissionDenied (no guest work
+    // done), so converge now that capture is actually allowed.
+    LaunchedEffect(micToggled, microphonePermission, workspaceId, binder, micState) {
+        if (workspaceId != null && binder != null && micToggled &&
+            microphonePermission == MicrophonePermissionUiState.GRANTED &&
+            micState is MicFeatureState.PermissionDenied
+        ) {
+            viewModel.setMicEnabled(true)
         }
     }
 
@@ -375,6 +443,19 @@ fun FeaturesTab(
                 onOpenSettings = { openAppNotificationSettings(context) }
             )
         }
+        if (microphonePermission != MicrophonePermissionUiState.GRANTED &&
+            (micToggled || microphonePermissionRequested)
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+            MicrophonePermissionCard(
+                state = microphonePermission,
+                onGrant = {
+                    pendingMicEnable = false
+                    microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onOpenSettings = { openAppMicrophoneSettings(context) }
+            )
+        }
         if (accessDiagnostics.isNotEmpty() || launchDiagnostics.isNotEmpty()) {
             Spacer(modifier = Modifier.height(12.dp))
             DiagnosticsCard(
@@ -404,6 +485,7 @@ fun FeaturesTab(
                 val isNotifications = feature.id == NotifySendProvisioner.FEATURE_NOTIFICATIONS
                 val isClipboard = feature.id == ClipboardBridgeProvisioner.FEATURE_CLIPBOARD
                 val isAudio = feature.id == AudioBridgeProvisioner.FEATURE_AUDIO
+                val isMic = feature.id == MicBridgeProvisioner.FEATURE_MIC
                 val isOpenUrl = feature.id == XdgOpenProvisioner.FEATURE_OPEN_URL
                 val isGpu = feature.id == FEATURE_GPU
                 val gpuStatusIsError = gpuDisplay.state == GpuFeatureDisplay.State.DEGRADED ||
@@ -421,18 +503,38 @@ fun FeaturesTab(
                         row?.toggleChecked ?: (toggles[feature.id] ?: feature.enabledByDefault)
                     },
                     onCheckedChange = { enabled ->
-                        onToggleChange(feature.id, enabled)
-                        if (isSsh) viewModel.setSshEnabled(enabled, settings.sshPort)
-                        if (isNotifications) viewModel.setNotificationsEnabled(enabled)
-                        if (isClipboard) viewModel.setClipboardEnabled(enabled, settings.selectedAliases)
-                        if (isAudio) viewModel.setAudioEnabled(enabled)
-                        if (isOpenUrl) viewModel.setOpenUrlEnabled(enabled)
+                        if (isMic) {
+                            when {
+                                !enabled -> {
+                                    onToggleChange(feature.id, false)
+                                    viewModel.setMicEnabled(false)
+                                }
+                                microphonePermission == MicrophonePermissionUiState.GRANTED -> {
+                                    onToggleChange(feature.id, true)
+                                    viewModel.setMicEnabled(true)
+                                }
+                                microphonePermission == MicrophonePermissionUiState.NOT_GRANTED -> {
+                                    // Ask first; persist the toggle only after a grant.
+                                    pendingMicEnable = true
+                                    microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                                else -> openAppMicrophoneSettings(context)
+                            }
+                        } else {
+                            onToggleChange(feature.id, enabled)
+                            if (isSsh) viewModel.setSshEnabled(enabled, settings.sshPort)
+                            if (isNotifications) viewModel.setNotificationsEnabled(enabled)
+                            if (isClipboard) viewModel.setClipboardEnabled(enabled, settings.selectedAliases)
+                            if (isAudio) viewModel.setAudioEnabled(enabled)
+                            if (isOpenUrl) viewModel.setOpenUrlEnabled(enabled)
+                        }
                     },
                     statusText = when {
                         isSsh -> sshStatusText(sshState)
                         isNotifications -> notificationStatusText(notificationState)
                         isClipboard -> clipboardStatusText(clipboardState)
                         isAudio -> audioStatusText(audioState)
+                        isMic -> micStatusText(micState)
                         isOpenUrl -> openUrlStatusText(openUrlState)
                         isGpu -> when (gpuDisplay.state) {
                             GpuFeatureDisplay.State.ON ->
@@ -453,6 +555,8 @@ fun FeaturesTab(
                         (isNotifications && notificationState is NotificationFeatureState.Failed) ||
                         (isClipboard && clipboardState is ClipboardFeatureState.Failed) ||
                         (isAudio && audioState is AudioFeatureState.Failed) ||
+                        (isMic && (micState is MicFeatureState.Failed ||
+                            micState is MicFeatureState.PermissionDenied)) ||
                         (isGpu && gpuStatusIsError),
                     busy = isSsh && sshState.isInProgress(),
                     toggleEnabled = (row?.toggleVisible ?: true) &&
@@ -462,7 +566,8 @@ fun FeaturesTab(
                         capabilityDetailLines(
                             row = row,
                             legacy = effectiveResolution.isLegacy,
-                            permission = notificationPermission
+                            permission = notificationPermission,
+                            microphonePermission = microphonePermission
                         )
                     } else {
                         emptyList()
@@ -572,6 +677,13 @@ private fun NotificationPermissionUiState.toAuthorizationState(): AuthorizationS
         NotificationPermissionUiState.GRANTED -> AuthorizationState.GRANTED
         NotificationPermissionUiState.NOT_GRANTED -> AuthorizationState.NOT_GRANTED
         NotificationPermissionUiState.DENIED -> AuthorizationState.DENIED
+    }
+
+private fun MicrophonePermissionUiState.toAuthorizationState(): AuthorizationState =
+    when (this) {
+        MicrophonePermissionUiState.GRANTED -> AuthorizationState.GRANTED
+        MicrophonePermissionUiState.NOT_GRANTED -> AuthorizationState.NOT_GRANTED
+        MicrophonePermissionUiState.DENIED -> AuthorizationState.DENIED
     }
 
 // ── Permissions & Integrations cards ───────────────────────────────────────
@@ -720,6 +832,53 @@ private fun NotificationPermissionCard(
 }
 
 @Composable
+private fun MicrophonePermissionCard(
+    state: MicrophonePermissionUiState,
+    onGrant: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val h = HavenTheme.colors
+    HCard(tight = true) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = stringResource(R.string.workspace_permissions_microphone_permission_title),
+                style = HavenType.rowTitle,
+                color = h.text
+            )
+            Text(
+                text = stringResource(
+                    if (state == MicrophonePermissionUiState.DENIED) {
+                        R.string.workspace_permissions_microphone_permission_denied
+                    } else {
+                        R.string.workspace_permissions_microphone_permission_waiting
+                    }
+                ),
+                style = HavenType.desc,
+                color = h.text2,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            HButton(
+                label = stringResource(
+                    if (state == MicrophonePermissionUiState.DENIED) {
+                        R.string.workspace_permissions_open_microphone_settings
+                    } else {
+                        R.string.workspace_permissions_grant_microphone
+                    }
+                ),
+                onClick = if (state == MicrophonePermissionUiState.DENIED) {
+                    onOpenSettings
+                } else {
+                    onGrant
+                },
+                variant = HavenButtonVariant.SECONDARY,
+                size = HavenButtonSize.SMALL
+            )
+        }
+    }
+}
+
+@Composable
 private fun DiagnosticsCard(
     accessMessages: List<String>,
     launchDiagnostics: List<LaunchDiagnosticRef>
@@ -808,7 +967,8 @@ private fun CapabilityPolicyRow(
 private fun capabilityDetailLines(
     row: CapabilityRowModel,
     legacy: Boolean,
-    permission: NotificationPermissionUiState
+    permission: NotificationPermissionUiState,
+    microphonePermission: MicrophonePermissionUiState
 ): List<FeatureDetailLine> = buildList {
     if (legacy) {
         add(FeatureDetailLine(stringResource(R.string.workspace_permissions_legacy_row)))
@@ -842,7 +1002,24 @@ private fun capabilityDetailLines(
         }
     }
     if (row.capability == WorkspaceCapability.NOTIFICATIONS_OUT) {
-        add(FeatureDetailLine(androidPermissionText(row.androidAuthorization, permission)))
+        add(
+            FeatureDetailLine(
+                androidPermissionText(
+                    row.androidAuthorization,
+                    denied = permission == NotificationPermissionUiState.DENIED,
+                    notRequired = permission == NotificationPermissionUiState.NOT_REQUIRED
+                )
+            )
+        )
+    } else if (row.capability == WorkspaceCapability.AUDIO_INPUT) {
+        add(
+            FeatureDetailLine(
+                androidPermissionText(
+                    row.androidAuthorization,
+                    denied = microphonePermission == MicrophonePermissionUiState.DENIED
+                )
+            )
+        )
     }
     add(
         FeatureDetailLine(
@@ -890,15 +1067,12 @@ private fun platformDetailLines(
 @Composable
 private fun androidPermissionText(
     state: AuthorizationState,
-    permission: NotificationPermissionUiState
+    denied: Boolean = false,
+    notRequired: Boolean = false
 ): String {
     val value = when {
-        permission == NotificationPermissionUiState.DENIED -> stringResource(
-            R.string.workspace_permissions_android_denied
-        )
-        permission == NotificationPermissionUiState.NOT_REQUIRED -> stringResource(
-            R.string.workspace_permissions_android_not_required
-        )
+        denied -> stringResource(R.string.workspace_permissions_android_denied)
+        notRequired -> stringResource(R.string.workspace_permissions_android_not_required)
         state == AuthorizationState.GRANTED -> stringResource(
             R.string.workspace_permissions_android_granted
         )
@@ -1141,6 +1315,29 @@ private fun audioStatusText(state: AudioFeatureState): String? = when (state) {
             stringResource(R.string.feature_audio_active_via, state.mechanisms.joinToString(", "))
         }
     is AudioFeatureState.Failed -> state.reason
+}
+
+/**
+ * Microphone: the status line mirrors the audio-output row — `Active` names
+ * the routes actually wired, `Unsupported` is the device refusing capture,
+ * `Conflict` is the workspace's own ALSA setup being left alone, and the
+ * permission state is called out explicitly instead of looking like a failure.
+ */
+@Composable
+private fun micStatusText(state: MicFeatureState): String? = when (state) {
+    is MicFeatureState.Disabled -> null
+    is MicFeatureState.Unavailable -> stringResource(R.string.feature_mic_unavailable)
+    is MicFeatureState.PermissionDenied ->
+        stringResource(R.string.feature_mic_permission_denied)
+    is MicFeatureState.Unsupported -> stringResource(R.string.feature_mic_unsupported)
+    is MicFeatureState.Conflict -> stringResource(R.string.feature_mic_conflict)
+    is MicFeatureState.Active ->
+        if (state.mechanisms.isEmpty()) {
+            stringResource(R.string.feature_mic_active)
+        } else {
+            stringResource(R.string.feature_mic_active_via, state.mechanisms.joinToString(", "))
+        }
+    is MicFeatureState.Failed -> state.reason
 }
 
 /**

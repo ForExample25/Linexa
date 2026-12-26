@@ -176,6 +176,7 @@ fun AppLauncherSegment(
     val launchStates by launcherViewModel.launchStates.collectAsState()
     val launchedTerminal by launcherViewModel.launchedTerminal.collectAsState()
     val rootShellState by launcherViewModel.rootShellState.collectAsState()
+    val normalShellState by launcherViewModel.normalShellState.collectAsState()
     val installStates by installTracker.states.collectAsState()
     val probing by installTracker.probing.collectAsState()
     val pins by pinsViewModel.pins.collectAsState()
@@ -218,9 +219,12 @@ fun AppLauncherSegment(
     // Open + focus the terminal an app launch opened. Root shell is opened
     // from the terminal's Recent Sessions menu instead; that surface
     // owns its own focus, so this effect must never consume or re-select it.
-    LaunchedEffect(launchedTerminal, rootShellState) {
+    LaunchedEffect(launchedTerminal, rootShellState, normalShellState) {
         val terminalId = launchedTerminal ?: return@LaunchedEffect
         if ((rootShellState as? AppLaunchState.Launched)?.terminalId == terminalId) {
+            return@LaunchedEffect
+        }
+        if ((normalShellState as? AppLaunchState.Launched)?.terminalId == terminalId) {
             return@LaunchedEffect
         }
         launcherViewModel.consumeLaunchedTerminal()

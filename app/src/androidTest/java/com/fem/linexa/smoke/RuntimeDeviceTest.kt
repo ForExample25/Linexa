@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.fem.linexa.domain.runtime.RuntimeState
 import com.fem.linexa.service.importservice.ImportService
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.RuntimeService
@@ -18,6 +19,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -55,6 +57,18 @@ class RuntimeDeviceTest {
         val workspaceId = fixture!!.name
 
         val binder = bindRuntime()
+        val initiallyRunning = binder.getState(workspaceId) is RuntimeState.Running
+        if (!initiallyRunning) {
+            context.startService(RuntimeService.startIntent(context, workspaceId))
+            withTimeout(90_000) {
+                while (binder.getState(workspaceId) !is RuntimeState.Running) {
+                    if (binder.getState(workspaceId) is RuntimeState.Error) {
+                        error("workspace $workspaceId failed to start: ${binder.getState(workspaceId)}")
+                    }
+                    delay(100)
+                }
+            }
+        }
         var terminalId: String? = null
         try {
             withTimeout(90_000) {
@@ -77,6 +91,12 @@ class RuntimeDeviceTest {
         } finally {
             terminalId?.let { id ->
                 runCatching { withTimeout(30_000) { binder.closeTerminal(workspaceId, id) } }
+            }
+            if (!initiallyRunning) {
+                context.startService(RuntimeService.stopIntent(context, workspaceId))
+                withTimeoutOrNull(30_000) {
+                    while (binder.getState(workspaceId) !is RuntimeState.Stopped) delay(100)
+                }
             }
             context.unbindService(connection)
         }

@@ -26,6 +26,7 @@ class WorkspaceAccessResolverTest {
         assertEquals(
             mapOf(
                 "audio" to true,
+                "mic" to false,
                 "clipboard" to true,
                 "notifications" to true,
                 "open-url" to true,
@@ -41,6 +42,11 @@ class WorkspaceAccessResolverTest {
             result.effectiveToggles.keys
         )
         assertEquals(EffectiveCapabilityState.ENABLED, result.effectiveFor(WorkspaceCapability.AUDIO_OUTPUT))
+        assertEquals(
+            "Microphone is implemented but off by default",
+            EffectiveCapabilityState.DISABLED_BY_DEFAULT,
+            result.effectiveFor(WorkspaceCapability.AUDIO_INPUT)
+        )
         assertEquals(EffectiveCapabilityState.ENABLED, result.effectiveFor(WorkspaceCapability.CLIPBOARD))
         assertEquals(EffectiveCapabilityState.ENABLED, result.effectiveFor(WorkspaceCapability.NOTIFICATIONS_OUT))
         assertEquals(EffectiveCapabilityState.ENABLED, result.effectiveFor(WorkspaceCapability.SHARED_STORAGE))
@@ -59,7 +65,7 @@ class WorkspaceAccessResolverTest {
     }
 
     @Test
-    fun restrictedDefaultsTurnAllSixToggleBackedIntegrationsOff() {
+    fun restrictedDefaultsTurnAllToggleBackedIntegrationsOff() {
         val result = AccessFixtures.resolve(WorkspaceAccessProfile.RESTRICTED)
 
         AccessFixtures.toggleFeatureIds
@@ -76,23 +82,19 @@ class WorkspaceAccessResolverTest {
     }
 
     @Test
-    fun extendedUsesTheSameImplementedDefaultsAsRecommended() {
+    fun everyProfileUsesTheSameImplementedDefaultsIncludingRootEmulation() {
         val recommended = AccessFixtures.resolve(WorkspaceAccessProfile.RECOMMENDED)
         val extended = AccessFixtures.resolve(WorkspaceAccessProfile.EXTENDED)
 
         assertEquals(recommended.effectiveToggles, extended.effectiveToggles)
-        // Toggle-backed capabilities keep identical defaults; root emulation
-        // is the one intentional profile-policy difference between the two.
+        // Root-first: guest root emulation is the default terminal identity in
+        // every profile; profiles differ only in the optional bind policy now.
         assertEquals(
-            recommended.decisions
-                .filterKeys { it != WorkspaceCapability.ROOT_EMULATION }
-                .mapValues { it.value.effectiveIntent },
-            extended.decisions
-                .filterKeys { it != WorkspaceCapability.ROOT_EMULATION }
-                .mapValues { it.value.effectiveIntent }
+            recommended.decisions.mapValues { it.value.effectiveIntent },
+            extended.decisions.mapValues { it.value.effectiveIntent }
         )
         assertEquals(
-            EffectiveCapabilityState.DENIED_BY_PROFILE,
+            EffectiveCapabilityState.ENABLED,
             recommended.effectiveFor(WorkspaceCapability.ROOT_EMULATION)
         )
         assertEquals(
@@ -419,7 +421,6 @@ class WorkspaceAccessResolverTest {
     @Test
     fun plannedAndUnsupportedCapabilitiesAreNeverEnabledForAnyProfile() {
         val expectedSupport = mapOf(
-            WorkspaceCapability.AUDIO_INPUT to CapabilitySupport.PLANNED,
             WorkspaceCapability.BLUETOOTH_SCAN to CapabilitySupport.PLANNED,
             WorkspaceCapability.BLUETOOTH_CONNECT to CapabilitySupport.PLANNED,
             WorkspaceCapability.BLUETOOTH_ADVERTISE to CapabilitySupport.PLANNED,
@@ -442,6 +443,53 @@ class WorkspaceAccessResolverTest {
                 assertFalse(decision.customized)
             }
         }
+    }
+
+
+    @Test
+    fun microphoneIsImplementedButOptInAndGatedByAndroidPermission() {
+        val offByDefault = AccessFixtures.resolve(WorkspaceAccessProfile.RECOMMENDED)
+            .decisionFor(WorkspaceCapability.AUDIO_INPUT)
+        assertEquals(CapabilitySupport.IMPLEMENTED, offByDefault.support)
+        assertEquals(CapabilityGovernance.FEATURE_TOGGLE, offByDefault.governance)
+        assertEquals(CapabilityApplyPolicy.LIVE, offByDefault.applyPolicy)
+        assertEquals("mic", offByDefault.capability.featureId)
+        assertFalse(offByDefault.effectiveIntent)
+        assertEquals(EffectiveCapabilityState.DISABLED_BY_DEFAULT, offByDefault.effective)
+
+        fun decision(
+            persisted: Boolean? = true,
+            authorization: AuthorizationState = AuthorizationState.GRANTED,
+            supported: Boolean = true
+        ): CapabilityDecision {
+            val state = FakeAndroidCapabilityState(
+                supported = if (supported) WorkspaceCapability.entries.toSet()
+                else WorkspaceCapability.entries.toSet() - WorkspaceCapability.AUDIO_INPUT,
+                authorizations = mapOf(WorkspaceCapability.AUDIO_INPUT to authorization),
+                defaultAuthorization = AuthorizationState.NOT_REQUIRED
+            )
+            return AccessFixtures.resolve(
+                WorkspaceAccessProfile.RECOMMENDED,
+                featureToggles = persisted?.let { mapOf("mic" to it) } ?: emptyMap(),
+                androidState = state
+            ).decisionFor(WorkspaceCapability.AUDIO_INPUT)
+        }
+
+        assertEquals(EffectiveCapabilityState.ENABLED, decision().effective)
+        assertEquals(
+            EffectiveCapabilityState.WAITING_FOR_ANDROID_PERMISSION,
+            decision(authorization = AuthorizationState.NOT_GRANTED).effective
+        )
+        assertEquals(
+            EffectiveCapabilityState.ANDROID_PERMISSION_DENIED,
+            decision(authorization = AuthorizationState.DENIED).effective
+        )
+        assertEquals(
+            EffectiveCapabilityState.UNSUPPORTED,
+            decision(supported = false).effective
+        )
+        // Explicit off stays off even with a grant.
+        assertEquals(EffectiveCapabilityState.DISABLED_BY_USER, decision(persisted = false).effective)
     }
 
     @Test

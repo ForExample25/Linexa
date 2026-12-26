@@ -114,8 +114,8 @@ class RootfsExtractorCancellationTest {
     private fun isLive(pid: Int): Boolean = ProcessTableReader.readEntry(pid)?.isLive == true
 
     private fun awaitDead(pid: Int, timeoutMs: Long = 10_000): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             if (!isLive(pid)) return true
             Thread.sleep(25)
         }
@@ -143,8 +143,8 @@ class RootfsExtractorCancellationTest {
         }
 
         val marker = File(prootDir, FakeProot.TERM_STARTED_FILE)
-        val deadline = System.currentTimeMillis() + 10_000
-        while (!marker.isFile && !extraction.isCompleted && System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + 10_000 * 1_000_000L
+        while (!marker.isFile && !extraction.isCompleted && System.nanoTime() < deadlineNanos) {
             Thread.sleep(25)
         }
         if (!marker.isFile) {

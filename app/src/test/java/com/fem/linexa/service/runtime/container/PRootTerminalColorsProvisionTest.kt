@@ -75,9 +75,9 @@ class PRootTerminalColorsProvisionTest {
         harness.runtime.openTerminal(workspaceId, rootfs.absolutePath, DEFAULT_TERMINAL_ID, asRoot = false)
     }
 
-    // Issue #1 (2026-09-03): the scheme lives in the SESSION's home —
-    // /home/linexa (the resolved normal-user home), not /root.
-    private val sessionHomeRelative = "home/linexa/.termux"
+    // Root-first terminal policy (2026-12-23): the scheme lives in the
+    // SESSION's home — /root for the default guest-root terminal.
+    private val sessionHomeRelative = "root/.termux"
 
     private fun schemeFile(): File = File(rootfs, "$sessionHomeRelative/colors.properties")
 
@@ -108,7 +108,7 @@ class PRootTerminalColorsProvisionTest {
         assertEquals(
             "the session's terminalConfigHome must resolve to the guest home inside this rootfs — " +
                 "the pty reads .termux/colors.properties from there, so provisioning and reading must agree",
-            File(rootfs, "home/linexa").absolutePath,
+            File(rootfs, "root").absolutePath,
             home
         )
     }

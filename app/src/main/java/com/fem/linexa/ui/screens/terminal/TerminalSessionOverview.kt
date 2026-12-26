@@ -137,6 +137,7 @@ fun TerminalSessionOverview(
     onCloseIdleWindows: (List<String>) -> Unit,
     onDismiss: () -> Unit,
     onCreateRootShell: () -> Unit,
+    onCreateNormalUserShell: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val h = HavenTheme.colors
@@ -178,7 +179,8 @@ fun TerminalSessionOverview(
             OverviewHeader(
                 menuOpen = menuOpen,
                 onMenuOpenChange = { menuOpen = it },
-                onCreateRootShell = onCreateRootShell
+                onCreateRootShell = onCreateRootShell,
+                onCreateNormalUserShell = onCreateNormalUserShell
             )
 
             BoxWithConstraints(
@@ -234,7 +236,8 @@ fun TerminalSessionOverview(
 private fun OverviewHeader(
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
-    onCreateRootShell: () -> Unit
+    onCreateRootShell: () -> Unit,
+    onCreateNormalUserShell: () -> Unit
 ) {
     val h = HavenTheme.colors
     Row(
@@ -267,6 +270,12 @@ private fun OverviewHeader(
                         iconRes = R.drawable.ic_haven_terminal,
                         description = stringResource(R.string.terminal_root_shell_desc),
                         onClick = onCreateRootShell
+                    ),
+                    HMenuItem(
+                        label = stringResource(R.string.haven_normal_user_shell),
+                        iconRes = R.drawable.ic_haven_terminal,
+                        description = stringResource(R.string.terminal_normal_user_shell_desc),
+                        onClick = onCreateNormalUserShell
                     )
                 )
             )

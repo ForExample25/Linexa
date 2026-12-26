@@ -158,10 +158,15 @@ object CapabilityPolicies {
             applyPolicy = CapabilityApplyPolicy.UNSUPPORTED
         ),
         CapabilityPolicy(
+            // WorkspaceMicSupervisor: Android `AudioRecord` capture into a guest
+            // FIFO, with runtime `RECORD_AUDIO` permission. LIVE because enabling
+            // or disabling installs/removes the guest routing immediately; the
+            // Android permission is requested before enabling and re-checked by
+            // both the resolver and the supervisor.
             capability = WorkspaceCapability.AUDIO_INPUT,
-            governance = CapabilityGovernance.UNSUPPORTED,
-            support = CapabilitySupport.PLANNED,
-            applyPolicy = CapabilityApplyPolicy.ANDROID_PERMISSION_FLOW,
+            governance = CapabilityGovernance.FEATURE_TOGGLE,
+            support = CapabilitySupport.IMPLEMENTED,
+            applyPolicy = CapabilityApplyPolicy.LIVE,
             requiresAndroidAuthorization = true,
             sensitive = true
         ),

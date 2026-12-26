@@ -114,7 +114,7 @@ class XvncProvisionerTest {
     fun pacmanProbeResolvesToArchPackage() {
         assertEquals(XvncProvisioner.KEY_PACMAN, XvncProvisioner.packageManagerKey("/usr/bin/pacman", ""))
         assertEquals(
-            "pacman -Sy --noconfirm tigervnc",
+            "pacman -Syu --noconfirm tigervnc",
             XvncProvisioner.installCommand(XvncProvisioner.KEY_PACMAN)
         )
     }

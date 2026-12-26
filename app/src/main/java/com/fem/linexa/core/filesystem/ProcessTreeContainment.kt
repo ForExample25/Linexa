@@ -292,7 +292,11 @@ class ProcessTreeTerminator(
     private val expectedUid: Int?,
     private val sender: ProcessSignalSender,
     private val procRoot: File = File("/proc"),
-    private val clockMs: () -> Long = System::currentTimeMillis,
+    // Grace/hard-limit deadlines are relative durations. The default is
+    // monotonic so a wall-clock step (NTP/manual) cannot shorten the TERM
+    // grace window or extend the post-SIGKILL wait; injected fake clocks in
+    // tests keep their own millisecond base.
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
     private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
     private val selfPid: Int? = null

@@ -116,12 +116,12 @@ APK and is therefore listed here.
 | Apache Commons Compress | 1.26.1 | `Apache-2.0` | <https://commons.apache.org/proper/commons-compress/> |
 | SnakeYAML | 2.2 | `Apache-2.0` | <https://bitbucket.org/snakeyaml/snakeyaml/> |
 | XZ for Java | 1.9 | Public domain | <https://tukaani.org/xz/java.html> |
-| Kotlin Standard Library | 2.1.20 | `Apache-2.0` | <https://github.com/JetBrains/kotlin> |
+| Kotlin Standard Library | 2.2.21 | `Apache-2.0` | <https://github.com/JetBrains/kotlin> |
 | kotlinx.coroutines | 1.8.1 | `Apache-2.0` | <https://github.com/Kotlin/kotlinx.coroutines> |
 | kotlinx.serialization | 1.6.3 | `Apache-2.0` | <https://github.com/Kotlin/kotlinx.serialization> |
 | AndroidX (Core, Activity, Lifecycle, Navigation, Room) | pinned per artifact in `app/build.gradle.kts` | `Apache-2.0` | <https://github.com/androidx/androidx> |
 | Jetpack Compose and Material 3 | Compose BOM 2024.06.00 | `Apache-2.0` | <https://github.com/androidx/androidx> |
-| Dagger and Hilt | 2.56.2 | `Apache-2.0` | <https://github.com/google/dagger> |
+| Dagger and Hilt | 2.57.2 | `Apache-2.0` | <https://github.com/google/dagger> |
 
 The two Termux terminal modules are vendored verbatim from the same upstream
 commit. The `terminal-view` table row above deliberately repeats the
@@ -212,7 +212,7 @@ available as follows:
   the complete source of the GPL-3.0-only application.
 
 **Written offer.** Linexa hereby offers, valid for at least three years from
-the date of the 0.3.0 release (2026-12-23), to give any third party a
+the date of the 0.3.0 release (2026-12-26), to give any third party a
 complete machine-readable copy of the corresponding source code for the
 GPL- and LGPL-licensed binaries listed above, on a medium customarily used
 for software interchange, for a charge no more than the cost of physically

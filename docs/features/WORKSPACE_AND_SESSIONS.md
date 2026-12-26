@@ -74,9 +74,12 @@ server/socket may survive as unverified state, startup recovery only inventories
 preserves the socket, and automatic app-death tmux recovery is not implemented. There is no
 durable reattach after an app restart, and this build makes no automatic-reattach claim: the
 tmux session name is tied to the terminal id (`linexa-T<n>`), and the user-facing create path
-allocates a new id. The kill-app → reopen behavior has not yet been device-verified, so the
-setting is marked experimental and the UI states the limit rather than
-promising persistence.
+allocates a new id. All new terminals — including tmux-wrapped persistent sessions —
+launch with the same root-first identity (`-0`, `/root`); the optional normal-user
+(`linexa`) identity requires the explicit Normal user shell action and is not silently
+restored in place of root. The kill-app → reopen behavior has not yet been device-verified,
+so the setting is marked experimental and the UI states the limit rather than promising
+persistence.
 
 ## 5. Wake lock
 

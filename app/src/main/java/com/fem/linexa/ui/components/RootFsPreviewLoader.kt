@@ -2,8 +2,10 @@ package com.fem.linexa.ui.components
 
 import android.graphics.BitmapFactory
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.fem.linexa.core.logging.Logger
@@ -132,31 +134,30 @@ object RootFsPreviewLoader {
      *
      * ** bug-fix:** the previous version computed the full cache key
      * — `cacheKeyOf(path, lastModified(), length())` — in the composable scope
-     * so `produceState` would re-run its body when a preview file was
+     * so the loader would re-run its body when a preview file was
      * replaced. That made two `stat` syscalls per visible card per
-     * recomposition land on the main thread. Now `produceState` is keyed only
+     * recomposition land on the main thread. Now `LaunchedEffect` is keyed only
      * on the cheap string `file.absolutePath` (no syscall), and the file's
      * mtime/length invalidation is handled by [decode]'s own cache check,
      * which runs on the IO dispatcher and keys the same way. A replaced file
      * with the same path still misses `decode`'s internal cache and re-decodes;
      * the only behaviour change is that the visible-bitmap churn now happens
-     * one `produceState` emission later (after the IO decode resolves) rather
+     * one emission later (after the IO decode resolves) rather
      * than synchronously at recomposition time — invisible for an unchanged
      * file, and the right trade for a multi-GB rootfs.
      */
     @Composable
     fun rememberPreview(file: File?, targetPx: Int): State<ImageBitmap?> {
-        return produceState<ImageBitmap?>(
-            initialValue = null,
-            key1 = file?.absolutePath,
-            key2 = targetPx
-        ) {
-            value = if (file == null) {
+        val path = file?.absolutePath
+        val state = remember(path, targetPx) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(path, targetPx) {
+            state.value = if (file == null) {
                 null
             } else {
                 withContext(Dispatchers.IO) { decode(file, targetPx) }
             }
         }
+        return state
     }
 
     private const val TAG = "RootFsPreviewLoader"

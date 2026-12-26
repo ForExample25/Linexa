@@ -130,9 +130,9 @@ class HostInfoScreensCrashReproTest {
      * complete and its unconfined continuation publish into the StateFlow.
      */
     private fun awaitTrue(timeoutMs: Long = 20_000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
         while (!condition()) {
-            if (System.currentTimeMillis() > deadline) {
+            if (System.nanoTime() > deadlineNanos) {
                 throw AssertionError("condition not met within ${timeoutMs}ms")
             }
             Thread.sleep(200)

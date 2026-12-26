@@ -107,7 +107,7 @@
     <string name="install_access_profile_recommended_title">پیشنهادی</string>
     <string name="install_access_profile_recommended_desc">کلیپ‌بورد، اعلان‌ها، صدا و حافظهٔ اشتراکی روشن شروع می‌شوند. SSH و GPU خاموش می‌مانند.</string>
     <string name="install_access_profile_extended_title">گسترده</string>
-    <string name="install_access_profile_extended_desc">برای استفادهٔ پیشرفته. همان پیش‌فرض‌های Recommended به‌همراه نشست‌های شبیه‌سازی‌شدهٔ root و اتصال‌های سفارشی.</string>
+    <string name="install_access_profile_extended_desc">برای استفادهٔ پیشرفته. همان پیش‌فرض‌های Recommended به‌همراه اتصال‌های سفارشی.</string>
     <string name="install_access_profile_legacy_title">قدیمی</string>
     <string name="install_access_profile_legacy_desc">رفتار فضای کار موجود. این نمایه هرگز به فضای کار جدید اختصاص داده نمی‌شود.</string>
     <string name="install_access_profile_default">پیش‌فرض</string>
@@ -710,7 +710,7 @@
     <string name="capability_custom_bind_mounts_title">اتصال‌های سفارشی</string>
     <string name="capability_custom_bind_mounts_desc">پوشه‌های میزبان اضافی را داخل فضای کاری سوار کنید.</string>
     <string name="capability_root_emulation_title">شبیه‌سازی روت</string>
-    <string name="capability_root_emulation_desc">دستورات مهمان را با UID 0 شبیهسازیشده اجرا کند. نمایه گسترده لازم است؛ این روت اندروید نیست.</string>
+    <string name="capability_root_emulation_desc">دستورات مهمان را با UID 0 شبیهسازیشده اجرا کند. این هویت پیش‌فرض ترمینال است؛ این روت اندروید نیست.</string>
     <string name="capability_network_host_title">شبکهٔ میزبان</string>
     <string name="capability_network_host_desc">فضای کاری از شبکهٔ دستگاه بدون جداسازی استفاده می‌کند.</string>
     <string name="capability_background_services_title">سرویس‌های پس‌زمینه</string>
@@ -1446,6 +1446,7 @@
     <string name="haven_files">فایل‌ها</string>
     <string name="haven_packages">بسته‌ها</string>
     <string name="haven_root_shell">پوسته ریشه</string>
+    <string name="haven_normal_user_shell">پوستهٔ کاربر عادی (linexa)</string>
     <string name="haven_commands_title">دستورات</string>
     <string name="haven_command_opening">باز کردن ترمینال جدید…</string>
     <string name="haven_command_sent">به ترمینال ارسال شد</string>
@@ -1743,6 +1744,7 @@
     <string name="operation_phase_provisioning">در حال تأمین</string>
     <!-- Fixed operation messages generated outside the composition. -->
     <string name="operation_error_download_interrupted">دانلود قطع شد</string>
+    <string name="operation_error_download_timeout">دانلود به‌دلیل رسیدن به محدودیت زمانی داده‌های پس‌زمینهٔ اندروید متوقف شد. داده‌های ناقص نگه داشته شد؛ برای ادامه، Linexa را دوباره باز کنید و دوباره تلاش کنید.</string>
     <string name="operation_error_unknown">خطای ناشناخته</string>
     <string name="operation_error_distro_unavailable">توزیع در دسترس نیست: %1$s</string>
     <string name="operation_error_resolve_url">نشانی دانلود برای %1$s پیدا نشد</string>
@@ -1914,6 +1916,7 @@
     <string name="feature_gpu_status_unavailable">در این نسخه در دسترس نیست (فایل‌های غایب: %1$s)</string>
     <string name="terminal_overview_more">منوی ترمینال</string>
     <string name="terminal_root_shell_desc">ریشه شبیه‌سازی‌شده — بدون دسترسی‌های Android</string>
+    <string name="terminal_normal_user_shell_desc">کاربر عادی اختیاری — بدون دسترسی مدیر</string>
     <string name="terminal_limit_settings_title">بیشترین تعداد ترمینال در هر فضای کاری</string>
     <string name="terminal_limit_settings_desc">هر ترمینال یک درخت فرایند لینوکس جداگانه اجرا می‌کند. بین %1$d تا %2$d انتخاب کنید.</string>
     <string name="terminal_limit_decrease">کاهش تعداد ترمینال</string>
@@ -2123,4 +2126,17 @@
     <string name="catalog_release_count">%1$d انتشار</string>
     <string name="catalog_install">نصب</string>
     <string name="catalog_bundled">همراه</string>
+    <string name="feature_mic_title">میکروفون</string>
+    <string name="feature_mic_desc">ضبط صدای میکروفون دستگاه در فضای کاری</string>
+    <string name="feature_mic_unavailable">زمانی شروع می‌شود که فضای کار در حال اجرا باشد</string>
+    <string name="feature_mic_active">برنامه‌های فضای کاری می‌توانند از میکروفون Android ضبط کنند</string>
+    <string name="feature_mic_active_via">برنامه‌های فضای کاری می‌توانند از میکروفون Android ضبط کنند (%1$s)</string>
+    <string name="feature_mic_permission_denied">Android دسترسی به میکروفون را مجاز نکرده است</string>
+    <string name="feature_mic_unsupported">این دستگاه ورودی میکروفون ارائه نمی‌دهد</string>
+    <string name="feature_mic_conflict">این فضای کار دارای تنظیمات ALSA خود است که به حال خود رها شده است</string>
+    <string name="workspace_permissions_microphone_permission_title">مجوز میکروفون</string>
+    <string name="workspace_permissions_microphone_permission_waiting">دسترسی به میکروفون خاموش است. با روشن کردن میکروفون، Android درخواست مجوز می‌شود؛ تا زمانی که برنامه‌ای در فضای کاری گوش ندهد، چیزی ضبط نمی‌شود.</string>
+    <string name="workspace_permissions_microphone_permission_denied">دسترسی به میکروفون رد شده است. برای اجازه دادن، تنظیمات سیستم را باز کنید؛ Linexa دیگر درخواست نمی‌کند.</string>
+    <string name="workspace_permissions_grant_microphone">اجازه دادن به میکروفون</string>
+    <string name="workspace_permissions_open_microphone_settings">باز کردن تنظیمات برنامه</string>
 </resources>

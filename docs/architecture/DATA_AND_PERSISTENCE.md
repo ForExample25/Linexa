@@ -101,12 +101,12 @@ linexa:
   environment:
     shell: /bin/bash
     shell_args: ["--login"]
-    user: linexa
-    home: /home/linexa
+    user: root
+    home: /root
     variables:
-      LINEXA_WORKSPACE: /home/linexa
+      LINEXA_WORKSPACE: /root
   workspace:
-    directory: /home/linexa
+    directory: /root
   shell_config:
     aliases:
       la: "ls -A"
@@ -186,12 +186,15 @@ Structural validation fails at import, naming the exact YAML path:
 
 - **Shell** — `config.yaml launch.shell` (user override) → declared `environment.shell`
   (verified to exist) → probe `/bin/bash` → `/bin/sh`.
-- **Home, user, startup directory** — `GuestEnvironmentResolver` resolves
-  `environment.home` (default `/home/linexa`) and `environment.user` (default
-  `linexa`). Interactive terminals start in the resolved home, so the prompt reads
-  `~`. The account and home are created and self-healed before launch; if creation
-  fails, launch falls back to `HOME`. A `workspace.directory` declaration is still
-  parsed but no longer changes the startup directory.
+- **Home, user, startup directory** — `GuestEnvironmentResolver` resolves the
+  declared environment with root-first defaults (`/root`, `root`). Interactive
+  terminals always launch through `TerminalIdentityPolicy` as guest root
+  (`-0`, `HOME=/root`, cwd `/root`), even for existing workspaces whose
+  persisted metadata still declares the optional `linexa` account; no rootfs
+  reset is required. The `linexa` account/home (`/home/linexa`) remains
+  provisioned and is available only through the explicit optional normal-user
+  shell. A `workspace.directory` declaration is still parsed but no longer
+  changes the startup directory.
 - **Declared environment** — `environment.variables` merges before the user's `config.yaml`
   `env` (config wins) and is filtered by the host-key guard. `PATH`, `HOME`,
   `LD_LIBRARY_PATH`, and similar host-owned keys cannot be overridden.

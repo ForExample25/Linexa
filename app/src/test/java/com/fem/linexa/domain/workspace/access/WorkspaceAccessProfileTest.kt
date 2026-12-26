@@ -45,8 +45,8 @@ class WorkspaceAccessProfileTest {
     }
 
     @Test
-    fun profileDefaultsCoverTheSevenToggleBackedIntegrationsAndExcludeDesktop() {
-        val expectedKeys = setOf("audio", "clipboard", "notifications", "open-url", "storage", "ssh", "gpu")
+    fun profileDefaultsCoverTheEightToggleBackedIntegrationsAndExcludeDesktop() {
+        val expectedKeys = setOf("audio", "mic", "clipboard", "notifications", "open-url", "storage", "ssh", "gpu")
         for (profile in listOf(
             WorkspaceAccessProfile.RESTRICTED,
             WorkspaceAccessProfile.RECOMMENDED,
@@ -68,6 +68,7 @@ class WorkspaceAccessProfileTest {
         assertEquals(
             mapOf(
                 "audio" to true,
+                "mic" to false,
                 "clipboard" to true,
                 "notifications" to true,
                 "open-url" to true,

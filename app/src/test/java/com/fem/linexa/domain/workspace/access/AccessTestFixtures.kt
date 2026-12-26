@@ -11,6 +11,7 @@ internal object AccessFixtures {
 
     val builtinDefaults: Map<String, Boolean> = linkedMapOf(
         "audio" to true,
+        "mic" to false,
         "clipboard" to true,
         "open-url" to true,
         "ssh" to false,
@@ -37,6 +38,7 @@ internal object AccessFixtures {
 
     val toggleFeatureIds: Set<String> = setOf(
         "audio",
+        "mic",
         "clipboard",
         "notifications",
         "open-url",

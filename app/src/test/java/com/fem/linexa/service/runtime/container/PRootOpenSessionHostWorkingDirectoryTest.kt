@@ -80,17 +80,16 @@ class PRootOpenSessionHostWorkingDirectoryTest {
         assertTrue("host pty cwd must be a real host directory", File(call.workingDirectory).isDirectory)
         assertNotEquals("guest path /root must never be the host cwd", "/root", call.workingDirectory)
 
-        // Guest contract (issue #4 + issue #1, 2026-09-03): -w points at the
-        // workspace, which for an undeclared image defaults to the HOME
-        // itself (`/home/linexa` — the normal-user default), so a fresh
-        // prompt reads `~`. HOME is the same normal-user home.
+        // Root-first (2026-12-23): the terminal opens in its HOME (/root) by
+        // default, so a fresh prompt reads `root@localhost:~#`.
         val wIndex = call.args.indexOf("-w")
         assertTrue("argv must still carry the guest -w flag", wIndex >= 0)
         assertEquals(
-            "guest -w must be the default workspace directory",
-            "/home/linexa", call.args[wIndex + 1]
+            "guest -w must be the root-first home directory",
+            "/root", call.args[wIndex + 1]
         )
-        assertEquals("guest HOME must be the normal-user home", "/home/linexa", call.env["HOME"])
+        assertEquals("guest HOME must be the root-first home", "/root", call.env["HOME"])
+        assertEquals("guest USER must be root", "root", call.env["USER"])
 
         // host-side TERMINFO wired through prootEnv for the host tmux.
         assertEquals(
@@ -112,6 +111,6 @@ class PRootOpenSessionHostWorkingDirectoryTest {
         assertNull("fail-open: no TERMINFO when the DB is unavailable", call.env["TERMINFO"])
         val wIndex = call.args.indexOf("-w")
         assertTrue(wIndex >= 0)
-        assertEquals("guest -w workspace contract holds either way", "/home/linexa", call.args[wIndex + 1])
+        assertEquals("guest -w workspace contract holds either way", "/root", call.args[wIndex + 1])
     }
 }

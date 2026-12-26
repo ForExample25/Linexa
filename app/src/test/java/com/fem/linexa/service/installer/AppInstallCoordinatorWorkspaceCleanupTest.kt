@@ -208,9 +208,9 @@ class AppInstallCoordinatorWorkspaceCleanupTest {
     )
 
     private fun await(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
         while (!condition()) {
-            if (System.currentTimeMillis() > deadline) fail("timed out waiting for $what")
+            if (System.nanoTime() > deadlineNanos) fail("timed out waiting for $what")
             Thread.sleep(10)
         }
     }

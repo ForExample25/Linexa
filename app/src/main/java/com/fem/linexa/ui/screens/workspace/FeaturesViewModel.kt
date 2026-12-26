@@ -13,6 +13,8 @@ import com.fem.linexa.service.runtime.features.ClipboardFeatureState
 import com.fem.linexa.service.runtime.features.DesktopInstallPolicy
 import com.fem.linexa.service.runtime.features.DesktopPreset
 import com.fem.linexa.service.runtime.features.FeatureSettings
+import com.fem.linexa.service.runtime.features.MicBridgeProvisioner
+import com.fem.linexa.service.runtime.features.MicFeatureState
 import com.fem.linexa.service.runtime.features.NotificationFeatureState
 import com.fem.linexa.service.runtime.features.OpenUrlFeatureState
 import com.fem.linexa.service.runtime.features.SshFeatureState
@@ -20,6 +22,7 @@ import com.fem.linexa.service.runtime.features.SshdProvisioner
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceFeatureSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceMicSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
 import com.fem.linexa.service.runtime.WorkspaceFileManager
@@ -59,12 +62,17 @@ import javax.inject.Inject
  * and for `audio`, where the shared-instance rule is strongest of all
  * its pump is a thread blocked reading the workspace's FIFO, and two of them
  * would split the guest's PCM stream between them and play garbage.
+ *
+ * 2026-12-25: `mic` uses the same injected singleton for the same reason — its
+ * capture pump owns the Android `AudioRecord` and must be exactly one per
+ * workspace; it is independent from the audio-output supervisor.
  */
 @HiltViewModel
 class FeaturesViewModel @Inject constructor(
     private val notificationSupervisor: WorkspaceNotificationSupervisor,
     private val clipboardSupervisor: WorkspaceClipboardSupervisor,
     private val audioSupervisor: WorkspaceAudioSupervisor,
+    private val micSupervisor: WorkspaceMicSupervisor,
     private val openUrlSupervisor: WorkspaceXdgOpenSupervisor,
     /**
      * 2026-09-02 (guided desktop installer,): the workspace path
@@ -95,6 +103,7 @@ class FeaturesViewModel @Inject constructor(
     private var notificationJob: Job? = null
     private var clipboardJob: Job? = null
     private var audioJob: Job? = null
+    private var micJob: Job? = null
     private var openUrlJob: Job? = null
 
     private val _sshState = MutableStateFlow<SshFeatureState>(SshFeatureState.Disabled)
@@ -110,6 +119,9 @@ class FeaturesViewModel @Inject constructor(
 
     private val _audioState = MutableStateFlow<AudioFeatureState>(AudioFeatureState.Disabled)
     val audioState: StateFlow<AudioFeatureState> = _audioState.asStateFlow()
+
+    private val _micState = MutableStateFlow<MicFeatureState>(MicFeatureState.Disabled)
+    val micState: StateFlow<MicFeatureState> = _micState.asStateFlow()
 
     private val _openUrlState = MutableStateFlow<OpenUrlFeatureState>(OpenUrlFeatureState.Disabled)
     val openUrlState: StateFlow<OpenUrlFeatureState> = _openUrlState.asStateFlow()
@@ -145,6 +157,8 @@ class FeaturesViewModel @Inject constructor(
         clipboardJob = null
         audioJob?.cancel()
         audioJob = null
+        micJob?.cancel()
+        micJob = null
         openUrlJob?.cancel()
         openUrlJob = null
         binder = null
@@ -154,6 +168,7 @@ class FeaturesViewModel @Inject constructor(
         _notificationState.value = NotificationFeatureState.Disabled
         _clipboardState.value = ClipboardFeatureState.Disabled
         _audioState.value = AudioFeatureState.Disabled
+        _micState.value = MicFeatureState.Disabled
         _openUrlState.value = OpenUrlFeatureState.Disabled
     }
 
@@ -350,6 +365,42 @@ class FeaturesViewModel @Inject constructor(
             _audioState.value = finalState
             if (finalState is AudioFeatureState.Failed) {
                 Logger.w(TAG, "Audio reconcile for $ws ended in Failed: ${finalState.reason}")
+            }
+        }
+    }
+
+    /**
+     * Microphone: converge the capture bridge to the persisted `mic` toggle on
+     * attach. Like SSH (and unlike the default-on features) this feature is
+     * **off** by default, so an off toggle triggers no guest command at all; a
+     * persisted on toggle reconciles here, and the supervisor itself reports
+     * [MicFeatureState.PermissionDenied] without touching the guest when Android
+     * has not granted `RECORD_AUDIO`.
+     */
+    fun syncMicOnAttach(toggleEnabled: Boolean) {
+        if (workspaceId == null) return
+        if (micJob?.isActive == true) return
+        if (!toggleEnabled) {
+            _micState.value = MicFeatureState.Disabled
+            return
+        }
+        setMicEnabled(true)
+    }
+
+    /**
+     * Microphone: converge the guest capture bridge to [enabled]. Safe to call
+     * repeatedly (the supervisor reconciles), and a new call replaces an
+     * in-flight one so flipping the switch back mid-reconcile wins. Disabling
+     * stops the pump and removes the guest routing; no audio is stored.
+     */
+    fun setMicEnabled(enabled: Boolean) {
+        val ws = workspaceId ?: return
+        micJob?.cancel()
+        micJob = viewModelScope.launch {
+            val finalState = micSupervisor.reconcileMic(ws, enabled)
+            _micState.value = finalState
+            if (finalState is MicFeatureState.Failed) {
+                Logger.w(TAG, "Mic reconcile for $ws ended in Failed: ${finalState.reason}")
             }
         }
     }
@@ -624,6 +675,7 @@ class FeaturesViewModel @Inject constructor(
         notificationJob?.cancel()
         clipboardJob?.cancel()
         audioJob?.cancel()
+        micJob?.cancel()
         openUrlJob?.cancel()
         desktopInstallJob?.cancel()
         super.onCleared()
@@ -641,12 +693,14 @@ class FeaturesViewModel @Inject constructor(
         notifications: NotificationFeatureState,
         clipboard: ClipboardFeatureState,
         audio: AudioFeatureState,
-        openUrl: OpenUrlFeatureState = OpenUrlFeatureState.Disabled
+        openUrl: OpenUrlFeatureState = OpenUrlFeatureState.Disabled,
+        mic: MicFeatureState = MicFeatureState.Disabled
     ) {
         _sshState.value = ssh
         _notificationState.value = notifications
         _clipboardState.value = clipboard
         _audioState.value = audio
+        _micState.value = mic
         _openUrlState.value = openUrl
     }
 

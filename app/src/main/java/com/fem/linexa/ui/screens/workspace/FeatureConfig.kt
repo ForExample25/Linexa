@@ -173,6 +173,9 @@ object FeatureConfig {
         AudioBridgeProvisioner.FEATURE_AUDIO to
             "Sample rate and channel count are one wire format shared by the guest's " +
             "ALSA config and the host's AudioTrack; they are not independent settings.",
+        com.fem.linexa.service.runtime.features.MicBridgeProvisioner.FEATURE_MIC to
+            "The capture bridge shares the pinned 48 kHz stereo s16le wire format with " +
+            "audio output; the only user decision is the permission-gated on/off toggle.",
         NotifySendProvisioner.FEATURE_NOTIFICATIONS to
             "Every constant is a safety bound or a path; urgency comes from the guest's own argv.",
         FEATURE_STORAGE to

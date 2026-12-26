@@ -41,12 +41,14 @@ class RootExecBridgeTest {
      * 30 s, not 5 s: this suite runs on a swapping Android/Termux build box
      * where the test JVM and the poller can both be descheduled for tens of
      * seconds. The poll interval is 10 ms, so a healthy bridge answers in
-     * milliseconds; a longer wall-clock budget only changes how a stalled
-     * host is reported.
+     * milliseconds; a longer budget only changes how a stalled host is
+     * reported. Deadline arithmetic uses the monotonic clock so an NTP/network
+     * wall-clock jump during a long Android run cannot fail the wait early
+     * (observed 2026-12-25: a 0.2 s testcase reported the 30 s timeout).
      */
     private fun waitFor(timeoutMs: Long = 30_000, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             if (condition()) return
             Thread.sleep(10)
         }

@@ -89,6 +89,16 @@ object AudioBridgeProvisioner {
      */
     const val SINK_RELATIVE_PATH = "var/spool/linexa-audio/sink"
 
+    /**
+     * The FIFO the host writes captured microphone PCM into and the guest reads
+     * through ALSA/PulseAudio. Lives next to [SINK_GUEST_PATH] so both audio
+     * directions share one guest directory and one ALSA config file.
+     */
+    const val MIC_SOURCE_GUEST_PATH = "$BRIDGE_GUEST_DIR/source"
+
+    /** Host-side view of [MIC_SOURCE_GUEST_PATH], relative to the rootfs root. */
+    const val MIC_SOURCE_RELATIVE_PATH = "var/spool/linexa-audio/source"
+
     /** Guest path of the ALSA config this feature owns. */
     const val ASOUND_CONF_GUEST_PATH = "/etc/asound.conf"
 
@@ -184,9 +194,104 @@ object AudioBridgeProvisioner {
     """.trimIndent() + "\n"
 
     /**
-     * Installs [alsaConfigScript] **only if the guest has no ALSA configuration
-     * of its own** — or if the one present is ours, in which case it is
-     * refreshed (so an app update replaces an older bridge config).
+     * Capture-only ALSA configuration for a workspace whose Microphone feature is
+     * enabled while Audio output is off. ALSA's `file` plugin supports capture
+     * via `infile` (a "virtual microphone"); wrapping it in `plug` converts the
+     * application's rate/channels to the pinned bridge format. `slave.pcm null`
+     * supplies timing exactly as on the playback side.
+     */
+    fun alsaCaptureConfigScript(
+        fifo: String = MIC_SOURCE_GUEST_PATH,
+        sampleRate: Int = SAMPLE_RATE_HZ,
+        channels: Int = CHANNEL_COUNT
+    ): String = """
+        # $MARKER bridge (microphone) — routes this workspace's default ALSA
+        # capture device from Linexa. Managed by Linexa: it is removed when the
+        # Microphone feature is switched off.
+        pcm.!default {
+            type plug
+            slave {
+                pcm "linexa_mic"
+                rate $sampleRate
+                channels $channels
+                format $ALSA_FORMAT
+            }
+        }
+        pcm.linexa_mic {
+            type file
+            slave.pcm null
+            infile "$fifo"
+            format raw
+        }
+        ctl.!default {
+            type hw
+            card 0
+        }
+    """.trimIndent() + "\n"
+
+    /**
+     * Both directions in one `/etc/asound.conf`: `type asym` gives ALSA separate
+     * playback and capture paths so enabling Microphone never breaks Audio output
+     * (and vice versa). Used whenever both FIFOs exist.
+     */
+    fun alsaCombinedConfigScript(
+        playbackFifo: String = SINK_GUEST_PATH,
+        captureFifo: String = MIC_SOURCE_GUEST_PATH,
+        sampleRate: Int = SAMPLE_RATE_HZ,
+        channels: Int = CHANNEL_COUNT
+    ): String = """
+        # $MARKER bridge — routes this workspace's ALSA playback into Linexa and
+        # Linexa's microphone into ALSA. Managed by Linexa: it is removed when
+        # neither Audio nor Microphone is switched off.
+        pcm.linexa_bridge {
+            type file
+            slave.pcm null
+            file "$playbackFifo"
+            format raw
+        }
+        pcm.linexa_mic {
+            type file
+            slave.pcm null
+            infile "$captureFifo"
+            format raw
+        }
+        pcm.!default {
+            type asym
+            playback.pcm {
+                type plug
+                slave {
+                    pcm "linexa_bridge"
+                    rate $sampleRate
+                    channels $channels
+                    format $ALSA_FORMAT
+                }
+            }
+            capture.pcm {
+                type plug
+                slave {
+                    pcm "linexa_mic"
+                    rate $sampleRate
+                    channels $channels
+                    format $ALSA_FORMAT
+                }
+            }
+        }
+        ctl.!default {
+            type hw
+            card 0
+        }
+    """.trimIndent() + "\n"
+
+    /**
+     * Installs the bridge ALSA config **only if the guest has no ALSA
+     * configuration of its own** — or if the one present is ours, in which case
+     * it is refreshed (so an app update replaces an older bridge config).
+     *
+     * Playback and microphone share this one file, so the generated body is
+     * chosen from which FIFOs currently exist: both → `type asym`; output only →
+     * the historical playback config; capture only → capture-only. A feature
+     * toggle therefore rewrites only its own direction and leaves the other
+     * intact. A user-written config is never touched.
      *
      * Exits 0 either way: the supervisor distinguishes "installed" from "left
      * alone" by re-reading the file, not by an exit code, because "the user
@@ -200,13 +305,34 @@ object AudioBridgeProvisioner {
         append("' ")
         append(path)
         append(" 2>/dev/null; then exit 0; fi; ")
-        append("cat > ")
+        append("if [ -p ")
+        append(SINK_GUEST_PATH)
+        append(" ] && [ -p ")
+        append(MIC_SOURCE_GUEST_PATH)
+        append(" ]; then cat > ")
+        append(path)
+        append(" <<'LINEXA_EOF'\n")
+        append(alsaCombinedConfigScript())
+        append("LINEXA_EOF\n")
+        append("elif [ -p ")
+        append(SINK_GUEST_PATH)
+        append(" ]; then cat > ")
         append(path)
         append(" <<'LINEXA_EOF'\n")
         append(alsaConfigScript())
         append("LINEXA_EOF\n")
-        append("chmod 0644 ")
+        append("elif [ -p ")
+        append(MIC_SOURCE_GUEST_PATH)
+        append(" ]; then cat > ")
         append(path)
+        append(" <<'LINEXA_EOF'\n")
+        append(alsaCaptureConfigScript())
+        append("LINEXA_EOF\n")
+        append("else rm -f ")
+        append(path)
+        append(" 2>/dev/null || true; fi; chmod 0644 ")
+        append(path)
+        append(" 2>/dev/null || true")
     }
 
     /**
@@ -249,10 +375,17 @@ object AudioBridgeProvisioner {
             "format=$PULSE_FORMAT && " +
             "pactl set-default-sink $PULSE_SINK_NAME"
 
-    /** Unloads the pipe sink again. Idempotent; a guest without pulse exits 0. */
+    /**
+     * Unloads the pipe sink again. Idempotent and safe on a guest without
+     * pulse. Must not `exit` the shell: this command is also prepended to
+     * [uninstallCommand], so an early exit would skip the FIFO/config cleanup.
+     */
     val PACTL_UNLOAD_SINK_COMMAND: String =
-        "command -v pactl >/dev/null 2>&1 || exit 0; " +
-            "pactl unload-module module-pipe-sink 2>/dev/null; exit 0"
+        "if command -v pactl >/dev/null 2>&1; then " +
+            "pactl list short modules 2>/dev/null | while read -r id name args; do " +
+            "if [ \"\$name\" = \"module-pipe-sink\" ] && " +
+            "printf '%s' \"\$args\" | grep -q 'sink_name=$PULSE_SINK_NAME'; then " +
+            "pactl unload-module \"\$id\"; fi; done; fi; true"
 
     /**
      * Removes everything the bridge installed: the pulse module, the ALSA config
@@ -268,17 +401,22 @@ object AudioBridgeProvisioner {
         fifo: String = SINK_GUEST_PATH
     ): String = buildString {
         append(PACTL_UNLOAD_SINK_COMMAND)
-        append("; if [ -f ")
+        append("; rm -f ")
+        append(fifo)
+        append(" 2>/dev/null; if [ -f ")
         append(path)
         append(" ] && grep -q '")
         append(MARKER)
         append("' ")
         append(path)
-        append(" 2>/dev/null; then rm -f ")
+        append(" 2>/dev/null; then if [ -p ")
+        append(MIC_SOURCE_GUEST_PATH)
+        append(" ]; then ")
+        // Microphone is still enabled: rewrite our config for capture only.
+        append(installAlsaCommand(path))
+        append("; else rm -f ")
         append(path)
-        append("; fi; rm -f ")
-        append(fifo)
-        append(" 2>/dev/null; exit 0")
+        append("; fi; fi; exit 0")
     }
 
     /** Whether [output] contains the token a probe prints on success. */

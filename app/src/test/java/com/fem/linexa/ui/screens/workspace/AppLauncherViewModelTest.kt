@@ -432,6 +432,25 @@ class AppLauncherViewModelTest {
     }
 
     @Test
+    fun theExplicitNormalUserShellActionUsesTheOptionalNormalUserPath() = runBlocking {
+        val vm = viewModel()
+        vm.attach("ws-1", binder)
+
+        vm.launchNormalUserShell(title = "Normal user shell (linexa)")
+        dispatcher.scheduler.advanceUntilIdle()
+
+        val state = vm.normalShellState.value
+        assertTrue("expected Launched, got $state", state is AppLaunchState.Launched)
+        assertEquals("T0", (state as AppLaunchState.Launched).terminalId)
+        assertEquals(1, fakeRuntime.normalUserOpens)
+        assertEquals(emptyList<Boolean>(), fakeRuntime.asRootOpens)
+
+        val identity = identities.get("ws-1", "T0")!!
+        assertEquals("Normal user shell (linexa)", identity.title)
+        assertEquals(AppLauncherViewModel.NORMAL_USER_SHELL_APP_ID, identity.appId)
+    }
+
+    @Test
     fun multipleRootShellLaunchesOpenIndependentWindows() = runBlocking {
         val vm = viewModel()
         vm.attach("ws-1", binder)
@@ -854,10 +873,33 @@ class AppLauncherViewModelTest {
 
     private class RecordingContainerRuntime : ContainerRuntime {
         var openTerminalCalls = 0
+        var normalUserOpens = 0
         var failNextOpen = false
         var asRootOpens = mutableListOf<Boolean>()
         val persistenceRequests = mutableListOf<Boolean>()
         private val sessions = mutableMapOf<Pair<String, String>, PtySession>()
+
+        override suspend fun openNormalUserTerminal(
+            workspaceId: String,
+            rootfsPath: String,
+            terminalId: String,
+            persistenceRequest: Boolean
+        ): PtySession {
+            normalUserOpens++
+            persistenceRequests += persistenceRequest
+            if (failNextOpen) {
+                failNextOpen = false
+                throw IllegalStateException("pty start failed")
+            }
+            openTerminalCalls++
+            val pty = ControllableStubPtySession(
+                id = "pty-$openTerminalCalls",
+                workspaceId = workspaceId,
+                pid = 1000 + openTerminalCalls
+            )
+            sessions[workspaceId to terminalId] = pty
+            return pty
+        }
 
         override suspend fun openTerminal(
             workspaceId: String,

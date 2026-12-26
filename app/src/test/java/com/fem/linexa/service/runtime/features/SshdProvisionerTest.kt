@@ -102,7 +102,7 @@ class SshdProvisionerTest {
             SshdProvisioner.installCommand(PackageManagerDetector.KEY_APT)
         )
         assertEquals(
-            "pacman -Sy --noconfirm openssh",
+            "pacman -Syu --noconfirm openssh",
             SshdProvisioner.installCommand(PackageManagerDetector.KEY_PACMAN)
         )
         assertEquals(

@@ -77,6 +77,12 @@ The workspace terminal is a desktop-style window manager over the PTY runtime:
   indicator, and Close / Minimize / Recents actions. Close asks for confirmation while the
   process is live. The workspace-level bar carries workspace identity, Recent Terminals,
   and New Terminal.
+- **Default root identity.** Every newly created terminal (opening a workspace
+  terminal, extra terminals, app launchers, shortcuts, restarts, restored
+  sessions) launches as guest root with `proot -0`, `HOME=/root`,
+  `USER=LOGNAME=root`, and cwd `/root` (`root@localhost:~#`). The explicit
+  Recent Sessions menu keeps **Root shell** and adds **Normal user shell
+  (linexa)** for the preserved optional UID-1000 account (`--change-id`).
 - **Recent Terminals.** `TerminalSessionOverview` renders a responsive grid of live
   previews. Each card shows the window's visible screen (`PtySession.previewText`), title,
   icon, process state, foreground process name, and close action. Cards use a fixed aspect
@@ -133,8 +139,9 @@ alive (experimental)** and off by default. It can enable the same backend for on
 without the workspace opt-in and cannot disable the workspace opt-in. The app-process
 limit is identical: runtime state resets on app death, a host-side tmux server may survive
 as unverified state, and there is no durable reattach after an app restart. The UI states
-this limit rather than promising persistence, and the kill-app/reopen path has not yet been
-device-verified.
+this limit rather than promising persistence; tmux-wrapped persistent sessions also use
+the root-first identity, and the optional normal-user shell is not silently restored in
+place of root. The kill-app → reopen path has not yet been device-verified.
 
 ## 6. Behavior notes and limits
 
@@ -142,7 +149,9 @@ device-verified.
 - The initial terminal size is set at fork time and corrected after the view's first layout.
 - tmux persistence is opt-in. A closed terminal can reattach while the workspace runtime
   is alive; app-process death resets runtime state, host-side tmux servers/sockets may
-  survive as unverified state, and no automatic reattach is implemented.
+  survive as unverified state, and no automatic reattach is implemented. tmux-wrapped
+  sessions also launch with the root-first identity; the optional normal-user shell is
+  never silently restored in place of root.
 - Terminal output, commands, paths, and identifiers remain left-to-right in every language.
   The terminal viewport is a scoped LTR island inside the app chrome; in Persian the surrounding
   chrome mirrors to RTL while the terminal surface keeps its columns and cursor coordinates (see

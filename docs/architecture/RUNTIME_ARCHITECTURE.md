@@ -244,15 +244,20 @@ PROOT_LOADER={filesDir}/bootstrap/bin/loader
 TERMINFO={filesDir}/terminfo   (when usable)
 ```
 
-`PRootLauncher.buildLaunchSpec` layers the guest environment on top. An
-interactive terminal resolves its identity from the workspace's RootFS metadata and
-`/etc/passwd`: the default account is `linexa` with `HOME=/home/linexa`, and the
-launch uses `--change-id=<uid>:<gid>` so `id`, `whoami`, and the prompt reflect that
-account. If no usable account exists, the launch falls back to root emulation.
-Privileged one-shot operations, root daemons, and the Root shell use `-0` with
-`HOME=/root` and `USER=root`. Every launch sets `TERM=xterm-256color`,
-`COLORTERM=truecolor`, `LANG=C.UTF-8`, `SHELL`, and a guest `PATH`. Per-workspace
-`config.yaml` values are filtered against the host-key allowlist by `applyConfigEnv`.
+`PRootLauncher.buildLaunchSpec` layers the guest environment on top.
+Root-first terminal policy (2026-12-23): every newly created interactive
+terminal resolves through `TerminalIdentityPolicy.defaultTerminalIdentity` to
+the guest's `/etc/passwd` root record (`-0`, UID/GID 0, `HOME=/root`, cwd
+`/root`, `USER=LOGNAME=root`), regardless of the caller's historical `asRoot`
+flag or an older workspace's persisted `linexa` declaration. There is no
+manual Root Shell selection or sudo/su step. Privileged one-shot operations
+and root daemons also use `-0` with `HOME=/root` and `USER=root`. The optional
+normal-user identity (`linexa`, `--change-id=<uid>:<gid>`, `/home/linexa`) is
+available only through the explicit Recent Sessions → Normal user shell path;
+its account and home remain provisioned on existing and fresh workspaces.
+Every launch sets `TERM=xterm-256color`, `COLORTERM=truecolor`,
+`LANG=C.UTF-8`, `SHELL`, and a guest `PATH`. Per-workspace `config.yaml`
+values are filtered against the host-key allowlist by `applyConfigEnv`.
 
 The interactive shell precedence is `launch.shell` → `environment.shell` → probe.
 Both declared values are validated by `GuestShellValidator` against the rootfs before

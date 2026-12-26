@@ -10,18 +10,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.fem.linexa.domain.launcher.LauncherApp
 import com.fem.linexa.domain.launcher.LauncherApps
 import com.fem.linexa.domain.runtime.RuntimeState
-import com.fem.linexa.service.commands.QuickCommandsResolver
-import com.fem.linexa.service.installer.AppInstallCoordinator
-import com.fem.linexa.service.installer.AppInstallProbe
-import com.fem.linexa.service.installer.AppPendingMarkerStore
+import com.fem.linexa.service.commands.QuickDistroKeys
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.RuntimeService
 import com.fem.linexa.ui.screens.workspace.AppInstallTracker
 import com.fem.linexa.ui.screens.workspace.InstalledStates
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -53,15 +47,11 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class InstallProbeThrottleAuditTest {
 
-    @EntryPoint
-    @InstallIn(SingletonComponent::class)
-    interface AuditEntryPoint {
-        fun installCoordinator(): AppInstallCoordinator
-        fun installProbe(): AppInstallProbe
-        fun pendingMarkerStore(): AppPendingMarkerStore
-        fun quickCommandsResolver(): QuickCommandsResolver
-    }
-
+    // Hilt aggregates @EntryPoint interfaces into the application component at
+    // app compile time, so an interface declared in the androidTest source set
+    // is never implemented by DaggerLinexaApplication_HiltComponents. Reuse
+    // the debug-variant AuditHarnessActivity entry point, which is aggregated
+    // by the debug app build and exposes the same production providers.
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
@@ -72,9 +62,23 @@ class InstallProbeThrottleAuditTest {
             fixture != null
         )
         val workspaceId = fixture!!.name
-        val ep = EntryPointAccessors.fromApplication(context, AuditEntryPoint::class.java)
-        val apps = LauncherApps.fromCatalog(ep.quickCommandsResolver().resolve(null, null))
-        assumeTrue("skip: portable catalog produced no apps", apps.isNotEmpty())
+        val ep = EntryPointAccessors.fromApplication(
+            context,
+            AuditHarnessActivity.AuditEntryPoint::class.java
+        )
+        // Resolve the fixture's own distribution branch, exactly as the
+        // production launcher does. resolve(null, null) returns only the
+        // portable common branch, which contains commands and no app tiles.
+        val declared = ep.workspaceRootFsMetadata().descriptorOf(workspaceId).metadata?.distro
+        val distroKey = QuickDistroKeys.distroKey(declared?.id, null, null)
+        val versionKey = QuickDistroKeys.versionKey(declared?.version, null)
+        val apps = LauncherApps.fromCatalog(
+            ep.quickCommandsResolver().resolve(distroKey, versionKey)
+        )
+        assumeTrue(
+            "skip: catalog branch '$distroKey/$versionKey' produced no apps",
+            apps.isNotEmpty()
+        )
 
         val binder = bindRuntime()
         val initiallyRunning = binder.getState(workspaceId) is RuntimeState.Running
@@ -83,7 +87,7 @@ class InstallProbeThrottleAuditTest {
             awaitWorkspaceRunning(binder, workspaceId)
         }
 
-        val tracker = AppInstallTracker(ep.installCoordinator(), ep.installProbe(), ep.pendingMarkerStore())
+        val tracker = AppInstallTracker(ep.installCoordinator(), ep.installProbe(), ep.appPendingMarkerStore())
         try {
             tracker.attach(workspaceId, binder)
             tracker.setApps(apps)
@@ -169,7 +173,9 @@ class InstallProbeThrottleAuditTest {
         }
     }
 
-    private fun metric(line: String) = android.util.Log.i("AUDIT_METRIC", line)
+    private fun metric(line: String): Unit {
+        android.util.Log.i("AUDIT_METRIC", line)
+    }
 
     private suspend fun awaitIdle(tracker: AppInstallTracker, expected: Long) {
         withTimeout(60_000) {

@@ -15,6 +15,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Microphone workspace feature (opt-in, default off): runtime-requested
+         only when the user turns the Microphone toggle on. No audio is recorded
+         until a guest program opens the bridge FIFO, and nothing is persisted
+         on the host. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- A device without a microphone simply reports the capability
+         unsupported; installing on tablets/emulators must not be blocked. -->
+    <uses-feature
+        android:name="android.hardware.microphone"
+        android:required="false" />
     <!-- surfaced as the "File Access" row in Workspace Settings (API 30+).
          Granted only when the user opts in via the system "All files access"
          screen — never requested automatically. -->

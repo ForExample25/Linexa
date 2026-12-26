@@ -93,12 +93,12 @@ class AppInstallVersionGateTest {
     ): AppInstallCoordinator.JobState {
         val coordinator = coordinator(runtime, host)
         coordinator.install(WS, app)
-        val deadline = System.currentTimeMillis() + 10_000
+        val deadlineNanos = System.nanoTime() + 10_000 * 1_000_000L
         while (true) {
             val job = coordinator.jobs.value.values
                 .firstOrNull { it.app.id == app.id && it.isTerminal }
             if (job != null) return job
-            if (System.currentTimeMillis() > deadline) {
+            if (System.nanoTime() > deadlineNanos) {
                 fail("timed out waiting for the install job")
             }
             Thread.sleep(10)

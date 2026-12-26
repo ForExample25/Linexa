@@ -29,15 +29,16 @@ enum class WorkspaceCapability(val id: String, val featureId: String?) {
     GPU_ACCELERATION("gpu_acceleration", FEATURE_GPU),
     NETWORK_HOST("network_host", null),
     /**
-     * Guest-internal privilege emulation (`proot -0` root shell and the sudo
-     * mailbox). This is NOT Android root and grants no host privilege. It is a
-     * profile policy, never a per-workspace toggle: a user cannot opt a
-     * restricted or basic workspace into arbitrary root-emulated execution.
+     * Guest-internal privilege emulation (`proot -0` root terminal and the sudo
+     * mailbox). This is NOT Android root and grants no host privilege. Root is
+     * the default terminal identity (root-first policy, 2026-12-23), so this
+     * capability is available in every workspace profile; profiles still gate
+     * the optional integrations separately.
      */
     ROOT_EMULATION("root_emulation", null),
     CUSTOM_BIND_MOUNTS("custom_bind_mounts", null),
     BACKGROUND_SERVICES("background_services", null),
-    AUDIO_INPUT("audio_input", null),
+    AUDIO_INPUT("audio_input", "mic"),
     BLUETOOTH_SCAN("bluetooth_scan", null),
     BLUETOOTH_CONNECT("bluetooth_connect", null),
     BLUETOOTH_ADVERTISE("bluetooth_advertise", null),

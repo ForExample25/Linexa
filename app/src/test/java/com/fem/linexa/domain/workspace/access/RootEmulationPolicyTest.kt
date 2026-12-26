@@ -7,28 +7,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * emulated root is a permission-profile decision, not a guest
- * feature toggle and not a UI-only restriction. A Restricted or Recommended
- * workspace must never start a root-emulated session or the sudo mailbox;
- * only an explicitly selected Extended workspace (and pre-profile Legacy
- * workspaces, which keep their historic trust) may do so.
+ * Root-first terminal policy: guest root emulation is the default interactive
+ * terminal identity in every workspace profile. It remains guest UID 0 inside
+ * PRoot, not Android root, and grants no host privilege. Profiles continue to
+ * gate optional integrations (audio, clipboard, SSH, binds, GPU).
  */
 class RootEmulationPolicyTest {
 
     @Test
-    fun onlyExtendedAndLegacyAllowRootEmulation() {
-        assertFalse(
-            WorkspaceAccessPolicy.rootEmulationAllowed(WorkspaceAccessProfile.RESTRICTED)
-        )
-        assertFalse(
-            WorkspaceAccessPolicy.rootEmulationAllowed(WorkspaceAccessProfile.RECOMMENDED)
-        )
-        assertTrue(
-            WorkspaceAccessPolicy.rootEmulationAllowed(WorkspaceAccessProfile.EXTENDED)
-        )
-        assertTrue(
-            WorkspaceAccessPolicy.rootEmulationAllowed(WorkspaceAccessProfile.LEGACY)
-        )
+    fun everyProfileAllowsGuestRootEmulation() {
+        WorkspaceAccessProfile.entries.forEach { profile ->
+            assertTrue(
+                "$profile must allow the root-first default terminal identity",
+                WorkspaceAccessPolicy.rootEmulationAllowed(profile)
+            )
+        }
     }
 
     @Test
@@ -43,34 +36,18 @@ class RootEmulationPolicyTest {
     }
 
     @Test
-    fun resolutionDeniesRootEmulationToRestrictedAndRecommended() {
-        for (profile in listOf(
-            WorkspaceAccessProfile.RESTRICTED,
-            WorkspaceAccessProfile.RECOMMENDED
-        )) {
+    fun resolutionEnablesRootEmulationForEveryProfile() {
+        for (profile in WorkspaceAccessProfile.entries) {
             val result = WorkspaceAccessPolicy.resolve(
                 access = WorkspaceAccessState(profile = profile),
                 featureToggles = emptyMap(),
                 builtinDefaults = emptyMap()
             )
             assertEquals(
-                "$profile must not gain emulated root",
-                EffectiveCapabilityState.DENIED_BY_PROFILE,
+                "$profile must resolve root emulation as the default terminal capability",
+                EffectiveCapabilityState.ENABLED,
                 result.effectiveFor(WorkspaceCapability.ROOT_EMULATION)
             )
         }
-    }
-
-    @Test
-    fun resolutionEnablesRootEmulationOnlyForExtended() {
-        val result = WorkspaceAccessPolicy.resolve(
-            access = WorkspaceAccessState(profile = WorkspaceAccessProfile.EXTENDED),
-            featureToggles = emptyMap(),
-            builtinDefaults = emptyMap()
-        )
-        assertEquals(
-            EffectiveCapabilityState.ENABLED,
-            result.effectiveFor(WorkspaceCapability.ROOT_EMULATION)
-        )
     }
 }

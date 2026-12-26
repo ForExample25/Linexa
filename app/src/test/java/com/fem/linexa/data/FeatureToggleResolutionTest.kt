@@ -20,6 +20,9 @@ class FeatureToggleResolutionTest {
 
     private val defaults = linkedMapOf(
         "audio" to true,
+        // 2026-12 microphone work: AudioRecord capture is opt-in and off by
+        // default until the user grants RECORD_AUDIO.
+        "mic" to false,
         "clipboard" to true,
         "ssh" to false,
         "storage" to true,
@@ -39,8 +42,9 @@ class FeatureToggleResolutionTest {
     fun noOverridesKeepsEveryDefault() {
         val resolved = resolveFeatureToggles(defaults, emptyMap())
         assertEquals(defaults, resolved)
-        // Five original defaults + desktop (2026-08) + gpu (2026-09) + open-url.
-        assertEquals(8, resolved.size)
+        // Five original defaults + desktop (2026-08) + gpu (2026-09) + open-url
+        // + mic (2026-12).
+        assertEquals(9, resolved.size)
     }
 
     @Test
@@ -83,8 +87,9 @@ class FeatureToggleResolutionTest {
     fun unknownOverrideKeysAreCarriedThroughLosslessly() {
         val resolved = resolveFeatureToggles(defaults, mapOf("camera" to true, "audio" to true))
         assertTrue(resolved.getValue("camera"))
-        // GPU work (2026-09): 8 built-in defaults + the unknown "camera" override.
-        assertEquals(9, resolved.size)
+        // GPU work (2026-09) + mic Solid (2026-12): 9 built-in defaults + the
+        // unknown "camera" override.
+        assertEquals(10, resolved.size)
     }
 
     @Test
@@ -118,7 +123,7 @@ class FeatureToggleResolutionTest {
     /**
      * the catalog must contain ONLY features with a real mechanism.
      *
-     * `mic`, `gpu`, `usb`, `camera` and `location` used to render as ordinary
+     * `gpu`, `usb`, `camera` and `location` used to render as ordinary
      * working switches that persisted a Room row no code ever read, so flipping
      * one implied a capability that did not exist ('s own recommendation was
      * to remove or clearly label them). This is the guard: re-adding a feature
@@ -133,6 +138,8 @@ class FeatureToggleResolutionTest {
         val implemented = setOf(
             // WorkspaceAudioSupervisor
             "audio",
+            // WorkspaceMicSupervisor (AudioRecord -> guest FIFO, opt-in)
+            "mic",
             // WorkspaceClipboardSupervisor
             "clipboard",
             // WorkspaceFeatureSupervisor.reconcileSsh
@@ -162,10 +169,10 @@ class FeatureToggleResolutionTest {
 
     @Test
     fun theRemovedDecorativeTogglesStayOutOfTheCatalog() {
-        // `gpu` left this list in the 2026-09 GPU work: it now has a real
-        // mechanism (WorkspaceGpuSupervisor + VirglHostServer) and is listed
-        // in [theCatalogContainsOnlyImplementedFeatures] instead.
-        val removed = listOf("mic", "usb", "camera", "location")
+        // `gpu` left this list in the 2026-09 GPU work and `mic` in the
+        // 2026-12 microphone work: both now have a real mechanism and are
+        // listed in [theCatalogContainsOnlyImplementedFeatures] instead.
+        val removed = listOf("usb", "camera", "location")
         val shipped = WorkspaceContent.builtinFeatures.map { it.id }
 
         removed.forEach { id ->

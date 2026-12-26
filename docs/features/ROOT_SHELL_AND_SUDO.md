@@ -13,12 +13,23 @@
 
 ## 1. Purpose
 
-Linexa offers two ways to run commands with the guest's emulated root
-identity:
+Root-first terminal policy (2026-12-23): **every newly created interactive
+terminal starts as the guest's emulated root identity** — `proot -0`, UID 0,
+`HOME=/root`, working directory `/root` — with no Root Shell selection, sudo,
+or su required. The same guest root is also used by `sudo` one-shot commands.
 
-1. **Root Shell** — an interactive PTY launched by PRoot with `-0`.
-2. **`sudo`** — a non-interactive command typed in a normal `linexa` terminal,
-   executed by the app in a separate `-0` PRoot process.
+Linexa retains:
+
+1. **The default root terminal** — every workspace terminal, app launcher,
+   shortcut-created terminal, restart, and restored session launches with `-0`.
+2. **Root Shell** — an explicit menu action that opens the same guest-root
+   PTY (kept for discoverability and compatibility).
+3. **Optional normal-user shell** — an explicit Recent Sessions menu action
+   that runs the preserved `linexa` account via `--change-id=<uid>:<gid>`
+   (`/home/linexa`). It is never selected implicitly.
+4. **`sudo`** — a non-interactive command helper executed by the app in a
+   separate `-0` PRoot process, still available from the optional normal-user
+   shell.
 
 This document explains the identity model, both surfaces, the mailbox
 protocol behind `sudo`, its options and failure modes, and the limits of
@@ -28,90 +39,97 @@ root emulation.
 
 ## 2. Identity model
 
-| Property | Normal session | Root Shell | sudo bridge |
+| Property | Default terminal (root-first) | Optional normal user (`linexa`) | sudo bridge |
 |---|---|---|---|
 | Kernel UID | Android app UID | Android app UID | Android app UID |
-| PRoot identity flag | `--change-id=<uid>:<gid>` | `-0` | `-0` |
-| `id -u` / `whoami` | `1000` / `linexa` | `0` / `root` | `0` / `root` |
-| `HOME` | `/home/<user>` | account home | `/home/<user>` (one-shot default) |
+| PRoot identity flag | `-0` | `--change-id=<uid>:<gid>` | `-0` |
+| `id -u` / `whoami` | `0` / `root` | `1000` (or first free) / `linexa` | `0` / `root` |
+| `HOME` / cwd | `/root` | `/home/<user>` | `/home/<user>` (one-shot default) |
 | Filesystem owner on Android | app UID | app UID | app UID |
 | Host privilege | none | none | none |
 
 Root emulation means the process reports UID 0 and can write anywhere the app
 itself can write. It does not grant Android root, SELinux exemptions, or
 access to another app's data. No setuid bit or host privilege change is used.
+The guest root is the maximum practical privilege inside the existing PRoot
+architecture; it does not create kernel capabilities.
 
-`GuestIdentity.root(...)` produces `-0`; a normal account produces
-`--change-id=<uid>:<gid>`. `GuestRootfsInitializer.ensureGuestUser`
-guarantees the `linexa` account, so `id`, `whoami`, `$USER`, `$HOME`, and the
-shell prompt all resolve through `/etc/passwd` to the same account.
+`GuestIdentity.root(...)` produces `-0` and is now the default terminal
+identity (`TerminalIdentityPolicy.defaultTerminalIdentity`). A normal account
+produces `--change-id=<uid>:<gid>` through the explicit optional path.
+`GuestRootfsInitializer.ensureGuestUser` guarantees the `linexa` account and
+its `/home/linexa` data remain provisioned even when a rootfs/profile is newly
+created; existing workspaces adopt the root-first default without resetting or
+recreating the rootfs.
 
 ### 2.1 Permission profile gate
 
-Root emulation is a **profile decision**, not a guest toggle and not a
-UI-only restriction. The runtime re-reads the workspace's access profile at
-launch time (`WorkspaceAccessPolicy.rootEmulationAllowed`):
-
-| Profile | Root Shell | sudo bridge |
-|---|---|---|
-| Restricted | refused | not started |
-| Recommended (default) | refused | not started |
-| Extended | allowed | started |
-| Legacy (pre-profile workspaces) | allowed (historic trust) | started |
-
-The gate is enforced in the operation layer: `PRootContainerRuntime.openTerminal`
-refuses `asRoot` launches with a `SecurityException`, and
-`ensureRootExecBridge` withholds the mailbox for the same profiles. A live
-terminal keeps its launch-time policy; closing/reopening the terminal (or
-restarting the workspace) is the documented boundary at which a changed profile
-takes effect. A terminal restart preserves `asRoot`, but cannot bypass the
-launch-time check.
-
-The guest `sudo` shim may still be installed in the image (idempotent repair
-runs at every launch); without the app-side bridge it reports "root bridge is
-not running" instead of executing anything. The profile gate is independent of
+Root-first terminal policy makes guest root emulation available in **every**
+workspace permission profile (Restricted, Recommended, Extended, Legacy), so
+there is no profile that blocks opening the default terminal. This is guest
+UID 0 inside PRoot, not Android root: profiles still gate integrations such as
+shared storage, clipboard, audio, notifications, SSH, GPU and custom bind
+mounts. `WorkspaceAccessPolicy.rootEmulationAllowed` remains the single
+operation-layer gate and returns true for root-first; any future policy change
+is still enforced before launch. The sudo mailbox follows the same gate and is
+started alongside the root terminal. The profile gate is independent of
 Android permissions: it never grants host root, SELinux exemptions, or access
 to other apps' data.
 
 ---
 
-## 3. Root Shell
+## 3. Root Shell and optional normal-user shell
 
 ### 3.1 Entry point
 
-Root shell is opened from the terminal surface: open **Recent Sessions**
-(the terminal overview) and choose **Root shell** from the header's
-`⋯` menu. The menu item carries the explicit subtitle **“Emulated root — no
-Android privileges”**, because this is uid 0 inside the PRoot guest, not
-Android root. Keeping the action in the overflow menu means a
-rarely used action does not compete with the app catalog.
+Every newly created terminal is root by default; no menu action is required.
+For explicit identity selection, open **Recent Sessions** (the terminal
+overview) and use the header's `⋯` menu:
+
+- **Root shell** — explicit guest root (`-0`, `/root`), title **“Emulated root
+  — no Android privileges”**.
+- **Normal user shell (linexa)** — explicit optional normal user
+  (`--change-id`, `/home/linexa`), preserved for the existing account.
+
+The menu entries are explicit identity choices; default terminals, launchers,
+shortcuts, restarts and restored sessions never silently select the UID-1000
+account.
 
 ```
-TerminalSessionOverview (⋯ menu → Root shell)
+Recent Sessions menu
   → WorkspaceScreen (terminal overlay)
-    → AppLauncherViewModel.launchRootShell(title)
-      → RuntimeBinder.openRootTerminal(workspaceId)
-        → WorkspaceTerminalManager.openTerminal(asRoot = true)
-          → PRootContainerRuntime.openTerminal(asRoot = true)
-            → PRootLauncher.buildLaunchSpec(identity = GuestIdentity.root(...))
-              → proot -0 …
+    → AppLauncherViewModel.launchRootShell(title) or launchNormalUserShell(title)
+      → RuntimeBinder.openRootTerminal / openNormalUserTerminal(workspaceId)
+        → WorkspaceTerminalManager.openNewTerminal(..., normalUser = true)
+          → PRootContainerRuntime.openNormalUserTerminal(...)
+            → PRootLauncher.buildLaunchSpec(identity = GuestIdentity(name=linexa...))
+              → proot --change-id=<uid>:<gid> …
 ```
 
 The terminal overlay, not the Apps segment, consumes the successful launch
 and focuses the new window, so the entry works even when the Apps segment is
 not composed. The window is registered with a `TerminalWindowIdentity`
-(`appId = linexa:root-shell`) so the window overlay titles it "Root shell"
-from the first frame. A launch failure is reported in a dialog on the terminal
-surface; a launch that produces no PTY closes the provisional session and
-reports that the terminal did not start.
+(`appId = linexa:root-shell` / `linexa:normal-user-shell`) so the window
+overlay titles it correctly from the first frame. A launch failure is reported
+in a dialog on the terminal surface; a launch that produces no PTY closes the
+provisional session and reports that the terminal did not start.
+
+The default terminal launch path is simpler:
+
+```
+openTerminal / app launcher / shortcut / restart
+  → PRootContainerRuntime.openTerminal(asRoot = false or true)
+    → resolveLaunchIdentity(...) = TerminalIdentityPolicy.defaultTerminalIdentity(...)
+      → proot -0 -w /root … (HOME=/root, USER=LOGNAME=root)
+```
 
 ### 3.2 Relationship to sudo
 
 Root Shell is interactive: it has a real PTY, stdin, job control, and a shell
-prompt. Inside a root shell the helper sees `id -u = 0` and executes commands
-directly; the mailbox is not used. `sudo -i` and `sudo -s` are refused from a
-user session with guidance to use Root Shell, because the mailbox has no stdin
-forwarding.
+prompt. Because the default terminal is already root, the helper sees
+`id -u = 0` and executes commands directly; the mailbox is not used. `sudo -i`
+and `sudo -s` are refused from the optional normal-user shell with guidance to
+use Root Shell, because the mailbox has no stdin forwarding.
 
 ---
 
@@ -138,19 +156,19 @@ A setuid-root `sudo` requires the kernel to honor the setuid bit. A direct
 the bridge uses a separate app-owned `-0` PRoot process rather than a setuid
 `sudo`.
 
-**Important limitation:** the EPERM result does **not** cover every setuid
-binary. A host-PRoot test with the app's normal-user launch shape showed that
-util-linux `su` with a known root password reaches `uid=0(root)` — and a
+**Important correction (2026-12-12):** the EPERM result does **not** cover every
+setuid binary. A host-PRoot test with the app's normal-user launch shape showed
+that util-linux `su` with a known root password reaches `uid=0(root)` — and a
 **copied** `su` with mode `4755` does the same. Therefore:
 
 - a profile gate in the app cannot stop a guest from running a setuid `su`
   binary, and wrapping or deleting `/usr/bin/su` is not an authorization
   boundary;
 - `/etc/shadow` is not profile-aware authorization — a root password set in
-  one profile remains usable after a profile change;
-- profile-gated passwordless `su` is not implemented and remains blocked
-  until UID-changing syscalls and setuid-binary exec are denied at the
-  kernel/seccomp boundary for profiles that deny root emulation.
+  one profile remains usable after a downgrade;
+- profile-gated passwordless `su` is **BLOCKED** until UID-changing syscalls
+  and setuid-binary exec are denied at the kernel/seccomp boundary for
+  non-Profile-3 sessions.
 
 Guest UID 0 here is still not Android host root; no host privilege is gained.
 
@@ -308,18 +326,16 @@ interception and resume. The first run creates the file; the guest receives
 `EEXIST` from the second. `mktemp` retries, but pacman's `db.lck` probe treats
 the false `EEXIST` as a live lock.
 
-Every fake-root (`-0`) launch — sudo one-shots, Root Shell, the in-app package
-path, and root daemons — carries `PROOT_NO_SECCOMP=1`. Normal
-`--change-id=1000:1000` terminals keep PRoot's acceleration. The one-time
-seccomp probe strips the variable before probing, so it still tests the
-kernel rather than its own workaround. `PROOT_NO_SECCOMP` is in the guest
-environment filter and is not visible to guest programs.
+Every fake-root (`-0`) launch — including the default terminal, sudo
+one-shots, Root Shell, the in-app package path, and root daemons — carries
+`PROOT_NO_SECCOMP=1`. The optional explicit normal-user (`--change-id`)
+terminal keeps PRoot's acceleration. The one-time seccomp probe strips the
+variable before probing, so it still tests the kernel rather than its own
+workaround. `PROOT_NO_SECCOMP` is in the guest environment filter and is not
+visible to guest programs.
 
 This is a performance trade-off confined to privileged operations and is
 distro-neutral because the corruption is in PRoot's fake-root interception.
-Removing or narrowing this workaround is deferred pending on-device
-measurement and a reproducer; `PROOT_NO_SECCOMP=1` therefore remains set for
-every fake-root launch.
 
 ---
 
@@ -348,13 +364,30 @@ pacman in the shared bridge. The opt-out belongs to the workspace's
 distribution configuration, as it would on a real Arch system whose kernel
 lacks Landlock.
 
+### 7.1 Debian/Ubuntu apt sandbox under PRoot
+
+apt drops download methods to the `_apt` user with `setresuid`. PRoot's
+guest root is emulated (the kernel still sees the Android app UID), so the
+privilege drop fails with `setresuid (1: Operation not permitted)` and
+`apt update` / `apt install` abort with `Method http has died unexpectedly`.
+Linexa's managed `/etc/apt/apt.conf.d/99linexa-lock-wait` drop-in therefore
+also sets:
+
+```conf
+APT::Sandbox::User "root";
+```
+
+The package remains confined to the PRoot guest; this is not Android root and
+adds no host privilege. Existing apt workspaces adopt the drop-in on their
+next launch without a rootfs reset.
+
 ---
 
 ## 8. Lifecycle
 
 | Event | Bridge action |
 |---|---|
-| First terminal (normal or Root Shell) opens | `start()`: create marker and heartbeat, sweep abandoned requests, start polling. Idempotent. |
+| First terminal (default root or optional normal user) opens | `start()`: create marker and heartbeat, sweep abandoned requests, start polling. Idempotent. |
 | Last terminal of the workspace closes | `stop()`: stop accepting requests, delete marker and heartbeat. Claimed handlers keep running and still write `status`. |
 | Workspace stops | Same stop, before PTYs are destroyed. |
 | App process dies | Marker remains stale but heartbeat stops; a waiting guest fails after 30 s with guidance. |
@@ -390,7 +423,7 @@ Observable limits:
 | Runtime hardlink families | A hardlink family created after extraction can get an absolute host-path symlink target from PRoot. Emulated root resolves it; UID 1000 gets `ENOENT`. | `sudo <command>` or Root Shell until the rootfs is repaired |
 | No sudo timestamp or password cache | `sudo -v`/`-k` are no-ops; every command runs directly. | — |
 | Root is emulated | A workspace "root" has exactly the app's filesystem access. | — |
-| Workspace-level trust | Within the profiles that allow root emulation (Extended, Legacy), any process that can execute `/usr/local/bin/sudo` can run root-emulated commands. Restricted/Recommended do not start the bridge. | — |
+| Workspace-level trust | Root-first makes guest root the default in every profile; any process that can execute `/usr/local/bin/sudo` can run root-emulated commands (inherent to PRoot, where the app UID already owns the entire rootfs). | — |
 
 ---
 

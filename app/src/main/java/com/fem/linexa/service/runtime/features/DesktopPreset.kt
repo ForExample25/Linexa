@@ -199,7 +199,9 @@ enum class DesktopPreset(
          * only for this one-shot initial install, and
          * `-o Acquire::Languages=none` on both update and install to avoid
          * downloading translation indexes. [simulateCommand] mirrors the same
-         * package list and install options so its size quote matches.
+         * package list and install options so its size quote matches. Pacman
+         * uses `-Syu` rather than `-Sy` so desktop provisioning never creates an
+         * unsupported partial upgrade.
          */
         fun installCommand(preset: DesktopPreset, packageManagerKey: String): String? {
             val key = packageManagerKey.trim().lowercase()
@@ -211,7 +213,7 @@ enum class DesktopPreset(
                     KEY_APT -> "apt-get update $APT_UPDATE_OPTIONS && " +
                         "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_INSTALL_OPTIONS " +
                         aptPackageNames(XFCE).joinToString(" ")
-                    KEY_PACMAN -> "pacman -Sy --noconfirm --needed xfce4 xfce4-terminal dbus-x11"
+                    KEY_PACMAN -> "pacman -Syu --noconfirm --needed xfce4 xfce4-terminal dbus-x11"
                     KEY_APK -> "apk update && apk add xfce4 xfce4-terminal dbus-x11"
                     KEY_DNF -> "dnf install -y @xfce-desktop-environment xfce4-terminal dbus-x11"
                     KEY_ZYPPER -> "zypper --non-interactive install -y -t pattern xfce xfce4-terminal dbus-x11"
@@ -225,7 +227,7 @@ enum class DesktopPreset(
                     KEY_APT -> "apt-get update $APT_UPDATE_OPTIONS && " +
                         "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_INSTALL_OPTIONS " +
                         aptPackageNames(LXQT).joinToString(" ")
-                    KEY_PACMAN -> "pacman -Sy --noconfirm --needed lxqt lxqt-terminal dbus-x11"
+                    KEY_PACMAN -> "pacman -Syu --noconfirm --needed lxqt lxqt-terminal dbus-x11"
                     KEY_APK -> "apk update && apk add lxqt-core lxqt-terminal dbus-x11"
                     KEY_DNF -> "dnf install -y @lxqt-desktop-environment lxqt-terminal dbus-x11"
                     KEY_ZYPPER -> "zypper --non-interactive install -y -t pattern lxqt lxqt-terminal dbus-x11"
@@ -235,7 +237,7 @@ enum class DesktopPreset(
                     KEY_APT -> "apt-get update $APT_UPDATE_OPTIONS && " +
                         "DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_INSTALL_OPTIONS " +
                         aptPackageNames(OPENBOX).joinToString(" ")
-                    KEY_PACMAN -> "pacman -Sy --noconfirm --needed openbox xterm dbus-x11"
+                    KEY_PACMAN -> "pacman -Syu --noconfirm --needed openbox xterm dbus-x11"
                     KEY_APK -> "apk update && apk add openbox xterm dbus-x11"
                     KEY_DNF -> "dnf install -y openbox xterm dbus-x11"
                     KEY_ZYPPER -> "zypper --non-interactive install -y openbox xterm dbus-x11"

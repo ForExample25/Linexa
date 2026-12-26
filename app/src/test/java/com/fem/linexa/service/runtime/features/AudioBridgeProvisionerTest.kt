@@ -314,10 +314,44 @@ class AudioBridgeProvisionerTest {
     }
 
     @Test
-    fun theUnloadIsSafeOnAGuestWithoutPulse() {
+    fun theUnloadIsSafeOnAGuestWithoutPulseAndDoesNotExitTheShell() {
         val command = AudioBridgeProvisioner.PACTL_UNLOAD_SINK_COMMAND
-        assertTrue(command.contains("command -v pactl >/dev/null 2>&1 || exit 0"))
-        assertTrue("must never fail a teardown", command.trimEnd().endsWith("exit 0"))
+        assertTrue(command.contains("if command -v pactl >/dev/null 2>&1; then"))
+        assertTrue("must never fail a teardown", command.trimEnd().endsWith("true"))
+        // Regression (device 2026-12-25): an embedded `exit 0` skipped the
+        // FIFO/config cleanup appended by uninstallCommand().
+        assertFalse(command.contains("exit"))
+    }
+
+    @Test
+    fun pulseUnloadQuotesShellVariablesCorrectlyAndTargetsOnlyOurModule() {
+        val command = AudioBridgeProvisioner.PACTL_UNLOAD_SINK_COMMAND
+        // A raw backslash before the quote would pass a literal \" to sh.
+        assertFalse("must not emit backslash-escaped quotes", command.contains("\\\""))
+        assertTrue(command.contains("if [ \"\$name\" = \"module-pipe-sink\" ] &&"))
+        assertTrue(command.contains("printf '%s' \"\$args\""))
+        assertTrue(command.contains("grep -q 'sink_name=${AudioBridgeProvisioner.PULSE_SINK_NAME}'"))
+        assertTrue(command.contains("pactl unload-module \"\$id\""))
+        // Unloading by module name alone would also remove another
+        // module-pipe-sink the user's own audio setup loaded.
+        assertFalse(command.contains("pactl unload-module module-pipe-sink"))
+    }
+
+    @Test
+    fun uninstallCleanupStillRunsOnAGuestWithoutPactl() {
+        val marker = java.io.File.createTempFile("linexa-audio-uninstall", ".fifo")
+        try {
+            val process = ProcessBuilder(
+                "sh",
+                "-c",
+                AudioBridgeProvisioner.PACTL_UNLOAD_SINK_COMMAND + "; rm -f '${marker.absolutePath}'; exit 0"
+            ).redirectErrorStream(true).start()
+            val output = process.inputStream.bufferedReader().readText()
+            assertEquals("unexpected shell output: $output", 0, process.waitFor())
+            assertFalse("cleanup after the pulse unload must still run", marker.exists())
+        } finally {
+            marker.delete()
+        }
     }
 
     // ── uninstall ──

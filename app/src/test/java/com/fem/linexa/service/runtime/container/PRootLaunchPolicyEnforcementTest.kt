@@ -128,8 +128,8 @@ class PRootLaunchPolicyEnforcementTest {
 
     /** The fake writes its log from the spawned script, so a just-started daemon is a race. */
     private fun awaitInvocations(min: Int, timeoutMs: Long = 10_000): List<FakeProot.Invocation> {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             val invocations = FakeProot.invocations(prootDir)
             if (invocations.size >= min) return invocations
             Thread.sleep(50)

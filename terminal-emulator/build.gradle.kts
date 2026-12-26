@@ -11,7 +11,7 @@ plugins {
 
 android {
     namespace = "com.termux.terminal"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         // The app module requires API 28 (its own floor since the real-PTY

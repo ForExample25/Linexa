@@ -18,8 +18,11 @@ import com.fem.linexa.service.runtime.desktop.X11SessionState
 import com.fem.linexa.service.runtime.features.ClipboardBridgeProvisioner
 import com.fem.linexa.service.runtime.features.AudioBridgeProvisioner
 import com.fem.linexa.service.runtime.features.NotifySendProvisioner
+import com.fem.linexa.service.runtime.features.CaptureAvailability
+import com.fem.linexa.service.runtime.features.RecordingAudioCapture
 import com.fem.linexa.service.runtime.features.RecordingAudioSink
 import com.fem.linexa.service.runtime.features.RecordingGuestFeatureHost
+import com.fem.linexa.service.runtime.features.RecordingMicSink
 import com.fem.linexa.service.runtime.features.RecordingHostClipboard
 import com.fem.linexa.service.runtime.features.RecordingNotificationBridge
 import com.fem.linexa.service.runtime.features.RecordingUrlOpener
@@ -28,6 +31,7 @@ import com.fem.linexa.service.runtime.features.SshdProvisioner
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceFeatureReconciler
+import com.fem.linexa.service.runtime.features.WorkspaceMicSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNetworkProvisioner
 import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
@@ -205,6 +209,15 @@ class WorkspaceSessionSupervisorTest {
                 sink = audioSink,
                 scope = notificationScope,
                 sourceFor = { audioSource },
+                reopenDelayMillis = 20L
+            ),
+            // Microphone capture: default-off; permission-denied keeps any
+            // accidental toggle from starting a blocking pump in the suite.
+            WorkspaceMicSupervisor(
+                host = featureHost,
+                capture = RecordingAudioCapture(availability = CaptureAvailability.PERMISSION_DENIED),
+                scope = notificationScope,
+                sinkFor = { RecordingMicSink() },
                 reopenDelayMillis = 20L
             ),
             // the open-url half. Same isolation; no guest records are
@@ -877,6 +890,13 @@ class WorkspaceSessionSupervisorTest {
                     sink = audioSink,
                     scope = notificationScope,
                     sourceFor = { audioSource },
+                    reopenDelayMillis = 20L
+                ),
+                WorkspaceMicSupervisor(
+                    host = featureHost,
+                    capture = RecordingAudioCapture(availability = CaptureAvailability.PERMISSION_DENIED),
+                    scope = notificationScope,
+                    sinkFor = { RecordingMicSink() },
                     reopenDelayMillis = 20L
                 ),
                 // the open-url half. Same isolation; no guest records are

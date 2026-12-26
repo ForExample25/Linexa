@@ -39,13 +39,16 @@ linexa:
     shell: /bin/bash
     shell_args:
       - --login
-    user: linexa
-    home: /home/linexa
+    # Root-first terminal default (2026-12-23): interactive terminals run
+    # as guest root (`proot -0`) with HOME=/root. The `linexa` normal-user
+    # account and /home/linexa are still provisioned as an optional identity.
+    user: root
+    home: /root
     variables:
-      LINEXA_WORKSPACE: /home/linexa
+      LINEXA_WORKSPACE: /root
 
   workspace:
-    directory: /home/linexa
+    directory: /root
 
   shell_config:
     aliases:
@@ -57,7 +60,7 @@ linexa:
 
   init:
     post_install:
-      - "mkdir -p /home/linexa/projects /home/linexa/scripts /home/linexa/bin"
+      - "mkdir -p /root/projects /root/scripts /root/bin /home/linexa/projects /home/linexa/scripts /home/linexa/bin"
     first_boot:
       - "pacman-key --init && pacman-key --populate archlinuxarm || true"
 

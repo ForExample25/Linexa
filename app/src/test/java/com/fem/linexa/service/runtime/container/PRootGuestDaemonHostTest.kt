@@ -102,8 +102,8 @@ class PRootGuestDaemonHostTest {
      * least [n] invocations are on disk, then return them.
      */
     private fun awaitInvocations(n: Int = 1): List<FakeProot.Invocation> {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + 10_000 * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             val current = FakeProot.invocations(prootDir)
             if (current.size >= n) return current
             Thread.sleep(50)

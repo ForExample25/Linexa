@@ -107,7 +107,7 @@
     <string name="install_access_profile_recommended_title">推荐</string>
     <string name="install_access_profile_recommended_desc">剪贴板、通知、音频和共享存储默认开启；SSH 和 GPU 默认关闭。</string>
     <string name="install_access_profile_extended_title">扩展</string>
-    <string name="install_access_profile_extended_desc">供高级使用。与“推荐”相同的初始默认值，另加 root 模拟会话和自定义绑定挂载。</string>
+    <string name="install_access_profile_extended_desc">供高级使用。与“推荐”相同的初始默认值，另加自定义绑定挂载。</string>
     <string name="install_access_profile_legacy_title">旧版</string>
     <string name="install_access_profile_legacy_desc">现有工作区行为。此配置永远不会分配给新工作区。</string>
     <string name="install_access_profile_default">默认</string>
@@ -713,7 +713,7 @@
     <string name="capability_custom_bind_mounts_title">自定义绑定挂载</string>
     <string name="capability_custom_bind_mounts_desc">将额外的宿主文件夹挂载到工作区。</string>
     <string name="capability_root_emulation_title">Root 模拟</string>
-    <string name="capability_root_emulation_desc">以模拟的 UID 0 运行访客命令。需要“扩展”配置文件；这不是 Android root。</string>
+    <string name="capability_root_emulation_desc">以模拟的 UID 0 运行访客命令。这是默认终端身份；这不是 Android root。</string>
     <string name="capability_network_host_title">宿主网络</string>
     <string name="capability_network_host_desc">工作区在无隔离的情况下使用设备网络。</string>
     <string name="capability_background_services_title">后台服务</string>
@@ -854,6 +854,7 @@
     <string name="terminal_overview_capacity_reason">关闭空闲 Shell 以腾出名额</string>
     <string name="terminal_overview_more">终端菜单</string>
     <string name="terminal_root_shell_desc">模拟 root — 无 Android 权限</string>
+    <string name="terminal_normal_user_shell_desc">可选普通用户 — 无管理员权限</string>
     <string name="management_terminal_host_shell">主机 Shell</string>
     <string name="management_terminal_connecting">正在启动 Linexa 终端…</string>
     <string name="terminal_settings_recent_layout_title">最近会话</string>
@@ -1452,6 +1453,7 @@
     <string name="haven_files">文件</string>
     <string name="haven_packages">软件包</string>
     <string name="haven_root_shell">Root Shell</string>
+    <string name="haven_normal_user_shell">普通用户 Shell (linexa)</string>
     <string name="haven_commands_title">命令</string>
     <string name="haven_command_opening">正在打开新终端…</string>
     <string name="haven_command_sent">已发送到终端</string>
@@ -1865,6 +1867,7 @@
     <string name="operation_phase_provisioning">配置中</string>
     <!-- Fixed operation messages generated outside the composition. -->
     <string name="operation_error_download_interrupted">下载已中断</string>
+    <string name="operation_error_download_timeout">由于已达到 Android 后台数据时间限制，下载已暂停。已保留部分数据；请重新打开 Linexa 并重试以继续。</string>
     <string name="operation_error_unknown">未知错误</string>
     <string name="operation_error_distro_unavailable">发行版不可用：%1$s</string>
     <string name="operation_error_resolve_url">无法解析 %1$s 的下载地址</string>
@@ -2102,4 +2105,17 @@
     <string name="catalog_release_count">%1$d 个版本</string>
     <string name="catalog_install">安装</string>
     <string name="catalog_bundled">内置</string>
+    <string name="feature_mic_title">麦克风</string>
+    <string name="feature_mic_desc">在工作区中录制设备麦克风的音频</string>
+    <string name="feature_mic_unavailable">工作区运行后启动</string>
+    <string name="feature_mic_active">工作区应用可以从 Android 麦克风录音</string>
+    <string name="feature_mic_active_via">工作区应用可以从 Android 麦克风录音（%1$s）</string>
+    <string name="feature_mic_permission_denied">Android 尚未允许访问麦克风</string>
+    <string name="feature_mic_unsupported">此设备未提供麦克风输入</string>
+    <string name="feature_mic_conflict">此工作区有自己的 ALSA 配置，已保持不变</string>
+    <string name="workspace_permissions_microphone_permission_title">麦克风权限</string>
+    <string name="workspace_permissions_microphone_permission_waiting">麦克风访问已关闭。开启麦克风会向 Android 请求权限；在工作区应用开始监听之前不会录制任何内容。</string>
+    <string name="workspace_permissions_microphone_permission_denied">麦克风访问被拒绝。请打开系统设置以允许访问；Linexa 不会再次询问。</string>
+    <string name="workspace_permissions_grant_microphone">允许使用麦克风</string>
+    <string name="workspace_permissions_open_microphone_settings">打开应用设置</string>
 </resources>

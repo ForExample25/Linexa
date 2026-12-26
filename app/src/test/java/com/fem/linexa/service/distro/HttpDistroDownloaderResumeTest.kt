@@ -56,8 +56,8 @@ class HttpDistroDownloaderResumeTest {
     }
 
     private fun awaitServed(server: FakeHttpServer, expected: Int) {
-        val deadline = System.currentTimeMillis() + 5_000
-        while (System.currentTimeMillis() < deadline && server.served < expected) {
+        val deadlineNanos = System.nanoTime() + 5_000 * 1_000_000L
+        while (System.nanoTime() < deadlineNanos && server.served < expected) {
             Thread.sleep(20)
         }
         assertEquals("connections served by the scripted server", expected, server.served)

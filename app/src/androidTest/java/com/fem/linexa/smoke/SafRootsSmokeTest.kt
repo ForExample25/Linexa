@@ -11,8 +11,10 @@ import org.junit.runner.RunWith
 /**
  * 10B smoke row 4: the SAF DocumentsProvider answers a
  * roots query for its manifest authority (`${applicationId}.docs` →
- * `com.fem.linexa.docs`). Read-only by contract: the query only READS the
- * roots cursor; nothing is created, modified, or deleted.
+ * `${applicationId}.docs`). Read-only by contract: the query only READS the
+ * roots cursor; nothing is created, modified, or deleted. The authority is
+ * derived from the target package so the side-by-side Lab variant
+ * (`com.fem.linexa.lab.docs`) is testable too.
  */
 @RunWith(AndroidJUnit4::class)
 class SafRootsSmokeTest {
@@ -20,7 +22,7 @@ class SafRootsSmokeTest {
     @Test
     fun theDocumentsProviderExposesAtLeastOneRoot() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val rootsUri = DocumentsContract.buildRootsUri("com.fem.linexa.docs")
+        val rootsUri = DocumentsContract.buildRootsUri("${context.packageName}.docs")
         val cursor = context.contentResolver.query(rootsUri, null, null, null, null)
         assertNotNull("the SAF roots query must not return null for $rootsUri", cursor)
         cursor!!.use {

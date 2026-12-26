@@ -88,6 +88,15 @@ class WorkspaceFeatureReconcilerTest {
             reopenDelayMillis = 10L
         )
 
+    private fun micSupervisor(guest: RecordingGuestFeatureHost) =
+        WorkspaceMicSupervisor(
+            host = guest,
+            capture = RecordingAudioCapture(availability = CaptureAvailability.PERMISSION_DENIED),
+            scope = scope,
+            sinkFor = { RecordingMicSink() },
+            reopenDelayMillis = 10L
+        )
+
     private fun xdgOpenSupervisor(guest: RecordingGuestFeatureHost) =
         WorkspaceXdgOpenSupervisor(
             host = guest,
@@ -106,6 +115,7 @@ class WorkspaceFeatureReconcilerTest {
         notificationSupervisor(guest),
         clipboardSupervisor(guest),
         audioSupervisor(guest),
+        micSupervisor(guest),
         xdgOpenSupervisor(guest),
         WorkspaceNetworkProvisioner(repository, guest, HostDnsProvider { emptyList() }),
         WorkspaceHealthRegistry()
@@ -379,6 +389,7 @@ class WorkspaceFeatureReconcilerTest {
             notificationSupervisor(guest),
             clipboardSupervisor(guest),
             audioSupervisor(guest),
+            micSupervisor(guest),
             xdgOpenSupervisor(guest),
             WorkspaceNetworkProvisioner(launchRepository, guest, HostDnsProvider { emptyList() }),
             WorkspaceHealthRegistry()
@@ -498,6 +509,7 @@ class WorkspaceFeatureReconcilerTest {
             notificationSupervisor(guest),
             clipboardSupervisor(guest),
             audioSupervisor(guest),
+            micSupervisor(guest),
             xdgOpenSupervisor(guest),
             WorkspaceNetworkProvisioner(brokenRepository, guest, HostDnsProvider { emptyList() }),
             WorkspaceHealthRegistry()

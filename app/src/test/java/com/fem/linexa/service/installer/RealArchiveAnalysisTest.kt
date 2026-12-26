@@ -171,7 +171,7 @@ class RealArchiveAnalysisTest {
             var analysisFile = archive
             var note = ""
             try {
-                val started = System.currentTimeMillis()
+                val startedNanos = System.nanoTime()
                 val result = try {
                     analyze(analysisFile, workspaceId)
                 } catch (e: Throwable) {
@@ -194,7 +194,7 @@ class RealArchiveAnalysisTest {
                     note = "\tnote=pre-decompressed-with-zstd-cli"
                     analyze(tar, workspaceId)
                 }
-                val elapsed = (System.currentTimeMillis() - started) / 1000
+                val elapsed = (System.nanoTime() - startedNanos) / 1_000_000_000L
                 val lineBase = "${archive.name}\t${archive.length()}\t${elapsed}s"
                 when (result) {
                     is AnalyzeResult.Success -> {

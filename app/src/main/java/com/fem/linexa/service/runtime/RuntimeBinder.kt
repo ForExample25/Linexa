@@ -164,6 +164,11 @@ class RuntimeBinder internal constructor(
     /**
      * Explicitly open a fresh terminal in [workspaceId] and return its id.
      *
+     * Root-first (2026-12-23): every newly created default terminal opens as
+     * guest root (`-0`, `/root`). [openRootTerminal] is retained for explicit
+     * root callers, and [openNormalUserTerminal] is the explicit optional
+     * normal-user (`linexa`) path.
+     *
      * Part 15–17: the workspace has no terminal until somebody calls this (or
      * [openRootTerminal]). The request is captured against the workspace's
      * current session epoch *before* any suspension, then validated, limited
@@ -190,11 +195,31 @@ class RuntimeBinder internal constructor(
     }
 
     /**
-     * Issue #1 (2026-09-03): opens a terminal session as the emulated ROOT
-     * account — the explicit elevation surface for operations that
-     * require root (`as_root: true` metadata shortcuts, "Root Shell"
-     * cards). Same limit/session rules as [openTerminal]; a root terminal
-     * occupies an ordinary slot.
+     * Root-first (2026-12-23): opens an explicit OPTIONAL normal-user
+     * (`linexa` / `--change-id`) terminal. Default terminals, launchers,
+     * shortcuts and restores never select this implicitly; root is the
+     * default identity. Same limit/session rules as [openTerminal].
+     */
+    suspend fun openNormalUserTerminal(
+        workspaceId: String,
+        persistenceRequest: Boolean = false
+    ): String {
+        val epoch = workspaceTerminalManager.sessionEpoch(workspaceId)
+        val rootfsPath = fileManager.getRootfsPath(workspaceId).absolutePath
+        return workspaceTerminalManager.openNewTerminal(
+            workspaceId,
+            rootfsPath,
+            expectedEpoch = epoch,
+            persistenceRequest = persistenceRequest,
+            normalUser = true
+        )
+    }
+
+    /**
+     * Root-first (2026-12-23): opens a root terminal session. Retained for
+     * the explicit Root Shell / `as_root` shortcuts; it produces the same
+     * guest-root identity as the default [openTerminal]. Same limit/session
+     * rules as [openTerminal]; a root terminal occupies an ordinary slot.
      */
     suspend fun openRootTerminal(
         workspaceId: String,

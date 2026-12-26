@@ -36,12 +36,13 @@
 # Every command is Debian-specific and verified against Debian's package
 # archive layout (bookworm/trixie):
 #   - apt-get (never bare apt) with `-y` everywhere: no interactive prompts;
-#   - the terminal runs as the `linexa` USER (issue #1); app-initiated
-#     package operations run through Linexa's root-emulated package queue,
-#     so these commands need no sudo. Typed manually, plain `apt-get` works
-#     because the proot guest's system writes are granted at the runtime
-#     layer, and `sudo` (Linexa's provisioned privilege bridge) is available
-#     for muscle-memory commands;
+#   - the terminal runs as guest root (`proot -0`, issue root-first
+#     2026-12-23); app-initiated package operations also run in Linexa's
+#     root-emulated package queue, so commands need no sudo. Typed manually,
+#     plain `apt-get` works because the guest root identity owns the guest
+#     filesystem at the PRoot layer; `sudo` (Linexa's provisioned privilege
+#     bridge) stays available for muscle-memory commands, and the `linexa`
+#     account remains provisioned as the optional normal-user identity;
 #   - every software entry declares BOTH install and remove where the
 #     archive supports both — the incomplete remove-only entries the
 #     TinyContainer reference had are normalized (see TinyQuickCommands for
@@ -55,13 +56,13 @@
 #     (no user namespaces on Android kernels) — the install commands create
 #     them, exactly like the TinyContainer reference does.
 #
-# USER ENVIRONMENT (issue #1/#13)
+# USER ENVIRONMENT (root-first, 2026-12-23)
 #
-# user: linexa, home: /home/linexa — the terminal runs as the REAL `linexa`
-# account (proot --change-id with the uid/gid from /etc/passwd; the account
-# is guaranteed at launch). `~` is /home/linexa, so the prompt reads
-# `linexa@localhost:~$`, and `cd ~/linexa` lands in the project directory
-# the post_install step creates.
+# user: root, home: /root — every interactive terminal runs as the REAL guest
+# root identity (`proot -0` with uid/gid 0 from /etc/passwd). `~` is /root,
+# so the prompt reads `root@localhost:~#`. The `linexa` normal-user account
+# and its /home/linexa home stay provisioned as the optional normal-user
+# identity; the post_install step creates project directories for both.
 linexa:
   schema_version: 2
 
@@ -85,28 +86,28 @@ linexa:
   package_manager:
     type: apt
 
-  # ── Runtime environment (issue #1) ──────────────────────────────────
+  # ── Runtime environment ─────────────────────────────────────────────
   environment:
     shell: /bin/bash
     shell_args:
       - --login
-    # The normal user. Launched via proot --change-id=<uid from
-    # /etc/passwd>; GuestRootfsInitializer.ensureGuestUser creates the
-    # account (uid 1000 when free) if the image lacks it.
-    user: linexa
-    # The account home — `~` in the prompt, `cd ~` lands here.
-    home: /home/linexa
+    # Root-first terminal default (2026-12-23): interactive terminals run
+    # as guest root (`proot -0`) with HOME=/root. The `linexa` normal-user
+    # account is still provisioned by GuestRootfsInitializer.ensureGuestUser
+    # (uid 1000 when free) as the optional normal-user identity.
+    user: root
+    home: /root
     variables:
       # Kept for scripts that referenced it in earlier builds.
-      LINEXA_WORKSPACE: /home/linexa
+      LINEXA_WORKSPACE: /root
 
   # Issue #2 (2026-09-04): the terminal's startup directory is ALWAYS the
-  # account home (prompt `linexa@localhost:~$`), regardless of this
+  # resolved home (prompt `root@localhost:~#`), regardless of this
   # declaration — the runtime no longer honors `linexa.workspace.directory`
   # for the startup directory, and the equivalent `~/linexa` folder is not
   # created. Kept (pointing at the home) so the schema stays complete.
   workspace:
-    directory: /home/linexa
+    directory: /root
 
   shell_config:
     aliases:
@@ -122,7 +123,7 @@ linexa:
     # created. (The old `mkdir -p /home/linexa/linexa ...` produced the
     # "linexa inside linexa" directory the requirement forbids.)
     post_install:
-      - "mkdir -p /home/linexa/projects /home/linexa/scripts /home/linexa/bin"
+      - "mkdir -p /root/projects /root/scripts /root/bin /home/linexa/projects /home/linexa/scripts /home/linexa/bin"
     # One-shot: Debian base ships NO sudo — install it so the distro's real
     # binary exists underneath Linexa's provisioned privilege bridge
     # (Ubuntu ships sudo already, so only Debian needs this). `|| true`

@@ -68,8 +68,8 @@ class WorkspaceAudioSupervisorTest {
 
     /** Waits for [predicate], so a pump running on another thread is assertable. */
     private fun await(what: String, timeoutMs: Long = 2_000L, predicate: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             if (predicate()) return
             Thread.sleep(5)
         }

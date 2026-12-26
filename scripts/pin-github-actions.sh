@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pins every `uses: owner/repo@vN` in .github/workflows to the commit that the
-# tag names now, keeping the tag as a comment (Supply-chain pin). Needs network.
+# tag names now, keeping the tag as a comment. Needs network.
 # Review the diff before committing.
 set -euo pipefail
 cd "$(dirname "$0")/.."

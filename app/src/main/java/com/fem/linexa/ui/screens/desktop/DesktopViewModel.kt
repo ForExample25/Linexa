@@ -1911,10 +1911,12 @@ class DesktopViewModel @Inject constructor(
         isServerAlive: (() -> Boolean)? = null
     ): Boolean {
         return withContext(Dispatchers.IO) {
-            val start = System.currentTimeMillis()
+            // Monotonic milliseconds: a wall-clock step during startup must
+            // not expire this short readiness budget early.
+            val start = System.nanoTime() / 1_000_000L
             val deadline = start + timeoutMs
             var listening = false
-            while (System.currentTimeMillis() < deadline) {
+            while (System.nanoTime() / 1_000_000L < deadline) {
                 try {
                     Socket().use { socket ->
                         socket.connect(
@@ -1930,7 +1932,7 @@ class DesktopViewModel @Inject constructor(
                     // The server exited without ever opening the port: no
                     // amount of further polling changes the answer.
                     if (isServerAlive?.invoke() == false) break
-                    val after = System.currentTimeMillis()
+                    val after = System.nanoTime() / 1_000_000L
                     val wait = DesktopPortPoll.delayAfterFailure(
                         elapsedMs = after - start,
                         remainingMs = deadline - after

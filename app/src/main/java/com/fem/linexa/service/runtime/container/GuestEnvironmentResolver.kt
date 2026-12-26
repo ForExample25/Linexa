@@ -3,31 +3,23 @@ package com.fem.linexa.service.runtime.container
 import com.fem.linexa.service.rootfs.RootFsMetadata
 
 /**
- * Issue #4 (2026-09-03) — resolves the guest environment a workspace launches
- * into: the effective `HOME`, the terminal's startup directory (the
- * **workspace**), and the identity name, from the declared RootFS metadata.
+ * Resolves the guest environment a workspace launches into: the effective
+ * `HOME`, the terminal's startup directory, and the declared normal-user
+ * identity name, from the declared RootFS metadata.
  *
- * ## Why this exists
+ * ## Root-first default (2026-12-23)
  *
- * The terminal used to start in `/root` unconditionally: `PRootLauncher`'s
- * default `-w /root` + `HOME=/root`, with no notion of a user workspace.
- * Starting in `/root` was never technically required — the PTY child's HOST
- * cwd is the app's `filesDir` (a guest path there would kill the fork before
- * proot exists), so the guest cwd was free to be anything. It was simply the
- * proot-distro historical default. This resolver makes the startup directory
- * a declared, deterministic property of the image:
+ * The default environment is the guest root identity: `/root`, `root`, and
+ * `/root` as startup directory. Every newly created interactive terminal runs
+ * through [TerminalIdentityPolicy] as guest root regardless of an older
+ * workspace's persisted declaration, so existing workspaces adopt the policy
+ * without resetting their rootfs.
  *
- * - `linexa.environment.home` → `HOME` (default `/home/linexa` — the
- *   normal-user home; issue #1, 2026-09-03);
- * - the terminal's `-w` → the HOME itself, so the prompt reads `~`
- *   (issue #2, 2026-09-04: a declared `linexa.workspace.directory` is NO
- *   LONGER honored for the startup directory — it used to open existing
- *   workspaces in `~/linexa`, a "linexa" folder inside the linexa home,
- *   which the requirement explicitly forbids. The terminal AND the desktop
- *   always open in `/home/linexa`);
- * - `linexa.environment.user` → `USER`/`LOGNAME` (default `linexa` — the
- *   account [com.fem.linexa.service.installer.GuestRootfsInitializer.ensureGuestUser]
- *   guarantees in `/etc/passwd` before any launch).
+ * The `linexa.environment.user` / `home` declaration still describes the
+ * optional normal-user account (`linexa` / `/home/linexa` by default), which
+ * remains provisioned with its data intact. The terminal's startup directory
+ * is always the resolved home (a stale `linexa.workspace.directory` remains
+ * ignored for the startup directory).
  *
  * ## Failure policy
  *
@@ -66,21 +58,15 @@ object GuestEnvironmentResolver {
      * Resolves from [metadata] (the installed workspace's declaration, or
      * null when undeclared/unreadable).
      *
-     * Issue #1 (2026-09-03): the defaults are the **normal-user**
-     * environment (`linexa`, `/home/linexa`), not root — the bundled
-     * Debian/Ubuntu profiles declare the same values explicitly, so this
-     * only changes what an UNDECLARED image launches as. The account
-     * itself is guaranteed on disk by
-     * [com.fem.linexa.service.installer.GuestRootfsInitializer.ensureGuestUser]
-     * before the launch spec is built; here only names/paths are resolved.
+     * Root-first (2026-12-23): the defaults are the guest root environment
+     * (`root`, `/root`). A bundled profile declares the same values; existing
+     * workspaces that still declare `linexa` in their persisted metadata keep
+     * the normal account provisioned, while their interactive terminals are
+     * launched as root through [TerminalIdentityPolicy].
      *
-     * Issue #2 (2026-09-04): the startup directory is ALWAYS the home —
-     * `linexa@localhost:~$` with `pwd` answering `/home/linexa`. The
-     * previously-honored `linexa.workspace.directory` declaration is what
-     * kept existing workspaces opening in `/home/linexa/linexa` (their
-     * persisted config.yaml still carried the old value long after the
-     * bundled profile changed), so it is deliberately ignored here; the
-     * stale `~/linexa` folder itself is cleaned up by
+     * The startup directory is always the declared/resolved home, so the
+     * prompt opens at `~`. A stale `linexa.workspace.directory` remains
+     * ignored (issue #2), and the old `~/linexa` folder is cleaned up by
      * [com.fem.linexa.service.installer.GuestRootfsInitializer] at launch.
      */
     fun resolve(metadata: RootFsMetadata?): GuestEnvironment {
@@ -88,8 +74,8 @@ object GuestEnvironmentResolver {
         val home = env?.home?.takeIf { it.isNotBlank() && it.startsWith("/") }
             ?.trimEnd('/')
             ?.takeIf { it.isNotEmpty() && it != "/" }
-            ?: GuestIdentity.DEFAULT_USER_HOME
-        val user = env?.user?.takeIf { it.isNotBlank() } ?: GuestIdentity.DEFAULT_USER_NAME
+            ?: GuestIdentity.ROOT_HOME
+        val user = env?.user?.takeIf { it.isNotBlank() } ?: GuestIdentity.ROOT_NAME
         // The flag keeps its historical meaning — a WELL-FORMED declaration
         // exists (absolute, non-root) — even though the declaration no longer
         // moves the startup directory.
@@ -99,7 +85,7 @@ object GuestEnvironmentResolver {
             ?.takeIf { it.isNotEmpty() && it != "/" }
         return GuestEnvironment(
             home = home,
-            // Issue #2: the home itself — never a subdirectory of it.
+            // The home itself — never a subdirectory of it.
             startupDirectory = home,
             user = user,
             workspaceDeclared = usableDeclaration != null

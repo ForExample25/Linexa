@@ -20,11 +20,11 @@ results belong to CI or the relevant change description.
 | Layer | Location | Runs on |
 |---|---|---|
 | JVM unit tests | `app/src/test/` | Host JVM through Gradle |
-| Robolectric/Compose tests | `app/src/test/` (12 Robolectric-importing classes, 11 Compose-test-importing classes) | Host JVM; x86_64 for the Conscrypt-dependent classes |
+| Robolectric/Compose tests | `app/src/test/` (13 Robolectric-importing classes, 11 Compose-test-importing classes) | Host JVM; x86_64 for the Conscrypt-dependent classes |
 | Instrumentation tests | `app/src/androidTest/java/com/fem/linexa/` | Physical device or arm64 emulator |
 | Vendored terminal tests | `terminal-emulator/src/test/` | Host JVM through the module's test task |
 
-The app JVM suite has 615 Kotlin `*Test.kt` files (635 Kotlin files including
+The app JVM suite has 623 Kotlin `*Test.kt` files (644 Kotlin files including
 fakes, fixtures and helpers) plus 3 Java support/test files. The vendored
 terminal module has 21 Java test files.
 
@@ -44,7 +44,7 @@ variants.
 
 ### 2.2 Robolectric and Compose tests
 
-Twelve classes import `org.robolectric` and eleven import
+Thirteen classes import `org.robolectric` and eleven import
 `androidx.compose.ui.test` (with overlap). They cover UI composition and crash
 reproductions that need an Android-like environment.
 
@@ -77,8 +77,8 @@ Eleven test files live under `app/src/androidTest/java/com/fem/linexa/`:
 | `SafRootsSmokeTest` | The documents provider exposes at least one root |
 | `ServiceStopSmokeTest` | Stopping a nonexistent workspace destroys the service cleanly |
 | `ProotSmokeTest` | A real workspace start is attempted only on a fixture-provisioned arm64 device |
-| `RuntimeDeviceTest` | Runtime service bind/start/stop behavior against a real device |
-| `WorkspaceLifecycleDeviceTest` | Workspace lifecycle scenarios on hardware |
+| `RuntimeDeviceTest` | Runtime service bind/start/stop and fixture terminal behavior against a real device |
+| `WorkspaceLifecycleDeviceTest` | Workspace lifecycle scenarios s01–s13 on hardware (process cleanup, CPU, terminals, workspace stop) |
 | `LinuxRuntimeCapabilityProbeDeviceTest` | Guest capability probing on hardware |
 | `InstallProbeThrottleAuditTest` | Install probe throttle behavior on hardware |
 | `TerminalLatencyAuditTest` | Terminal open/close latency measurements on hardware |
@@ -86,12 +86,22 @@ Eleven test files live under `app/src/androidTest/java/com/fem/linexa/`:
 `ProotSmokeTest` is gated by ABI, by the bundled loader, and by a
 `.linexa-smoke-fixture` marker in a workspace directory. It skips with a named
 assumption on a device without a fixture; it does not start real workloads.
+`WorkspaceLifecycleDeviceTest` writes its evidence under the app's private
+`files/` directory and requires disposable fixture workspaces passed through
+instrumentation arguments (`wpl.a`, `wpl.b`, `wpl.c`); the long idle scenarios
+also require the app activity to stay resumed and the screen awake.
 
-Run them with:
+Run them on a dedicated device with:
 
 ```bash
 ./gradlew :app:connectedDebugAndroidTest
 ```
+
+For validation against an installation that must remain untouched, the debug
+build can be packaged as a separate Lab application id
+(`./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+-Plinexa.lab=true`), installed manually, and run with `adb shell am instrument`
+against `com.fem.linexa.lab.test/androidx.test.runner.AndroidJUnitRunner`.
 
 ---
 
@@ -183,14 +193,17 @@ files or when any suite reports failures.
 
 CI runs on an x86_64 Ubuntu runner with
 `./gradlew --daemon --parallel --max-workers=4 :app:assembleDebug
-:app:testDebugUnitTest :app:lintDebug :terminal-emulator:testDebugUnitTest`.
-It does not run instrumentation tests or a signed release build. The release
-workflow additionally runs `:app:testDebugUnitTest`, `:app:lintRelease`,
-`:terminal-emulator:testDebugUnitTest` and
+:app:testDebugUnitTest :app:lintDebug :terminal-emulator:testDebugUnitTest`,
+and requires the workspace hard-link test to run and pass on Linux. It does
+not run instrumentation tests or a signed release build; GitHub Actions are
+pinned to commit SHAs. The release workflow runs `:app:testDebugUnitTest`,
+`:app:lintRelease`, `:terminal-emulator:testDebugUnitTest` and
 `:app:testReleaseUnitTest --tests
-'com.fem.linexa.domain.whatsnew.ReleaseNotesCatalogTest'` before building,
-verifying the signature and zipalign, and writing `SHA256SUMS`; publishing is
-a manual dispatch step and refuses to overwrite an existing release.
+'com.fem.linexa.domain.whatsnew.ReleaseNotesCatalogTest'` before building
+release APK/AAB, verifying the signature and `zipalign -P 16`, and writing
+`SHA256SUMS`. The build job is read-only; publishing is a separate manual
+dispatch job that requires repository signing secrets and refuses to overwrite
+an existing release.
 
 ---
 
@@ -198,10 +211,18 @@ a manual dispatch step and refuses to overwrite an existing release.
 
 Runtime behavior that depends on Android, SELinux, PRoot, or a real kernel
 must be verified on hardware. JVM tests and builds are not device evidence.
-Use three explicit evidence states when reporting results: **PASS** (ran and
+Use explicit evidence states when reporting results: **PASS** (ran and
 succeeded), **SKIP** (not executed for a named environment or fixture reason;
-include the reason), and **FAIL** (ran and failed). Never report SKIP or NOT
-RUN as a pass.
+include the reason), **FAIL** (ran and failed), **BLOCKED** (could not obtain a
+valid run because of an environment or hardware condition), and **NOT TESTED**
+(no run attempted). Never report SKIP, BLOCKED or NOT TESTED as a pass.
+
+When the device foreground is taken by another app, Android may freeze the
+backgrounded test process. Lifecycle and idle-CPU scenarios that require a
+resumed activity record and discard measurements when the activity leaves
+`RESUMED` (`requireForeground` in `WorkspaceLifecycleDeviceTest`); a discarded
+measurement is a blocked/contaminated run, not a product pass or failure, and
+must be rerun with the test app in the foreground.
 
 ### 6.1 Matrix
 
@@ -301,6 +322,14 @@ report it as a pass.
 - The PRoot instrumentation row skips without a provisioned fixture.
 - Seven Robolectric/Compose classes cannot run on the aarch64 Termux JVM; CI
   covers them on x86_64.
+- On Android 17 (API 37), `NavigationSmokeTest` and `SettingsSmokeTest` fail
+  inside `espresso-core 3.6.1` while composing `Espresso.onIdle` because
+  `android.hardware.input.InputManager.getInstance()` is no longer available
+  by that reflection call on SDK 37. The failure is in the test framework, not
+  an app crash; the app smoke tests that do not invoke that path pass.
+- Hardware instrumentation depends on a dedicated device with an awake screen
+  and stable foreground; OEM background freezing can invalidate long
+  lifecycle measurements and must be rerun rather than weakened.
 - No fakes for large subsystems (`PRootContainerRuntime`,
   `GuestRootfsInitializer`, `FileManagerScreen`, `DesktopViewModel`,
   `BootstrapManager`); those paths have no unit-level substitute.

@@ -5,13 +5,15 @@ app live in `ReleaseNotesCatalog.kt` and cover the same changes for the running
 version. Versions use [Semantic Versioning](https://semver.org/) with the
 Android `versionCode` listed for upgrade ordering.
 
-## 0.3.0 — 2026-12-23
+## 0.3.0 — 2026-12-26
 
 **Stable release · `versionCode` 1003**
 
 The first stable release. It redesigns RootFS setup and the app launcher, adds
 two complete design styles, expands the interface to eleven languages, and
-introduces guided onboarding and workspace access profiles.
+introduces guided onboarding and workspace access profiles. The release also
+adds a root-first terminal, opt-in microphone capture, a gated GPU capability
+bridge, and 16 KiB-aligned native libraries.
 
 ### New features
 
@@ -49,6 +51,19 @@ introduces guided onboarding and workspace access profiles.
 - **Catalog install-command policy**: flags pipe-to-interpreter downloads
   without a pinned digest, downloads without a digest, and unpinned URLs;
   lenient by default, with a strict mode for catalog checks.
+- **Root-first terminal**: every new terminal, restored session, shortcut and
+  app launch starts as guest root inside PRoot (`proot -0`, `HOME=/root`,
+  working directory `/root`) with no manual Root Shell step. The preserved
+  `linexa` account remains available through the explicit **Normal user
+  shell** action in Recent Sessions.
+- **Microphone bridge (opt-in)**: a per-workspace `mic` feature, off in every
+  access profile, asks for Android `RECORD_AUDIO` only when the user enables
+  it and captures on demand through a guest FIFO only while a guest program is
+  reading it. Android captures mono and delivers the documented stereo s16le
+  48 kHz wire format; nothing is persisted on the host.
+- **GPU capability bridge (gated)**: a per-workspace `gpu` feature is wired
+  through capability policy and reports `UNAVAILABLE` while VirGL host
+  binaries are not bundled, leaving guests on Mesa software rendering.
 
 ### Improvements
 
@@ -96,6 +111,30 @@ introduces guided onboarding and workspace access profiles.
 - **File manager host fast path**: direct host reads for safe paths, reducing
   PRoot launches during navigation while preserving guest fallback for bind
   mounts and mutation paths.
+- **Toolchain and 16 KiB native alignment**: Gradle 8.14.9, AGP 8.13.2,
+  Kotlin 2.2.21, KSP 2.2.21-2.0.5, Hilt 2.57.2, compileSdk/targetSdk 36,
+  build-tools 36.0.0 and NDK 28.2.13676358. `libtermux.so` was rebuilt for both
+  ABIs with 16 KiB maximum page size, and all bundled `arm64-v8a` ELF
+  segments have `p_align >= 0x4000`; release verification runs
+  `zipalign -P 16`. No physical 16 KiB-page device was available for runtime
+  validation.
+- **Monotonic runtime deadlines**: process-tree termination grace, rootfs
+  extraction timeouts, VNC port readiness waiting and X11 socket readiness now
+  use monotonic time, so wall-clock steps cannot expire budgets early or
+  shorten grace periods.
+- **Pacman provisioning**: SSH, VNC and desktop preset provisioning on Arch
+  use `pacman -Syu` instead of `-Sy`, avoiding unsupported partial upgrades.
+- **Android 15+ download timeout handling**: `DownloadService.onTimeout`
+  records a timeout failure/interrupted state, preserves resumable partial
+  files and sidecars, and stops the foreground service promptly within the
+  Android 15+ `dataSync` lifetime limit.
+- **CI and release workflow hardening**: GitHub Actions are pinned to commit
+  SHAs; the release workflow separates the read-only build job from a manual
+  publish job, verifies the signature, `zipalign -P 16` and checksums, and
+  refuses to overwrite an existing release.
+- **Documentation**: added audio/microphone and GPU acceleration references and
+  updated device compatibility, testing, build and troubleshooting notes for
+  the 0.3.0 toolchain and device validation.
 
 ### Fixes
 
@@ -111,6 +150,13 @@ introduces guided onboarding and workspace access profiles.
   terminal ViewModel.
 - Fixed handling of symlinked and invalid archive entries, and ensured failed
   teardown retains state instead of reporting a clean stop.
+- Fixed PulseAudio unload commands so disabling audio or microphone still
+  removes the FIFO and `/etc/asound.conf` when `pactl` is absent, and unloads
+  only Linexa's own `module-pipe-sink`/`module-pipe-source` rather than other
+  user-loaded modules.
+- Replaced a `produceState` implementation flagged by Android lint with
+  `remember` + `LaunchedEffect` for workspace rootfs previews, without
+  suppressing the check.
 
 ### Security and reliability
 
@@ -132,7 +178,10 @@ introduces guided onboarding and workspace access profiles.
 - The default design style is Prompt Native. Existing installations can switch
   to Haven Evolved in Settings → Appearance at any time.
 - The universal APK packages `arm64-v8a` and `armeabi-v7a`; `arm64-v8a` is the
-  tested and supported runtime architecture.
+  tested and supported runtime architecture. All bundled `arm64-v8a` ELF
+  segments and both `libtermux.so` binaries are 16 KiB-page aligned
+  (`p_align >= 0x4000`); `armeabi-v7a` ELF segments remain 4 KiB-page aligned
+  (`p_align >= 0x1000`).
 - No Room migration is required for this release; existing databases remain
   compatible.
 
@@ -141,21 +190,17 @@ introduces guided onboarding and workspace access profiles.
 - **App-death recovery**: the ownership-journal contract is dormant and has no
   production caller; process-death recovery is not implemented. A background
   `InstallCoordinator` race remains open.
-- **Native library alignment**: `libtermux.so` is still 4 KB-aligned rather
-  than 16 KB-aligned; the rebuild script was updated but the binary was not
-  rebuilt in this release.
 - **Download verification**: some Arch catalog entries and upstream RootFS
   mirrors do not yet have app-side digest verification; the install policy
   reports these as findings.
-- **Pacman provisioning**: some provisioning flows still run `pacman -Sy`
-  before installing a package, which can produce a partial upgrade; a full
-  upgrade flow is deferred.
 - **SSH and clipboard**: SSH networking/LAN exposure remains disclosed and
   unhardened by default; clipboard bridging defaults are unchanged and only the
   URL bridge gained a rate limit.
-- **CI supply chain**: GitHub Actions are not commit-SHA pinned, and the release
-  workflow does not produce an SBOM or verify a signed artifact beyond signing
-  and checksum creation.
+- **CI publishing**: GitHub Actions are commit-SHA pinned and the release
+  workflow verifies the signature, `zipalign -P 16`, and checksums, but it
+  does not produce an SBOM. Publishing is a manual dispatch step and requires
+  repository signing secrets; without them the workflow cannot produce a
+  signed artifact.
 - **Localization**: Arabic, German, French, Spanish, Portuguese and Japanese are
   machine-assisted drafts without native-speaker review; Arabic device RTL
   checks and long-string fit reviews remain pending.
@@ -164,19 +209,46 @@ introduces guided onboarding and workspace access profiles.
 - **Architecture scope**: only `arm64-v8a` is tested and supported at runtime;
   `armeabi-v7a` packaging is present but unverified on hardware, and x86_64
   devices and emulators remain unsupported.
-- **Desktop performance validation and deferred optimizations**: smooth mode,
-  RGB565, background pause/resume, the first-run XFCE compositor guard, the
-  lightweight APT preset flow and the serialized VNC writer are
-  source/JVM-verified only; live XFCE, `apt` and VNC validation on a device is
-  still pending, and no new desktop device measurements (`VncRenderStats`,
-  startup/frame timings) were recorded. Removing `PROOT_NO_SECCOMP=1` for
-  privileged launches, Baseline Profiles (blocked by dependency-verification
-  metadata and the offline module cache), GPU VirGL (required native
-  `virgl_test_server`, `libvirglrenderer` and `libepoxy` libraries are not
-  bundled), `-rfbunixpath`, and VNC input coalescing are deferred to 0.3.x.
+- **Audio and microphone device coverage**: microphone capture and the
+  permission-denied gate passed on the Android 17 test device, and the debug
+  audio harness opened the production `AudioSink`/`Active(ALSA)` path with a
+  guest FIFO write and clean disable. Audible output from the device speaker
+  was not acoustically verified, and the real Android permission dialog, the
+  PulseAudio path, and playback/microphone across Android versions remain
+  untested on hardware.
+- **GPU acceleration**: no VirGL host binaries are bundled, so the gated `gpu`
+  feature reports `UNAVAILABLE` and guests stay on software rendering. Real
+  GPU acceleration is untested on device; historical verification predates
+  this build and is not re-claimed.
+- **Desktop validation is partial**: on the Android 17 test device, Ubuntu +
+  XFCE desktop auth-gate, start, VNC connect/decode, clipboard, xterm keyboard
+  input, reconnect, resume, a second start/VNC/stop cycle, and cleanup were
+  exercised across 2026-12-24–26 runs. Visible desktop painting was not robustly
+  demonstrated (the 2026-12-25 inspected frame was uniformly black; the
+  2026-12-26 frame had only 1 non-black sample out of 20,035 and
+  `painted_initially=false`), Ubuntu `xev` pointer press failed on 2026-12-25,
+  and loopback bind proof stayed `Unverified` because Android 17 denies guest
+  `ss` netlink and `/proc/net/tcp` access. On 2026-12-26 the run lost foreground
+  focus after clipboard reconcile and did not complete clipboard/input/
+  reconnect/resume before the harness timeout (the 2026-12-25 run completed
+  those steps). Smooth mode, RGB565, background pause/resume, the first-run
+  XFCE compositor guard, lightweight APT preset installs, and the serialized
+  VNC writer are source/JVM-verified only; no device frame-rate measurement was
+  recorded. Removing `PROOT_NO_SECCOMP=1` for privileged launches, Baseline
+  Profiles (blocked by dependency-verification metadata and the offline module
+  cache), GPU VirGL, `-rfbunixpath`, and VNC input coalescing are deferred to
+  0.3.x.
 - **Device acceptance**: verification covers one arm64 Android 17 device
-  (API 37) plus JVM/CI tests; Android 9–16, `armeabi-v7a`, and a full
-  desktop/SSH teardown matrix remain untested on hardware.
+  (API 37, 4 KiB pages) plus JVM/CI tests; Android 9–16, `armeabi-v7a`, a real
+  16 KiB-page device, and a full desktop/SSH teardown matrix remain untested on
+  hardware. There is no multi-device compatibility claim. Ten of thirteen WPL
+  lifecycle scenarios passed; the long-idle scenarios (`s08`, `s11`, `s13`)
+  were blocked by device UI touches and OS background freezing rather than
+  accepted as passes. `RuntimeDeviceTest`, `InstallProbeThrottleAuditTest` and
+  `TerminalLatencyAuditTest` passed after test-only harness fixes. Device UI
+  smoke tests for navigation and settings currently fail on API 37 inside
+  `espresso-core 3.6.1` (`InputManager.getInstance` reflection), which is a
+  test-framework incompatibility rather than an app crash.
 
 ## 0.2.0 — 2026-11-28
 

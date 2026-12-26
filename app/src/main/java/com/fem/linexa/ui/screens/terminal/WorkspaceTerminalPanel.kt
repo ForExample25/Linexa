@@ -138,6 +138,9 @@ fun WorkspaceTerminalPanel(
     onRootShell: () -> Unit = {},
     rootShellError: String? = null,
     onDismissRootShellError: () -> Unit = {},
+    onNormalUserShell: () -> Unit = {},
+    normalUserShellError: String? = null,
+    onDismissNormalUserShellError: () -> Unit = {},
     modifier: Modifier = Modifier,
     runtimeTraceText: String = "",
     viewModel: TerminalViewModel = hiltViewModel(),
@@ -499,6 +502,7 @@ fun WorkspaceTerminalPanel(
             },
             onCreateTerminal = terminalsViewModel::createTerminal,
             onCreateRootShell = onRootShell,
+            onCreateNormalUserShell = onNormalUserShell,
             onCloseWindow = requestClose,
             onCloseIdleWindows = terminalsViewModel::closeIdleWindows,
             onDismiss = {
@@ -579,6 +583,15 @@ fun WorkspaceTerminalPanel(
             confirmLabel = stringResource(R.string.common_dismiss),
             onConfirm = onDismissRootShellError,
             onDismiss = onDismissRootShellError
+        )
+    }
+    if (normalUserShellError != null) {
+        LinexaAlertDialog(
+            title = stringResource(R.string.haven_normal_user_shell),
+            message = normalUserShellError,
+            confirmLabel = stringResource(R.string.common_dismiss),
+            onConfirm = onDismissNormalUserShellError,
+            onDismiss = onDismissNormalUserShellError
         )
     }
     closePrompt?.let { prompt ->
@@ -671,6 +684,7 @@ private fun TerminalOverviewLayer(
     onSelectWindow: (String) -> Unit,
     onCreateTerminal: () -> Unit,
     onCreateRootShell: () -> Unit,
+    onCreateNormalUserShell: () -> Unit,
     onCloseWindow: (String) -> Unit,
     onCloseIdleWindows: (List<String>) -> Unit,
     onDismiss: () -> Unit
@@ -708,7 +722,8 @@ private fun TerminalOverviewLayer(
             onCloseWindow = onCloseWindow,
             onCloseIdleWindows = onCloseIdleWindows,
             onDismiss = onDismiss,
-            onCreateRootShell = onCreateRootShell
+            onCreateRootShell = onCreateRootShell,
+            onCreateNormalUserShell = onCreateNormalUserShell
         )
     }
 }

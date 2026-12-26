@@ -163,7 +163,7 @@ class WorkspaceAccessPolicyPropertiesTest {
 
     @Test
     fun unknownFeatureIdsAreNeverEffectiveForProfiledWorkspacesButSurviveLegacy() {
-        val unknownIds = listOf("camera", "usb", "location", "mic", "bluetooth", "", "audio ")
+        val unknownIds = listOf("camera", "usb", "location", "bluetooth", "", "audio ")
 
         AccessFixtures.nonLegacyProfiles.forEach { profile ->
             unknownIds.forEach { featureId ->

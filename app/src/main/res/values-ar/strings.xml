@@ -107,7 +107,7 @@
     <string name="install_access_profile_recommended_title">موصى به</string>
     <string name="install_access_profile_recommended_desc">تبدأ الحافظة والإشعارات والصوت والتخزين المشترك. SSH و GPU يبدأان.</string>
     <string name="install_access_profile_extended_title">ممتد</string>
-    <string name="install_access_profile_extended_desc">للاستخدام المتقدم. نفس الإعدادات الافتراضية الموصى بها، بالإضافة إلى جلسات root المحاكاة وتركيبات الربط المخصصة.</string>
+    <string name="install_access_profile_extended_desc">للاستخدام المتقدم. نفس الإعدادات الافتراضية الموصى بها، بالإضافة إلى تركيبات الربط المخصصة.</string>
     <string name="install_access_profile_legacy_title">قديم</string>
     <string name="install_access_profile_legacy_desc">سلوك مساحة العمل الموجودة. لم يتم تعيين ملف التعريف هذا مطلقًا إلى مساحة عمل جديدة.</string>
     <string name="install_access_profile_default">الافتراضي</string>
@@ -711,7 +711,7 @@
     <string name="capability_custom_bind_mounts_title">حوامل ربط مخصصة</string>
     <string name="capability_custom_bind_mounts_desc">قم بتحميل مجلدات المضيف الإضافية في مساحة العمل.</string>
     <string name="capability_root_emulation_title">مضاهاة الجذر</string>
-    <string name="capability_root_emulation_desc">تشغيل أوامر الضيف باستخدام UID 0 الذي تمت محاكاته. مطلوب ملف التعريف الموسع؛ هذا ليس جذر Android.</string>
+    <string name="capability_root_emulation_desc">تشغيل أوامر الضيف باستخدام UID 0 الذي تمت محاكاته. هذه هي هوية الطرفية الافتراضية؛ هذا ليس جذر Android.</string>
     <string name="capability_network_host_title">الشبكة المضيفة</string>
     <string name="capability_network_host_desc">تستخدم مساحة العمل شبكة الجهاز دون عزل.</string>
     <string name="capability_background_services_title">خدمات الخلفية</string>
@@ -1470,6 +1470,7 @@
     <string name="haven_files">ملفات</string>
     <string name="haven_packages">الحزم</string>
     <string name="haven_root_shell">Root shell</string>
+    <string name="haven_normal_user_shell">صدفة المستخدم العادي (linexa)</string>
     <string name="haven_commands_title">الأوامر</string>
     <string name="haven_command_opening">افتتاح طرفية جديدة…</string>
     <string name="haven_command_sent">أرسلت إلى الطرفية</string>
@@ -1777,6 +1778,7 @@
     <string name="operation_phase_upgrading">الترقية</string>
     <string name="operation_phase_provisioning">التزويد</string>
     <string name="operation_error_download_interrupted">تمت مقاطعة التنزيل</string>
+    <string name="operation_error_download_timeout">تم إيقاف التنزيل لأن حد بيانات الخلفية في Android قد تم بلوغه. تم الاحتفاظ بالبيانات الجزئية؛ أعد فتح Linexa ثم أعد المحاولة للمتابعة.</string>
     <string name="operation_error_unknown">خطأ غير معروف</string>
     <string name="operation_error_distro_unavailable">التوزيعة غير متوفرة: %1$s</string>
     <string name="operation_error_resolve_url">تعذر حل تنزيل URL لـ %1$s</string>
@@ -1948,6 +1950,7 @@
     <string name="feature_gpu_status_unavailable">غير متوفر في هذا الإصدار (مفقود: %1$s)</string>
     <string name="terminal_overview_more">القائمة الطرفية</string>
     <string name="terminal_root_shell_desc">جذر مقلد — لا يوجد امتيازات Android</string>
+    <string name="terminal_normal_user_shell_desc">مستخدم عادي اختياري — بلا صلاحيات مسؤول</string>
     <string name="terminal_limit_settings_title">الحد الأقصى للطرفيات لكل مساحة عمل</string>
     <string name="terminal_limit_settings_desc">تقوم كل طرفية بتشغيل شجرة عمليات Linux منفصلة. اختر %1$d إلى %2$d.</string>
     <string name="terminal_limit_decrease">طرفيات أقل</string>
@@ -2156,4 +2159,17 @@
     <string name="catalog_release_count">%1$d إصدارات</string>
     <string name="catalog_install">تثبيت</string>
     <string name="catalog_bundled">مضمّن</string>
+    <string name="feature_mic_title">الميكروفون</string>
+    <string name="feature_mic_desc">تسجيل صوت ميكروفون الجهاز في مساحة العمل</string>
+    <string name="feature_mic_unavailable">سيبدأ عندما تكون مساحة العمل قيد التشغيل</string>
+    <string name="feature_mic_active">يمكن لتطبيقات مساحة العمل التسجيل من ميكروفون Android</string>
+    <string name="feature_mic_active_via">يمكن لتطبيقات مساحة العمل التسجيل من ميكروفون Android (%1$s)</string>
+    <string name="feature_mic_permission_denied">لم يسمح Android بالوصول إلى الميكروفون</string>
+    <string name="feature_mic_unsupported">لم يوفر هذا الجهاز إدخال ميكروفون</string>
+    <string name="feature_mic_conflict">لمساحة العمل هذه إعداد ALSA خاص بها تم تركه كما هو</string>
+    <string name="workspace_permissions_microphone_permission_title">إذن الميكروفون</string>
+    <string name="workspace_permissions_microphone_permission_waiting">الوصول إلى الميكروفون متوقف. سيؤدي تشغيل الميكروفون إلى طلب الإذن من Android؛ لن يتم تسجيل أي شيء حتى يستمع تطبيق في مساحة العمل.</string>
+    <string name="workspace_permissions_microphone_permission_denied">الوصول إلى الميكروفون مرفوض. افتح إعدادات النظام للسماح به؛ لن يسأل Linexa مرة أخرى.</string>
+    <string name="workspace_permissions_grant_microphone">السماح بالميكروفون</string>
+    <string name="workspace_permissions_open_microphone_settings">فتح إعدادات التطبيق</string>
 </resources>

@@ -188,9 +188,9 @@ class DesktopPortPollWiringSourceTest {
         // product while the replica is structurally identical to it.
         val body = pollBody
         listOf(
-            "val start = System.currentTimeMillis()",
+            "val start = System.nanoTime() / 1_000_000L",
             "val deadline = start + timeoutMs",
-            "while (System.currentTimeMillis() < deadline)",
+            "while (System.nanoTime() / 1_000_000L < deadline)",
             "DesktopPortPoll.CONNECT_TIMEOUT_MS",
             "catch (e: CancellationException)",
             "throw e",
@@ -227,10 +227,10 @@ class DesktopPortPollWiringSourceTest {
         port: Int,
         timeoutMs: Long
     ): Boolean = withContext(Dispatchers.IO) {
-        val start = System.currentTimeMillis()
+        val start = System.nanoTime() / 1_000_000L
         val deadline = start + timeoutMs
         var listening = false
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() / 1_000_000L < deadline) {
             try {
                 attempts++
                 Socket().use { socket ->
@@ -244,7 +244,7 @@ class DesktopPortPollWiringSourceTest {
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                val after = System.currentTimeMillis()
+                val after = System.nanoTime() / 1_000_000L
                 val wait = DesktopPortPoll.delayAfterFailure(
                     elapsedMs = after - start,
                     remainingMs = deadline - after
@@ -269,9 +269,9 @@ class DesktopPortPollWiringSourceTest {
     fun readyPortSucceedsOnTheFirstAttemptWithNoDelay() = runBlocking {
         ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1")).use { server ->
             attempts = 0
-            val t0 = System.currentTimeMillis()
+            val t0 = System.nanoTime()
             val ok = waitForVncPortReplica("127.0.0.1", server.localPort, 5_000)
-            val elapsed = System.currentTimeMillis() - t0
+            val elapsed = (System.nanoTime() - t0) / 1_000_000L
             assertTrue("an already-listening port must be detected", ok)
             assertEquals("exactly one attempt — no retry, no pre-delay", 1, attempts)
             // Generous bound: this asserts "no policy delay was paid" (the
@@ -429,8 +429,8 @@ class DesktopPortPollWiringSourceTest {
         port: Int,
         timeoutMs: Long
     ): Boolean = withContext(Dispatchers.IO) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             try {
                 attempts++
                 Socket().use { socket -> socket.connect(InetSocketAddress(host, port), 300) }
@@ -525,8 +525,8 @@ class DesktopPortPollWiringSourceTest {
         // adding an await inside the `try`.
         var iterations = 0
         suspend fun delayInsideTry(budgetMs: Long): Boolean = withContext(Dispatchers.IO) {
-            val deadline = System.currentTimeMillis() + budgetMs
-            while (System.currentTimeMillis() < deadline) {
+            val deadlineNanos = System.nanoTime() + budgetMs * 1_000_000L
+            while (System.nanoTime() < deadlineNanos) {
                 try {
                     iterations++
                     delay(50)

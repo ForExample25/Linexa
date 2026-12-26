@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.termux.view"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         // Matches :terminal-emulator and the app's own floor (see that file).

@@ -1,9 +1,12 @@
 package com.fem.linexa.audit
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
@@ -11,6 +14,9 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.lifecycleScope
 import com.fem.linexa.domain.launcher.LauncherApps
 import com.fem.linexa.domain.distro.DistroCatalog
@@ -19,6 +25,7 @@ import com.fem.linexa.domain.packagemanager.PackageOperation
 import com.fem.linexa.domain.runtime.CommandResult
 import com.fem.linexa.domain.runtime.RuntimeState
 import com.fem.linexa.domain.runtime.TerminalState
+import com.fem.linexa.domain.workspace.access.WorkspaceAccessProfile
 import com.fem.linexa.service.commands.QuickCommandsResolver
 import com.fem.linexa.service.installer.AppInstallCoordinator
 import com.fem.linexa.service.installer.AppInstallProbe
@@ -26,11 +33,43 @@ import com.fem.linexa.service.installer.AppPendingMarkerStore
 import com.fem.linexa.service.installer.InstallCoordinator
 import com.fem.linexa.service.installer.InstallFlowState
 import com.fem.linexa.service.installer.InstallSelection
+import com.fem.linexa.service.installer.PrepareOutcome
 import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryPhase
 import com.fem.linexa.service.rootfs.integrity.DpkgRecoveryService
+import com.fem.linexa.service.rootfs.WorkspaceRootFsMetadata
+import com.fem.linexa.service.workspace.WorkspaceDeleter
 import com.fem.linexa.service.rootfs.integrity.RootfsIntegrityManager
+import com.fem.linexa.service.runtime.HostForegroundState
 import com.fem.linexa.service.runtime.RuntimeBinder
 import com.fem.linexa.service.runtime.RuntimeService
+import com.fem.linexa.service.runtime.RuntimeTrace
+import com.fem.linexa.service.runtime.WorkspaceFileManager
+import com.fem.linexa.service.runtime.desktop.X11SessionManager
+import com.fem.linexa.service.runtime.desktop.TermuxX11
+import com.fem.linexa.service.runtime.desktop.X11SessionState
+import com.fem.linexa.service.runtime.features.AudioBridgeProvisioner
+import com.fem.linexa.service.runtime.features.AudioCapture
+import com.fem.linexa.service.runtime.features.AudioFeatureState
+import com.fem.linexa.service.runtime.features.AudioSink
+import com.fem.linexa.service.runtime.features.DesktopInstallationService
+import com.fem.linexa.service.runtime.features.DesktopPreset
+import com.fem.linexa.service.runtime.features.DesktopResolution
+import com.fem.linexa.service.runtime.features.DesktopRunMode
+import com.fem.linexa.service.runtime.features.FeatureSettings
+import com.fem.linexa.service.runtime.features.GuiBackend
+import com.fem.linexa.service.runtime.features.MicBridgeProvisioner
+import com.fem.linexa.service.runtime.features.MicFeatureState
+import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceMicSupervisor
+import com.fem.linexa.ui.permissions.microphonePermissionGranted
+import com.fem.linexa.ui.screens.desktop.DesktopPortRegistry
+import com.fem.linexa.ui.screens.desktop.DesktopSessionProvisioner
+import com.fem.linexa.ui.screens.desktop.DesktopVncAuthProvisioner
+import com.fem.linexa.ui.screens.desktop.DesktopUiState
+import com.fem.linexa.ui.screens.desktop.DesktopViewModel
+import com.fem.linexa.ui.screens.desktop.VncClient
+import com.fem.linexa.ui.screens.desktop.VncFrame
 import com.fem.linexa.ui.screens.packagemanager.OperationStatus
 import com.fem.linexa.ui.screens.packagemanager.PackageOperationSession
 import com.fem.linexa.ui.screens.workspace.AppInstallTracker
@@ -56,9 +95,11 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * DEBUG-ONLY audit harness (never packaged in release: lives in src/debug).
@@ -104,6 +145,28 @@ class AuditHarnessActivity : ComponentActivity() {
 
         /** Production small-text fetcher the Debian/Fedora resolver uses. */
         fun simpleHttpTextFetcher(): com.fem.linexa.service.distro.SimpleHttpTextFetcher
+
+        // Desktop validation (2026-12-24): the production @Singleton dependencies
+        // injected into DesktopViewModel, so the harness can construct the real
+        // ViewModel without a Hilt ViewModel factory.
+        fun workspaceRootFsMetadata(): WorkspaceRootFsMetadata
+        fun runtimeTrace(): RuntimeTrace
+        fun desktopPortRegistry(): DesktopPortRegistry
+        fun x11SessionManager(): X11SessionManager
+        fun workspaceFileManager(): WorkspaceFileManager
+        fun desktopInstallationService(): DesktopInstallationService
+        fun hostForegroundState(): HostForegroundState
+        fun workspaceClipboardSupervisor(): WorkspaceClipboardSupervisor
+        fun workspaceDeleter(): WorkspaceDeleter
+
+        // Microphone device validation (2026-12-25): the same production
+        // capture/supervisor singletons the Features tab injects.
+        fun audioCapture(): AudioCapture
+        fun workspaceMicSupervisor(): WorkspaceMicSupervisor
+
+        // Audio playback device validation (2026-12-25): independent of mic.
+        fun audioSink(): AudioSink
+        fun workspaceAudioSupervisor(): WorkspaceAudioSupervisor
     }
 
     private val heartbeat = MainThreadHeartbeat()
@@ -128,6 +191,11 @@ class AuditHarnessActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val mode = intent.getStringExtra("mode") ?: "terminal"
         val workspaceId = intent.getStringExtra("workspace_id") ?: fixtureWorkspaceId()
+        if (mode == "desktop" || mode == "desktop-stop") {
+            // One fresh log per desktop validation invocation (other modes keep
+            // their historical append behaviour).
+            File(filesDir, "audit/audit_$mode.log").delete()
+        }
         harnessScope.launch {
             val started = SystemClock.elapsedRealtime()
             out("HARNESS START mode=$mode workspace=$workspaceId")
@@ -136,6 +204,13 @@ class AuditHarnessActivity : ComponentActivity() {
                     // creating a new lab workspace has no fixture yet.
                     // Every other mode keeps the fixture gate unchanged.
                     runProvision()
+                    return@launch
+                }
+                if (mode == "importlocal") {
+                    // Offline validation: import an archive already staged
+                    // inside the debug app's private files/local_archives.
+                    // Same production InstallCoordinator path as a SAF pick.
+                    runImportLocal()
                     return@launch
                 }
                 if (workspaceId == null || !File(filesDir, "workspaces/$workspaceId/.linexa-audit-fixture").exists()) {
@@ -155,6 +230,11 @@ class AuditHarnessActivity : ComponentActivity() {
                     "pkgop2" -> runPkgOpPair(workspaceId)
                     "verify" -> runVerify(workspaceId)
                     "recovery" -> runRecovery(workspaceId)
+                    "desktop" -> runDesktop(workspaceId)
+                    "desktop-stop" -> runDesktopStop(workspaceId)
+                    "audio" -> runAudio(workspaceId)
+                    "mic" -> runMic(workspaceId)
+                    "delete" -> runDelete(workspaceId)
                     "affinity2" -> runAffinity(2)
                     "affinity_reset" -> runAffinity(8)
                     else -> out("REFUSED: unknown mode $mode")
@@ -167,6 +247,22 @@ class AuditHarnessActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) { runCatching { finish() } }
             }
         }
+    }
+
+    private val hostForegroundState: HostForegroundState by lazy(LazyThreadSafetyMode.NONE) {
+        EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+            .hostForegroundState()
+    }
+
+    /**
+     * Production MainActivity forwards window focus to HostForegroundState
+     * (the API 29+ clipboard-read prerequisite). AuditHarnessActivity does the
+     * same so the clipboard bridge can be validated through its real host
+     * path on a debug-only device without MainActivity.
+     */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        runCatching { hostForegroundState.onWindowFocusChanged(hasFocus) }
     }
 
     // ── terminal latency ────────────────────────────────────────────────
@@ -564,6 +660,117 @@ class AuditHarnessActivity : ComponentActivity() {
         when (terminal) {
             is InstallFlowState.Completed -> reportWorkspace(terminal.workspaceId)
             is InstallFlowState.Failed -> out("provision_result=FAIL reason=${terminal.reason}")
+            else -> Unit
+        }
+        runCatching { unbindService(connection) }
+    }
+
+    /**
+     * Offline variant of [runProvision]: imports a local archive that was
+     * staged at `files/local_archives/<file>` (for example via `run-as`
+     * streaming, because the validation host is offline). Runs the same
+     * production [InstallCoordinator] prepare/Ready/confirm/Completed path as
+     * the SAF file picker. The optional expected SHA-256 is checked before the
+     * coordinator is invoked; the hash of the analyzed archive is logged.
+     *
+     *   am start ... --es mode importlocal --es file alpine.tar.gz \
+     *     --es distro alpine --es version 3.24.1 --es name ws-a \
+     *     --es sha256 <hex> [--es profile recommended]
+     */
+    private suspend fun runImportLocal() {
+        val ep = EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+        val coordinator = ep.distroInstallCoordinator()
+        val fileName = intent.getStringExtra("file")
+        val name = intent.getStringExtra("name")
+        val distroName = intent.getStringExtra("distro") ?: "Local RootFS"
+        val distroVersion = intent.getStringExtra("version") ?: "unknown"
+        if (fileName.isNullOrBlank() || name.isNullOrBlank()) {
+            out("REFUSED: importlocal needs --es file <name-in-files/local_archives> --es name <workspace-name>")
+            return
+        }
+        val archiveRoot = File(filesDir, "local_archives").canonicalFile
+        val archive = File(archiveRoot, fileName).canonicalFile
+        if (!archive.path.startsWith(archiveRoot.path + File.separator) || !archive.isFile) {
+            out("REFUSED: local archive not found under files/local_archives: $fileName")
+            return
+        }
+        val actualSha = sha256(archive)
+        val expectedSha = intent.getStringExtra("sha256")?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        if (expectedSha != null && expectedSha != actualSha) {
+            out("REFUSED: checksum mismatch expected=$expectedSha actual=$actualSha")
+            return
+        }
+        val profile = when (intent.getStringExtra("profile")?.lowercase()) {
+            "extended" -> WorkspaceAccessProfile.EXTENDED
+            "legacy" -> WorkspaceAccessProfile.LEGACY
+            else -> WorkspaceAccessProfile.RECOMMENDED
+        }
+        out(
+            "importlocal_prepare file=$fileName bytes=${archive.length()} sha256=$actualSha " +
+                "checksum=${if (expectedSha != null) "verified" else "recorded"} " +
+                "distro=<$distroName> version=<$distroVersion> name=<$name> profile=${profile.id}"
+        )
+        val t0 = SystemClock.elapsedRealtime()
+        var confirmed = false
+        val terminal = withTimeout(45 * 60_000L) {
+            val outcome = coordinator.prepare(
+                InstallSelection.File(
+                    uri = Uri.fromFile(archive),
+                    distroName = distroName,
+                    distroVersion = distroVersion
+                )
+            )
+            out(
+                "importlocal_prepare_invoked outcome=${outcome::class.java.simpleName} " +
+                    "state=${coordinator.state.value::class.java.simpleName}"
+            )
+            if (outcome is PrepareOutcome.Busy) {
+                out("importlocal_result=FAIL busy reason=${outcome.state.reason} phase=${outcome.state.activePhase}")
+                return@withTimeout InstallFlowState.Failed(outcome.state.reason)
+            }
+            coordinator.state
+                .onEach { state ->
+                    when (state) {
+                        is InstallFlowState.Preparing -> {
+                            val pct = state.progress?.let { " progress=${(it * 100).toInt()}%" } ?: ""
+                            out("importlocal_state preparing step=${state.step}$pct")
+                        }
+                        is InstallFlowState.Ready -> {
+                            out(
+                                "importlocal_state ready container=${state.summary.containerCode} " +
+                                    "distro=${state.summary.distroName} version=${state.summary.version} " +
+                                    "arch=${state.summary.archAbi} archiveBytes=${state.summary.archiveBytes} " +
+                                    "archiveVerified=${state.summary.archiveVerified} " +
+                                    "requiredFreeBytes=${state.summary.requiredFreeBytes} " +
+                                    "overwritesExisting=${state.summary.overwritesExisting} " +
+                                    "metadataSource=${state.summary.metadataSource}"
+                            )
+                            if (!confirmed) {
+                                confirmed = true
+                                out("importlocal_confirm name=$name profile=${profile.id}")
+                                coordinator.confirm(name, profile)
+                            }
+                        }
+                        is InstallFlowState.Installing ->
+                            out("importlocal_state installing step=${state.step}")
+                        is InstallFlowState.Completed ->
+                            out(
+                                "importlocal_state completed workspace=${state.workspaceId} " +
+                                    "elapsed_ms=${SystemClock.elapsedRealtime() - t0}"
+                            )
+                        is InstallFlowState.Failed ->
+                            out(
+                                "importlocal_state failed reason=${state.reason} " +
+                                    "workspace=${state.workspaceId}"
+                            )
+                        else -> out("importlocal_state ${state::class.java.simpleName}")
+                    }
+                }
+                .first { it is InstallFlowState.Completed || it is InstallFlowState.Failed }
+        }
+        when (terminal) {
+            is InstallFlowState.Completed -> reportWorkspace(terminal.workspaceId)
+            is InstallFlowState.Failed -> out("importlocal_result=FAIL reason=${terminal.reason}")
             else -> Unit
         }
         runCatching { unbindService(connection) }
@@ -1123,6 +1330,1242 @@ class AuditHarnessActivity : ComponentActivity() {
         )
         snapshot.findings.forEach { out("recovery_finding=<$it>") }
         snapshot.proposedCommands.forEach { out("recovery_proposed=<$it>") }
+    }
+
+
+    // ── desktop lifecycle validation (2026-12-24) ───────────────────────
+
+    /**
+     * Real desktop validation through the production [DesktopViewModel] and
+     * production [VncClient] on a disposable Lab workspace:
+     *
+     * 1. fail-closed auth gate (empty password, no explicit no-auth consent)
+     * 2. authenticated VNC start (P720) + daemon/port/display/bind evidence
+     * 3. production RFB connect / VncAuth / framebuffer decode / PPM evidence
+     * 4. guest X checks + xev pointer click + xterm keyboard input
+     * 5. host↔guest clipboard bridge (production supervisor + guest shims)
+     * 6. same-client reconnect and second-ViewModel resume (no restart)
+     * 7. stop cleanup + second start/stop cycle
+     *
+     * Every step records raw observed values plus an explicit PASS/FAIL line.
+     */
+    private suspend fun runDesktop(workspaceId: String) {
+        val ep = EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+        val registry = ep.desktopPortRegistry()
+        val x11 = ep.x11SessionManager()
+        val fileManager = ep.workspaceFileManager()
+        val supervisor = ep.workspaceClipboardSupervisor()
+        val binder = bindRuntime()
+        val startedHere = binder.getState(workspaceId) !is RuntimeState.Running
+        if (startedHere) {
+            startService(RuntimeService.startIntent(this, workspaceId))
+            awaitWorkspace(binder, workspaceId) { it is RuntimeState.Running }
+        }
+        out(
+            "desktop_workspace started_here=$startedHere state=${binder.getState(workspaceId)::class.java.simpleName} " +
+                "session_active=${binder.hasActiveSession(workspaceId)}"
+        )
+        val cm = getSystemService(ClipboardManager::class.java)
+        val originalClip = runCatching {
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(applicationContext)?.toString()
+        }.getOrNull()
+        val stores = mutableListOf<ViewModelStore>()
+        val vms = mutableListOf<DesktopViewModel>()
+        val clients = mutableListOf<VncClient>()
+        try {
+            val focused = awaitCondition(5_000, 100) { hostForegroundState.isWindowFocused.value }
+            out(
+                "desktop_host_focus isForeground=${hostForegroundState.isForeground.value} " +
+                    "windowFocused=${hostForegroundState.isWindowFocused.value} waited=$focused"
+            )
+
+            // Clean any stale desktop daemons through the production stop path
+            // before asserting the fail-closed auth gate starts nothing.
+            if (binder.isDaemonAlive(workspaceId, "xvnc") ||
+                binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
+            ) {
+                val (cleanupStore, cleanupVm) = newDesktopViewModel(ep)
+                cleanupVm.configure(
+                    FeatureSettings(
+                        desktopMode = DesktopRunMode.VNC,
+                        desktopBackend = GuiBackend.VNC
+                    )
+                )
+                cleanupVm.attachBinder(workspaceId, binder)
+                cleanupVm.stopDesktop(workspaceId)
+                val cleaned = awaitCondition(20_000, 200) {
+                    !binder.isDaemonAlive(workspaceId, "xvnc") &&
+                        !binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
+                }
+                out("desktop_preexisting_cleanup ok=$cleaned")
+                clearDesktopViewModel(cleanupStore)
+            }
+
+            val resolution = when (intent.getStringExtra("resolution")?.lowercase()) {
+                "900p", "p900" -> DesktopResolution.P900
+                "1080p", "p1080" -> DesktopResolution.P1080
+                "auto", "p720", "720p", null, "" -> DesktopResolution.P720
+                else -> DesktopResolution.P720
+            }
+            val expectedWidth = resolution.geometry?.substringBefore('x')?.toIntOrNull()
+            val expectedHeight = resolution.geometry?.substringAfter('x')?.toIntOrNull()
+            val password = "LnxLab24" // disposable Lab fixture credential (8 chars), never logged
+
+            // 1) fail-closed auth gate
+            val (store1, vm) = newDesktopViewModel(ep)
+            stores += store1
+            vms += vm
+            vm.configure(
+                FeatureSettings(
+                    desktopMode = DesktopRunMode.VNC,
+                    desktopBackend = GuiBackend.VNC,
+                    desktopResolution = resolution,
+                    desktopVncPreferZrle = false,
+                    desktopVncPassword = "",
+                    desktopVncAllowUnauthenticated = false,
+                    desktopPreset = DesktopPreset.NONE
+                )
+            )
+            vm.attachBinder(workspaceId, binder)
+            val gateT0 = SystemClock.elapsedRealtime()
+            vm.startDesktop(workspaceId, GuiBackend.VNC)
+            val gateState = awaitDesktopTerminal(vm, 120_000)
+            // releaseFailedStart runs right after the Error transition; wait for
+            // the port/display it releases before asserting the fail-closed cleanup.
+            val gateClean = awaitCondition(5_000, 100) {
+                !binder.isDaemonAlive(workspaceId, "xvnc") &&
+                    !binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME) &&
+                    registry.vncPortFor(workspaceId, -1) == -1 &&
+                    x11.displayFor(workspaceId) == null
+            }
+            val gateMs = SystemClock.elapsedRealtime() - gateT0
+            val gateXvnc = binder.isDaemonAlive(workspaceId, "xvnc")
+            val gateXsession = binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
+            val gatePortRecorded = registry.vncPortFor(workspaceId, -1)
+            val gateDisplay = x11.displayFor(workspaceId)
+            val gateOk = gateState is DesktopUiState.Error && gateClean
+            out(
+                "desktop_auth_gate elapsed_ms=$gateMs state=${desktopStateLabel(gateState)} " +
+                    "xvnc_alive=$gateXvnc xsession_alive=$gateXsession port_recorded=$gatePortRecorded " +
+                    "display=$gateDisplay clean=$gateClean result=${if (gateOk) "PASS" else "FAIL"}"
+            )
+
+            // 2) authenticated start
+            vm.configure(
+                FeatureSettings(
+                    desktopMode = DesktopRunMode.VNC,
+                    desktopBackend = GuiBackend.VNC,
+                    desktopResolution = resolution,
+                    desktopVncPreferZrle = false,
+                    desktopVncPassword = password,
+                    desktopVncAllowUnauthenticated = false,
+                    desktopPreset = DesktopPreset.NONE
+                )
+            )
+            val startT0 = SystemClock.elapsedRealtime()
+            vm.startDesktop(workspaceId, GuiBackend.VNC)
+            val startState = awaitDesktopTerminal(vm, 180_000)
+            val startMs = SystemClock.elapsedRealtime() - startT0
+            val port = vm.vncPort
+            val recordedPort = registry.vncPortFor(workspaceId, -1)
+            val display = x11.displayFor(workspaceId)
+            val xvncAlive = binder.isDaemonAlive(workspaceId, "xvnc")
+            val xsessionAlive = binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
+            val startOk = startState is DesktopUiState.Running && display != null &&
+                recordedPort == port && xvncAlive && xsessionAlive
+            out(
+                "desktop_start elapsed_ms=$startMs state=${desktopStateLabel(startState)} " +
+                    "resolution=${resolution.id}${if (expectedWidth != null && expectedHeight != null) "(${expectedWidth}x$expectedHeight)" else ""} " +
+                    "port=$port recorded_port=$recordedPort display=$display " +
+                    "daemons=(xvnc=$xvncAlive,xsession=$xsessionAlive,x11server=${binder.isDaemonAlive(workspaceId, TermuxX11.DAEMON_NAME)},webserver=${binder.isDaemonAlive(workspaceId, "webserver")}) " +
+                    "x11_state=${x11.stateFor(workspaceId)} result=${if (startOk) "PASS" else "FAIL"}"
+            )
+            if (!startOk || display == null) {
+                out("desktop_start_abort reason=not_running_or_missing_display")
+                return
+            }
+
+            // 3) production bind proof + guest X evidence
+            val bindProbe = runCatching {
+                binder.execCommand(workspaceId, DesktopVncAuthProvisioner.BIND_PROBE_COMMAND)
+            }.getOrNull()
+            val proof = DesktopVncAuthProvisioner.loopbackProof(bindProbe?.output, port)
+            val proofLabel = when (proof) {
+                DesktopVncAuthProvisioner.LoopbackProof.Verified -> "Verified"
+                DesktopVncAuthProvisioner.LoopbackProof.Unverified -> "Unverified"
+                is DesktopVncAuthProvisioner.LoopbackProof.Violation -> "Violation(${proof.offenders})"
+            }
+            out(
+                "desktop_vnc_bind_proof port=$port proof=$proofLabel raw_bytes=${bindProbe?.output?.length ?: -1} " +
+                    "raw=<${oneLine(bindProbe?.output.orEmpty(), 160)}>"
+            )
+            guestExec(
+                binder, workspaceId, "xdpyinfo",
+                "env DISPLAY=$display xdpyinfo 2>&1 | grep -E 'dimensions:|depth of root window|version number|vendor string' | head -6"
+            )
+            guestExec(binder, workspaceId, "xrandr", "env DISPLAY=$display xrandr 2>&1 | head -8")
+            guestExec(binder, workspaceId, "xwininfo_tree", "env DISPLAY=$display xwininfo -root -tree 2>&1 | head -25")
+            guestExec(
+                binder, workspaceId, "desktop_processes",
+                "ps -eo pid,args 2>/dev/null || ps -ef 2>/dev/null || ps -A 2>/dev/null | grep -E '[X]vnc|[x]fce4|[x]fwm4|[s]tartxfce4' | head -20"
+            )
+            guestExec(
+                binder, workspaceId, "desktop_session_procs",
+                "ps -eo pid,args 2>/dev/null | grep -E '[x]fce4-session|[x]fwm4|[x]fdesktop|[x]fce4-panel|[s]tartxfce4|[x]-session-manager|[d]bus-daemon' | cut -c1-70 | head -8"
+            )
+            guestExec(
+                binder, workspaceId, "desktop_session_bins",
+                "for c in x-session-manager x-window-manager startxfce4 xfce4-session; do p=\$(command -v \$c 2>/dev/null); [ -n \"\$p\" ] && echo \"\$c=\$p->\$(readlink -f \"\$p\" 2>/dev/null)\"; done"
+            )
+
+            // 4) production VncClient: RFB handshake, VncAuth, framebuffer decode
+            val client = VncClient()
+            clients += client
+            val connectT0 = SystemClock.elapsedRealtime()
+            val connectFinished = withTimeoutOrNull(25_000) {
+                client.connect(vm.vncHost, vm.vncPort, vm.vncPassword, vm.preferZrle)
+                true
+            } ?: false
+            val connected = client.isConnected.value
+            val frame = if (connected) {
+                withTimeoutOrNull(25_000) { client.frame.filterNotNull().first() }
+            } else null
+            out(
+                "desktop_vnc_connect elapsed_ms=${SystemClock.elapsedRealtime() - connectT0} " +
+                    "finished=$connectFinished connected=$connected width=${client.frameWidth.value} " +
+                    "height=${client.frameHeight.value} frame_present=${frame != null} " +
+                    "generation=${frame?.generation} error=<${oneLine(client.error.value.orEmpty(), 200)}>"
+            )
+            if (!connected || frame == null) {
+                out("desktop_vnc_connect_result=FAIL")
+                return
+            }
+            // The first frame after connect can predate desktop paint (XFCE
+            // starts asynchronously behind Xvnc). Wait up to 30 s for a frame
+            // with sampled non-black, multi-colour content before recording
+            // evidence; a still-blank frame remains a FAIL.
+            var evidenceFrame = frame
+            val initialGeneration = frame.generation
+            val paintedInitially = frameLooksPainted(frame)
+            val frameWaitT0 = SystemClock.elapsedRealtime()
+            if (!paintedInitially) {
+                val painted = withTimeoutOrNull(30_000) {
+                    client.frame.filterNotNull().first {
+                        it.generation > initialGeneration && frameLooksPainted(it)
+                    }
+                }
+                if (painted != null) {
+                    evidenceFrame = painted
+                } else {
+                    client.frame.value?.let { latest ->
+                        if (latest.generation > initialGeneration) evidenceFrame = latest
+                    }
+                }
+            }
+            val frameWaitMs = SystemClock.elapsedRealtime() - frameWaitT0
+            val evidence = saveFrameEvidence("desktop_frame", evidenceFrame)
+            val dimsOk = expectedWidth == null || expectedHeight == null ||
+                (evidenceFrame.width == expectedWidth && evidenceFrame.height == expectedHeight)
+            val contentOk = evidenceFrame.generation > initialGeneration || paintedInitially
+            out(
+                "desktop_frame generation=${evidenceFrame.generation} initial_generation=$initialGeneration " +
+                    "wait_ms=$frameWaitMs painted_initially=$paintedInitially width=${evidenceFrame.width} " +
+                    "height=${evidenceFrame.height} file=${evidence.file} bytes=${evidence.bytes} " +
+                    "sha256=${evidence.sha256} distinct_sampled=${evidence.distinctSampled} " +
+                    "non_black_sampled=${evidence.nonBlackSampled}/${evidence.sampled} " +
+                    "dims_match=$dimsOk content_changed=$contentOk " +
+                    "result=${if (dimsOk && evidence.nonBlackSampled > 0 && evidence.distinctSampled > 1) "PASS" else "FAIL"}"
+            )
+            out(
+                "desktop_vnc_connect_result=${if (dimsOk) "PASS" else "FAIL"} " +
+                    "expected=${expectedWidth ?: "auto"}x${expectedHeight ?: "auto"} " +
+                    "actual=${evidenceFrame.width}x${evidenceFrame.height}"
+            )
+
+            // 5) clipboard bridge (host↔guest) through production supervisor
+            validateDesktopClipboard(
+                workspaceId,
+                binder,
+                supervisor,
+                File(fileManager.getRootfsPath(workspaceId), "var/spool/linexa-clip/in/clipboard")
+            )
+
+            // 6) pointer + keyboard input via VncClient into real guest windows
+            validateDesktopInput(
+                workspaceId, binder, display, client, evidenceFrame.width, evidenceFrame.height
+            )
+
+            // 7) same VncClient reconnect (no restart)
+            val genBeforeDisconnect = client.frame.value?.generation ?: evidenceFrame.generation
+            client.disconnect()
+            out("desktop_vnc_disconnect connected=${client.isConnected.value}")
+            val reconnectT0 = SystemClock.elapsedRealtime()
+            withTimeoutOrNull(25_000) {
+                client.connect(vm.vncHost, vm.vncPort, vm.vncPassword, vm.preferZrle)
+            }
+            val reconnected = client.isConnected.value
+            val reFrame = if (reconnected) {
+                withTimeoutOrNull(15_000) {
+                    client.frame.filterNotNull().first { it.generation > genBeforeDisconnect }
+                }
+            } else null
+            out(
+                "desktop_vnc_reconnect elapsed_ms=${SystemClock.elapsedRealtime() - reconnectT0} " +
+                    "connected=$reconnected width=${client.frameWidth.value} height=${client.frameHeight.value} " +
+                    "frame_generation=${reFrame?.generation} prev_generation=$genBeforeDisconnect " +
+                    "error=<${oneLine(client.error.value.orEmpty(), 160)}> " +
+                    "result=${if (reconnected && reFrame != null) "PASS" else "FAIL"}"
+            )
+            client.disconnect()
+
+            // 8) second ViewModel resume must reattach without restarting daemons
+            val (store2, vm2) = newDesktopViewModel(ep)
+            stores += store2
+            vms += vm2
+            vm2.configure(
+                FeatureSettings(
+                    desktopMode = DesktopRunMode.VNC,
+                    desktopBackend = GuiBackend.VNC,
+                    desktopResolution = resolution,
+                    desktopVncPreferZrle = false,
+                    desktopVncPassword = password,
+                    desktopVncAllowUnauthenticated = false,
+                    desktopPreset = DesktopPreset.NONE
+                )
+            )
+            val resumeT0 = SystemClock.elapsedRealtime()
+            vm2.attachBinder(workspaceId, binder)
+            val resumed = awaitCondition(5_000, 100) { vm2.desktopState.value is DesktopUiState.Running }
+            val resumeMs = SystemClock.elapsedRealtime() - resumeT0
+            val resumePort = vm2.vncPort
+            val resumeDisplay = x11.displayFor(workspaceId)
+            val daemonXvncAfterResume = binder.isDaemonAlive(workspaceId, "xvnc")
+            val daemonXsessionAfterResume = binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
+            val resumeOk = resumed && resumePort == port && resumeDisplay == display &&
+                daemonXvncAfterResume && daemonXsessionAfterResume
+            out(
+                "desktop_resume elapsed_ms=$resumeMs state=${desktopStateLabel(vm2.desktopState.value)} " +
+                    "port=$resumePort same_port=${resumePort == port} display=$resumeDisplay " +
+                    "same_display=${resumeDisplay == display} xvnc_alive=$daemonXvncAfterResume " +
+                    "xsession_alive=$daemonXsessionAfterResume result=${if (resumeOk) "PASS" else "FAIL"}"
+            )
+            val client2 = VncClient()
+            clients += client2
+            withTimeoutOrNull(20_000) {
+                client2.connect(vm2.vncHost, vm2.vncPort, vm2.vncPassword, vm2.preferZrle)
+            }
+            val client2Frame = if (client2.isConnected.value) {
+                withTimeoutOrNull(15_000) { client2.frame.filterNotNull().first() }
+            } else null
+            out(
+                "desktop_resume_vnc connected=${client2.isConnected.value} " +
+                    "width=${client2.frameWidth.value} height=${client2.frameHeight.value} " +
+                    "frame_present=${client2Frame != null} " +
+                    "error=<${oneLine(client2.error.value.orEmpty(), 120)}> " +
+                    "result=${if (client2.isConnected.value && client2Frame != null) "PASS" else "FAIL"}"
+            )
+            client2.disconnect()
+
+            // 9) stop + cleanup assertions
+            val stopT0 = SystemClock.elapsedRealtime()
+            vm.stopDesktop(workspaceId)
+            // stopDesktop emits Stopped immediately, then stops daemons and
+            // clears port/display in the same coroutine. Wait for the complete
+            // teardown rather than sampling between those steps.
+            val stopOk = awaitCondition(20_000, 100) {
+                !binder.isDaemonAlive(workspaceId, "xvnc") &&
+                    !binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME) &&
+                    vm.desktopState.value is DesktopUiState.Stopped &&
+                    registry.vncPortFor(workspaceId, -1) == -1 &&
+                    x11.displayFor(workspaceId) == null
+            }
+            val stopPortRecorded = registry.vncPortFor(workspaceId, -1)
+            val stopDisplay = x11.displayFor(workspaceId)
+            out(
+                "desktop_stop elapsed_ms=${SystemClock.elapsedRealtime() - stopT0} " +
+                    "state=${desktopStateLabel(vm.desktopState.value)} xvnc_alive=${binder.isDaemonAlive(workspaceId, "xvnc")} " +
+                    "xsession_alive=${binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)} " +
+                    "port_recorded=$stopPortRecorded display=$stopDisplay " +
+                    "x11_state=${x11.stateFor(workspaceId)} result=${if (stopOk) "PASS" else "FAIL"}"
+            )
+
+            // 10) second full start/stop cycle
+            val (store3, vm3) = newDesktopViewModel(ep)
+            stores += store3
+            vms += vm3
+            vm3.configure(
+                FeatureSettings(
+                    desktopMode = DesktopRunMode.VNC,
+                    desktopBackend = GuiBackend.VNC,
+                    desktopResolution = resolution,
+                    desktopVncPreferZrle = false,
+                    desktopVncPassword = password,
+                    desktopVncAllowUnauthenticated = false,
+                    desktopPreset = DesktopPreset.NONE
+                )
+            )
+            vm3.attachBinder(workspaceId, binder)
+            val cycleT0 = SystemClock.elapsedRealtime()
+            vm3.startDesktop(workspaceId, GuiBackend.VNC)
+            val cycleState = awaitDesktopTerminal(vm3, 180_000)
+            val cyclePort = vm3.vncPort
+            val cycleDisplay = x11.displayFor(workspaceId)
+            val cycleRunning = cycleState is DesktopUiState.Running
+            out(
+                "desktop_cycle2_start elapsed_ms=${SystemClock.elapsedRealtime() - cycleT0} " +
+                    "state=${desktopStateLabel(cycleState)} port=$cyclePort display=$cycleDisplay " +
+                    "recorded_port=${registry.vncPortFor(workspaceId, -1)} " +
+                    "daemons=(xvnc=${binder.isDaemonAlive(workspaceId, "xvnc")},xsession=${binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)}) " +
+                    "result=${if (cycleRunning && cycleDisplay != null && binder.isDaemonAlive(workspaceId, "xvnc") && binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)) "PASS" else "FAIL"}"
+            )
+            if (cycleRunning) {
+                val vc = VncClient()
+                clients += vc
+                withTimeoutOrNull(20_000) {
+                    vc.connect(vm3.vncHost, vm3.vncPort, vm3.vncPassword, vm3.preferZrle)
+                }
+                val cf = if (vc.isConnected.value) {
+                    withTimeoutOrNull(15_000) { vc.frame.filterNotNull().first() }
+                } else null
+                out(
+                    "desktop_cycle2_vnc connected=${vc.isConnected.value} width=${vc.frameWidth.value} " +
+                        "height=${vc.frameHeight.value} frame_present=${cf != null} " +
+                        "error=<${oneLine(vc.error.value.orEmpty(), 120)}> " +
+                        "result=${if (vc.isConnected.value && cf != null) "PASS" else "FAIL"}"
+                )
+                vc.disconnect()
+                val stop2T0 = SystemClock.elapsedRealtime()
+                vm3.stopDesktop(workspaceId)
+                val clean2 = awaitCondition(20_000, 100) {
+                    !binder.isDaemonAlive(workspaceId, "xvnc") &&
+                        !binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME) &&
+                        vm3.desktopState.value is DesktopUiState.Stopped &&
+                        registry.vncPortFor(workspaceId, -1) == -1 &&
+                        x11.displayFor(workspaceId) == null
+                }
+                out(
+                    "desktop_cycle2_stop elapsed_ms=${SystemClock.elapsedRealtime() - stop2T0} " +
+                        "state=${desktopStateLabel(vm3.desktopState.value)} clean=$clean2 " +
+                        "port_recorded=${registry.vncPortFor(workspaceId, -1)} display=${x11.displayFor(workspaceId)} " +
+                        "result=${if (clean2) "PASS" else "FAIL"}"
+                )
+            }
+            out("desktop_validation_completed=true")
+        } finally {
+            for (c in clients) runCatching { c.disconnect() }
+            for (vm in vms) runCatching { vm.stopDesktop(workspaceId) }
+            withTimeoutOrNull(20_000) {
+                while (binder.isDaemonAlive(workspaceId, "xvnc") ||
+                    binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)
+                ) {
+                    delay(200)
+                }
+            }
+            for (name in listOf("audit-xev", "audit-xterm")) {
+                runCatching { binder.stopDaemon(workspaceId, name) }
+            }
+            for (store in stores.reversed()) clearDesktopViewModel(store)
+            runCatching { supervisor.releaseHostState(workspaceId) }
+            runCatching {
+                cm?.setPrimaryClip(ClipData.newPlainText("linexa-audit-restore", originalClip ?: ""))
+            }
+            if (startedHere) runCatching { startService(RuntimeService.stopIntent(this, workspaceId)) }
+            out(
+                "desktop_cleanup xvnc_alive=${runCatching { binder.isDaemonAlive(workspaceId, "xvnc") }.getOrDefault(false)} " +
+                    "xsession_alive=${runCatching { binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME) }.getOrDefault(false)} " +
+                    "workspace_stopped_here=$startedHere"
+            )
+            runCatching { unbindService(connection) }
+        }
+    }
+
+    /** Lab-only deletion validation: production WorkspaceDeleter path on a fixture workspace. */
+    private suspend fun runDelete(workspaceId: String) {
+        val ep = EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+        val deleter = ep.workspaceDeleter()
+        val fileManager = ep.workspaceFileManager()
+        val binder = bindRuntime()
+        val base = File(filesDir, "workspaces/$workspaceId")
+        val rootfs = fileManager.getRootfsPath(workspaceId)
+        val marker = File(base, ".linexa-audit-fixture")
+        if (!marker.isFile) {
+            out("delete_refused reason=missing_fixture workspace=$workspaceId")
+            runCatching { unbindService(connection) }
+            return
+        }
+        val siblingsBefore = File(filesDir, "workspaces").list()?.filter { it != workspaceId }?.sorted() ?: emptyList()
+        val wasRunning = binder.getState(workspaceId) is RuntimeState.Running
+        out(
+            "delete_before workspace=$workspaceId runtime=${binder.getState(workspaceId)::class.java.simpleName} " +
+                "was_running=$wasRunning base_exists=${base.isDirectory} rootfs_exists=${rootfs.isDirectory} " +
+                "config_exists=${File(base, "config.yaml").isFile} " +
+                "other_workspace_dirs=${siblingsBefore.size}"
+        )
+        val t0 = SystemClock.elapsedRealtime()
+        val outcome = runCatching { deleter.delete(workspaceId) }
+            .getOrElse { WorkspaceDeleter.Outcome.DeleteFailed("${it::class.java.simpleName}: ${it.message}") }
+        val elapsed = SystemClock.elapsedRealtime() - t0
+        val siblingsAfter = File(filesDir, "workspaces").list()?.filter { it != workspaceId }?.sorted() ?: emptyList()
+        val stateAfter = binder.getState(workspaceId)
+        val baseExists = base.exists()
+        val rootfsExists = rootfs.exists()
+        val siblingsIntact = siblingsBefore == siblingsAfter
+        val outcomeName = when (outcome) {
+            WorkspaceDeleter.Outcome.Deleted -> "Deleted"
+            is WorkspaceDeleter.Outcome.StopFailed -> "StopFailed(${outcome.reason})"
+            is WorkspaceDeleter.Outcome.DeleteFailed -> "DeleteFailed(${outcome.reason})"
+        }
+        val ok = outcome is WorkspaceDeleter.Outcome.Deleted && !baseExists && !rootfsExists &&
+            stateAfter is RuntimeState.Stopped && siblingsIntact
+        out(
+            "delete_result elapsed_ms=$elapsed outcome=$outcomeName base_exists=$baseExists " +
+                "rootfs_exists=$rootfsExists runtime_after=${stateAfter::class.java.simpleName} " +
+                "siblings_intact=$siblingsIntact other_workspace_dirs=${siblingsAfter.size} " +
+                "result=${if (ok) "PASS" else "FAIL"}"
+        )
+        runCatching { unbindService(connection) }
+    }
+
+    /** Explicit desktop-stop cleanup mode (also usable if a desktop run was interrupted). */
+    private suspend fun runDesktopStop(workspaceId: String) {
+        val ep = EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+        val registry = ep.desktopPortRegistry()
+        val x11 = ep.x11SessionManager()
+        val binder = bindRuntime()
+        var store: ViewModelStore? = null
+        try {
+            val pair = newDesktopViewModel(ep)
+            store = pair.first
+            val vm = pair.second
+            vm.configure(
+                FeatureSettings(
+                    desktopMode = DesktopRunMode.VNC,
+                    desktopBackend = GuiBackend.VNC
+                )
+            )
+            vm.attachBinder(workspaceId, binder)
+            out(
+                "desktop_stop_before runtime_state=${binder.getState(workspaceId)::class.java.simpleName} " +
+                    "state=${desktopStateLabel(vm.desktopState.value)} xvnc_alive=${binder.isDaemonAlive(workspaceId, "xvnc")} " +
+                    "xsession_alive=${binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME)} " +
+                    "x11server_alive=${binder.isDaemonAlive(workspaceId, TermuxX11.DAEMON_NAME)} " +
+                    "webserver_alive=${binder.isDaemonAlive(workspaceId, "webserver")} " +
+                    "port_recorded=${registry.vncPortFor(workspaceId, -1)} display=${x11.displayFor(workspaceId)}"
+            )
+            val t0 = SystemClock.elapsedRealtime()
+            vm.stopDesktop(workspaceId)
+            val stoppedClean = awaitCondition(20_000, 100) {
+                !binder.isDaemonAlive(workspaceId, "xvnc") &&
+                    !binder.isDaemonAlive(workspaceId, DesktopSessionProvisioner.DAEMON_NAME) &&
+                    !binder.isDaemonAlive(workspaceId, TermuxX11.DAEMON_NAME) &&
+                    !binder.isDaemonAlive(workspaceId, "webserver") &&
+                    vm.desktopState.value is DesktopUiState.Stopped &&
+                    registry.vncPortFor(workspaceId, -1) == -1 &&
+                    x11.displayFor(workspaceId) == null
+            }
+            out(
+                "desktop_stop_result elapsed_ms=${SystemClock.elapsedRealtime() - t0} state=${desktopStateLabel(vm.desktopState.value)} " +
+                    "clean=$stoppedClean port_recorded=${registry.vncPortFor(workspaceId, -1)} display=${x11.displayFor(workspaceId)} " +
+                    "x11_state=${x11.stateFor(workspaceId)} result=${if (stoppedClean) "PASS" else "FAIL"}"
+            )
+        } finally {
+            store?.let { clearDesktopViewModel(it) }
+            runCatching { unbindService(connection) }
+        }
+    }
+
+    /**
+     * Microphone validation (2026-12-25): drives the production
+     * [AudioCapture] (Android `AudioRecord`) + [WorkspaceMicSupervisor]
+     * singletons inside a disposable fixture workspace.
+     *
+     * Run once before granting `RECORD_AUDIO` (expects PermissionDenied, no
+     * guest FIFO/config changes, `open()` returning null) and again after
+     * `pm grant` (expects Active(ALSA), a real guest read from the capture
+     * FIFO delivering stereo-aligned PCM, and clean disable). Debug-only.
+     */
+    private suspend fun runAudio(workspaceId: String) {
+        val ep = EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+        val sink = ep.audioSink()
+        val supervisor = ep.workspaceAudioSupervisor()
+        val fileManager = ep.workspaceFileManager()
+        val binder = bindRuntime()
+        val startedHere = binder.getState(workspaceId) !is RuntimeState.Running
+        if (startedHere) {
+            startService(RuntimeService.startIntent(this, workspaceId))
+            awaitWorkspace(binder, workspaceId) { it is RuntimeState.Running }
+        }
+        val rootfs = fileManager.getRootfsPath(workspaceId)
+        val sinkFifoHost = File(rootfs, AudioBridgeProvisioner.SINK_RELATIVE_PATH)
+        val micFifoHost = File(rootfs, MicBridgeProvisioner.SOURCE_RELATIVE_PATH)
+        val asoundHost = File(rootfs, AudioBridgeProvisioner.ASOUND_CONF_GUEST_PATH.trimStart('/'))
+        val probeStream = runCatching { sink.open() }.getOrNull()
+        var probeBytes = -1
+        if (probeStream != null) {
+            val silence = ByteArray(AudioBridgeProvisioner.READ_BUFFER_BYTES)
+            probeBytes = runCatching { probeStream.write(silence, 0, silence.size) }.getOrDefault(-1)
+            runCatching { probeStream.close() }
+        }
+        out(
+            "audio_workspace started_here=$startedHere state=${binder.getState(workspaceId)::class.java.simpleName} " +
+                "sink_available=${probeStream != null} probe_write_bytes=$probeBytes"
+        )
+        suspend fun exec(label: String, command: String): CommandResult {
+            val result = runCatching { binder.execCommand(workspaceId, command) }
+                .getOrElse { CommandResult(-1, "", "${it::class.java.simpleName}: ${it.message}") }
+            out(
+                "audio_exec label=$label exit=${result.exitCode} outcome=${result.outcome} " +
+                    "output=<${oneLine(result.output, 500)}> error=<${oneLine(result.error, 200)}>"
+            )
+            return result
+        }
+        fun stateLabel(state: AudioFeatureState): String = when (state) {
+            is AudioFeatureState.Active -> "Active(${state.mechanisms.joinToString("+")})"
+            is AudioFeatureState.Failed -> "Failed(${state.reason})"
+            else -> state::class.java.simpleName
+        }
+        suspend fun guestState() = exec(
+            "state",
+            "test -p /var/spool/linexa-audio/sink && echo fifo=present || echo fifo=absent; " +
+                "grep -q 'Linexa audio' /etc/asound.conf 2>/dev/null && echo asound=linexa || echo asound=absent"
+        )
+        try {
+            val pre = guestState()
+            val enabled = supervisor.reconcileAudio(workspaceId, enabled = true)
+            out(
+                "audio_enable state=${stateLabel(enabled)} fifo_host_exists=${sinkFifoHost.exists()} " +
+                    "asound_host_exists=${asoundHost.isFile} mic_source_fifo_exists=${micFifoHost.exists()}"
+            )
+            if (probeStream == null) {
+                val post = guestState()
+                val guestUnchanged = !post.output.contains("fifo=present") &&
+                    !post.output.contains("asound=linexa")
+                val clean = enabled is AudioFeatureState.Unsupported &&
+                    !sinkFifoHost.exists() && guestUnchanged
+                out(
+                    "audio_unsupported_gate state=${stateLabel(enabled)} open_returned_null=true " +
+                        "fifo_absent=${!sinkFifoHost.exists()} guest_unchanged=$guestUnchanged " +
+                        "pre=<${oneLine(pre.output, 120)}> result=${if (clean) "PASS" else "FAIL"}"
+                )
+                return
+            }
+            if (enabled !is AudioFeatureState.Active) {
+                out("audio_enable_result result=FAIL reason=not_active state=${stateLabel(enabled)}")
+                return
+            }
+            val fifoCheck = exec(
+                "fifo",
+                "test -p /var/spool/linexa-audio/sink && echo fifo=present || echo fifo=absent"
+            )
+            val asoundCheck = exec(
+                "asound",
+                "grep -E 'Linexa audio|file |infile|pcm.!default' /etc/asound.conf 2>&1 | head -12"
+            )
+            val fifoPresent = fifoCheck.output.contains("fifo=present")
+            val asoundHasSink = asoundCheck.output.contains("file \"/var/spool/linexa-audio/sink\"")
+            val asoundHasCapture = asoundCheck.output.contains("infile") ||
+                asoundCheck.output.contains("source")
+            val independent = !micFifoHost.exists() && !asoundHasCapture
+            val routingOk = fifoPresent && asoundHasSink
+            out(
+                "audio_routing alsa_ok=$routingOk fifo_present=$fifoPresent " +
+                    "asound_has_file=$asoundHasSink mic_source_absent=$independent " +
+                    "result=${if (routingOk && independent) "PASS" else "FAIL"}"
+            )
+            // Guest writes 32 KiB of s16le silence through the production FIFO;
+            // completing within 15 s proves the host pump opened the reader and
+            // accepted the stream (AudioTrack or explicit drain on sink failure).
+            val played: CommandResult? = withContext(Dispatchers.IO) {
+                runCatching {
+                    binder.execCommand(
+                        workspaceId,
+                        "timeout 15 dd if=/dev/zero of=/var/spool/linexa-audio/sink " +
+                            "bs=4096 count=8 2>/dev/null; echo dd_rc=\$?"
+                    )
+                }.getOrNull()
+            }
+            val playOut = played?.output.orEmpty()
+            val ddRc = Regex("""dd_rc=(\d+)""").find(playOut)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+            out(
+                "audio_guest_playback exit=${played?.exitCode} dd_rc=$ddRc bytes=32768 " +
+                    "probe_write_bytes=$probeBytes error=<${oneLine(played?.error.orEmpty(), 150)}> " +
+                    "result=${if (ddRc == 0) "PASS" else "FAIL"}"
+            )
+            val disabled = supervisor.reconcileAudio(workspaceId, enabled = false)
+            val post = guestState()
+            val guestClean = post.output.contains("fifo=absent") && !post.output.contains("asound=linexa")
+            val disableOk = disabled is AudioFeatureState.Disabled && !sinkFifoHost.exists() && guestClean
+            out(
+                "audio_disable state=${stateLabel(disabled)} fifo_host_absent=${!sinkFifoHost.exists()} " +
+                    "guest_clean=$guestClean result=${if (disableOk) "PASS" else "FAIL"}"
+            )
+        } finally {
+            runCatching { supervisor.reconcileAudio(workspaceId, enabled = false) }
+            runCatching { supervisor.releaseHostState(workspaceId) }
+            if (startedHere) {
+                runCatching { startService(RuntimeService.stopIntent(this, workspaceId)) }
+                runCatching {
+                    awaitCondition(20_000, 100) { binder.getState(workspaceId) !is RuntimeState.Running }
+                }
+            }
+            runCatching { unbindService(connection) }
+        }
+    }
+
+    private suspend fun runMic(workspaceId: String) {
+        val ep = EntryPointAccessors.fromApplication(applicationContext, AuditEntryPoint::class.java)
+        val capture = ep.audioCapture()
+        val supervisor = ep.workspaceMicSupervisor()
+        val fileManager = ep.workspaceFileManager()
+        val binder = bindRuntime()
+        val startedHere = binder.getState(workspaceId) !is RuntimeState.Running
+        if (startedHere) {
+            startService(RuntimeService.startIntent(this, workspaceId))
+            awaitWorkspace(binder, workspaceId) { it is RuntimeState.Running }
+        }
+        val rootfs = fileManager.getRootfsPath(workspaceId)
+        val micFifoHost = File(rootfs, MicBridgeProvisioner.SOURCE_RELATIVE_PATH)
+        val sinkFifoHost = File(rootfs, AudioBridgeProvisioner.SINK_RELATIVE_PATH)
+        val asoundHost = File(rootfs, MicBridgeProvisioner.ASOUND_CONF_GUEST_PATH.trimStart('/'))
+        val granted = microphonePermissionGranted(this)
+        val availability = capture.availability()
+        out(
+            "mic_workspace started_here=$startedHere state=${binder.getState(workspaceId)::class.java.simpleName} " +
+                "permission_granted=$granted availability=$availability"
+        )
+        suspend fun exec(label: String, command: String): CommandResult {
+            val result = runCatching { binder.execCommand(workspaceId, command) }
+                .getOrElse { CommandResult(-1, "", "${it::class.java.simpleName}: ${it.message}") }
+            out(
+                "mic_exec label=$label exit=${result.exitCode} outcome=${result.outcome} " +
+                    "output=<${oneLine(result.output, 500)}> error=<${oneLine(result.error, 200)}>"
+            )
+            return result
+        }
+        fun stateLabel(state: MicFeatureState): String = when (state) {
+            is MicFeatureState.Active -> "Active(${state.mechanisms.joinToString("+")})"
+            is MicFeatureState.Failed -> "Failed(${state.reason})"
+            else -> state::class.java.simpleName
+        }
+        try {
+            val pre = exec(
+                "pre",
+                "test -p /var/spool/linexa-audio/source && echo fifo=present || echo fifo=absent; " +
+                    "grep -q 'Linexa audio' /etc/asound.conf 2>/dev/null && echo asound=linexa || echo asound=absent"
+            )
+            val enabled = supervisor.reconcileMic(workspaceId, enabled = true)
+            out(
+                "mic_enable state=${stateLabel(enabled)} fifo_host_exists=${micFifoHost.exists()} " +
+                    "asound_host_exists=${asoundHost.isFile} sink_fifo_exists=${sinkFifoHost.exists()}"
+            )
+            if (enabled is MicFeatureState.PermissionDenied || enabled is MicFeatureState.Unsupported) {
+                val deniedStream = runCatching { capture.open() }.getOrNull()
+                deniedStream?.close()
+                val post = exec(
+                    "denied_post",
+                    "test -p /var/spool/linexa-audio/source && echo fifo=present || echo fifo=absent; " +
+                        "grep -q 'Linexa audio' /etc/asound.conf 2>/dev/null && echo asound=linexa || echo asound=absent"
+                )
+                val fifoPresent = post.output.contains("fifo=present")
+                val asoundLinexa = post.output.contains("asound=linexa")
+                val noGuestChange = !fifoPresent && !asoundLinexa
+                val gateOk = enabled is MicFeatureState.PermissionDenied &&
+                    deniedStream == null && !micFifoHost.exists() && noGuestChange
+                out(
+                    "mic_permission_gate state=${stateLabel(enabled)} open_returned_null=${deniedStream == null} " +
+                        "fifo_absent=${!micFifoHost.exists()} guest_unchanged=$noGuestChange " +
+                        "pre=<${oneLine(pre.output, 120)}> result=${if (gateOk) "PASS" else "FAIL"}"
+                )
+                return
+            }
+            if (enabled !is MicFeatureState.Active) {
+                out("mic_enable_result result=FAIL reason=not_active state=${stateLabel(enabled)}")
+                return
+            }
+            val fifoCheck = exec(
+                "fifo",
+                "test -p /var/spool/linexa-audio/source && echo fifo=present || echo fifo=absent"
+            )
+            val asoundCheck = exec(
+                "asound",
+                "grep -E 'Linexa audio|infile|pcm.!default' /etc/asound.conf 2>&1 | head -12"
+            )
+            val fifoPresent = fifoCheck.output.contains("fifo=present")
+            val asoundHasInfile = asoundCheck.output.contains("infile \"/var/spool/linexa-audio/source\"")
+            val routingOk = fifoPresent &&
+                asoundCheck.output.contains("Linexa audio") &&
+                asoundHasInfile
+            val independent = !sinkFifoHost.exists()
+            out(
+                "mic_routing alsa_ok=$routingOk fifo_present=$fifoPresent " +
+                    "asound_has_infile=$asoundHasInfile playback_sink_absent=$independent " +
+                    "result=${if (routingOk && independent) "PASS" else "FAIL"}"
+            )
+            // Guest opens the capture FIFO for reading; the host pump then
+            // opens AudioRecord and feeds real PCM through the production path.
+            val captured: CommandResult? = withContext(Dispatchers.IO) {
+                runCatching {
+                    binder.execCommand(
+                        workspaceId,
+                        "rm -f /tmp/linexa-mic-test.raw; " +
+                            "timeout 15 dd if=/var/spool/linexa-audio/source of=/tmp/linexa-mic-test.raw bs=4096 count=4 2>/dev/null; " +
+                            "bytes=\$(wc -c < /tmp/linexa-mic-test.raw 2>/dev/null || echo 0); " +
+                            "hex=\$(od -An -tx1 -N 64 /tmp/linexa-mic-test.raw 2>/dev/null | tr -d ' \\n'); " +
+                            "echo bytes=\$bytes; echo sample_hex=\$hex; rm -f /tmp/linexa-mic-test.raw"
+                    )
+                }.getOrNull()
+            }
+            val capOut = captured?.output.orEmpty()
+            val bytes = Regex("""bytes=(\d+)""").find(capOut)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+            val hex = Regex("""sample_hex=([0-9a-fA-F]*)""").find(capOut)?.groupValues?.get(1).orEmpty()
+            val nonZeroSample = hex.any { it != '0' }
+            val aligned = bytes > 0 && bytes % 4 == 0
+            val captureOk = aligned
+            out(
+                "mic_guest_capture exit=${captured?.exitCode} bytes=$bytes aligned_stereo=$aligned " +
+                    "sample_hex_len=${hex.length} sample_nonzero=$nonZeroSample " +
+                    "error=<${oneLine(captured?.error.orEmpty(), 150)}> " +
+                    "result=${if (captureOk) "PASS" else "FAIL"}"
+            )
+            val disabled = supervisor.reconcileMic(workspaceId, enabled = false)
+            val post = exec(
+                "post_disable",
+                "test -p /var/spool/linexa-audio/source && echo fifo=present || echo fifo=absent; " +
+                    "grep -q 'Linexa audio' /etc/asound.conf 2>/dev/null && echo asound=linexa || echo asound=absent"
+            )
+            val guestClean = post.output.contains("fifo=absent") && !post.output.contains("asound=linexa")
+            val disableOk = disabled is MicFeatureState.Disabled && !micFifoHost.exists() && guestClean
+            out(
+                "mic_disable state=${stateLabel(disabled)} fifo_host_absent=${!micFifoHost.exists()} " +
+                    "guest_clean=$guestClean result=${if (disableOk) "PASS" else "FAIL"}"
+            )
+        } finally {
+            runCatching { supervisor.reconcileMic(workspaceId, enabled = false) }
+            runCatching { supervisor.releaseHostState(workspaceId) }
+            if (startedHere) {
+                runCatching { startService(RuntimeService.stopIntent(this, workspaceId)) }
+                runCatching {
+                    awaitCondition(20_000, 100) { binder.getState(workspaceId) !is RuntimeState.Running }
+                }
+            }
+            runCatching { unbindService(connection) }
+        }
+    }
+
+    private suspend fun awaitDesktopTerminal(vm: DesktopViewModel, timeoutMs: Long): DesktopUiState =
+        withTimeoutOrNull(timeoutMs) {
+            vm.desktopState.first {
+                it is DesktopUiState.Running ||
+                    it is DesktopUiState.RunningExternal ||
+                    it is DesktopUiState.WebRunning ||
+                    it is DesktopUiState.Error ||
+                    it is DesktopUiState.X11Failed ||
+                    it is DesktopUiState.NoSession ||
+                    it is DesktopUiState.Stopped
+            }
+        } ?: vm.desktopState.value
+
+    private fun desktopStateLabel(state: DesktopUiState): String = when (state) {
+        DesktopUiState.Unbound -> "Unbound"
+        DesktopUiState.Connected -> "Connected"
+        DesktopUiState.Starting -> "Starting"
+        DesktopUiState.InstallingDependencies -> "InstallingDependencies"
+        DesktopUiState.NoSession -> "NoSession"
+        is DesktopUiState.Running -> "Running(${state.workspaceId})"
+        is DesktopUiState.RunningExternal -> "RunningExternal(${state.provider})"
+        is DesktopUiState.WebRunning -> "WebRunning(${state.url})"
+        is DesktopUiState.X11Failed -> "X11Failed(${state.reason})"
+        is DesktopUiState.Error -> "Error(${state.reason})"
+        DesktopUiState.Stopped -> "Stopped"
+    }
+
+    private fun newDesktopViewModel(ep: AuditEntryPoint): Pair<ViewModelStore, DesktopViewModel> {
+        val store = ViewModelStore()
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(DesktopViewModel::class.java)) {
+                    "Unexpected ViewModel class ${modelClass.name}"
+                }
+                return DesktopViewModel(
+                    application,
+                    ep.workspaceRootFsMetadata(),
+                    ep.runtimeTrace(),
+                    ep.desktopPortRegistry(),
+                    ep.x11SessionManager(),
+                    ep.workspaceFileManager(),
+                    ep.desktopInstallationService()
+                ) as T
+            }
+        }
+        return store to ViewModelProvider(store, factory)[DesktopViewModel::class.java]
+    }
+
+    private suspend fun clearDesktopViewModel(store: ViewModelStore) {
+        withContext(Dispatchers.Main) { runCatching { store.clear() } }
+    }
+
+    private suspend fun awaitCondition(
+        timeoutMs: Long,
+        pollMs: Long = 200,
+        condition: suspend () -> Boolean
+    ): Boolean {
+        suspend fun check(): Boolean = try {
+            condition()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (check()) return true
+            delay(pollMs)
+        }
+        return check()
+    }
+
+    private suspend fun guestExec(
+        binder: RuntimeBinder,
+        workspaceId: String,
+        label: String,
+        command: String
+    ): CommandResult {
+        val result = runCatching { binder.execCommand(workspaceId, command) }
+            .getOrElse {
+                CommandResult(-1, "", "${it::class.java.simpleName}: ${it.message}")
+            }
+        out(
+            "desktop_exec label=$label exit=${result.exitCode} outcome=${result.outcome} " +
+                "output=<${oneLine(result.output, 500)}> error=<${oneLine(result.error, 200)}>"
+        )
+        return result
+    }
+
+    private fun oneLine(value: String, max: Int = 400): String =
+        value.replace('\n', '|').replace('\r', ' ').trim().take(max)
+
+    private data class FrameEvidence(
+        val file: String,
+        val bytes: Long,
+        val sha256: String,
+        val distinctSampled: Int,
+        val nonBlackSampled: Int,
+        val sampled: Int
+    )
+
+    /**
+     * Fast sampled check used while waiting for the guest desktop to paint:
+     * at least one non-black pixel and at least two distinct RGB values in the
+     * same 20k-point grid [saveFrameEvidence] samples.
+     */
+    private fun frameLooksPainted(frame: VncFrame): Boolean {
+        val pixels = frame.pixels
+        val total = minOf(frame.width * frame.height, pixels.size)
+        if (total <= 0) return false
+        val step = maxOf(1, total / 20_000)
+        var first = -1
+        var sawDifferent = false
+        var nonBlack = 0
+        var idx = 0
+        while (idx < total) {
+            val rgb = pixels[idx] and 0xFFFFFF
+            if (first == -1) first = rgb
+            if (rgb != 0) nonBlack++
+            if (rgb != first) sawDifferent = true
+            if (sawDifferent && nonBlack > 0) return true
+            idx += step
+        }
+        return false
+    }
+
+    private fun saveFrameEvidence(prefix: String, frame: VncFrame): FrameEvidence {
+        val snapshot = frame.pixels.copyOf()
+        val w = frame.width
+        val h = frame.height
+        val dir = File(filesDir, "audit").apply { mkdirs() }
+        val name = "${prefix}_${frame.generation}_${w}x${h}_${System.currentTimeMillis()}.ppm"
+        val file = File(dir, name)
+        file.outputStream().buffered().use { out ->
+            out.write("P6\n$w $h\n255\n".toByteArray(Charsets.US_ASCII))
+            val row = ByteArray(w * 3)
+            for (y in 0 until h) {
+                var offset = 0
+                val base = y * w
+                for (x in 0 until w) {
+                    val p = snapshot[base + x]
+                    row[offset++] = ((p shr 16) and 0xFF).toByte()
+                    row[offset++] = ((p shr 8) and 0xFF).toByte()
+                    row[offset++] = (p and 0xFF).toByte()
+                }
+                out.write(row)
+            }
+        }
+        val total = minOf(w * h, snapshot.size)
+        val step = maxOf(1, total / 20_000)
+        var distinct = HashSet<Int>()
+        var nonBlack = 0
+        var sampled = 0
+        var idx = 0
+        while (idx < total) {
+            val rgb = snapshot[idx] and 0xFFFFFF
+            distinct.add(rgb)
+            if (rgb != 0) nonBlack++
+            sampled++
+            idx += step
+        }
+        return FrameEvidence(
+            file = name,
+            bytes = file.length(),
+            sha256 = sha256(file),
+            distinctSampled = distinct.size,
+            nonBlackSampled = nonBlack,
+            sampled = sampled
+        )
+    }
+
+    private suspend fun validateDesktopClipboard(
+        workspaceId: String,
+        binder: RuntimeBinder,
+        supervisor: WorkspaceClipboardSupervisor,
+        mirrorFile: File
+    ) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        val hostMarker = "linexa-host-clip-20261224"
+        val guestMarker = "linexa-guest-clip-20261224"
+        out(
+            "desktop_clipboard_focus isForeground=${hostForegroundState.isForeground.value} " +
+                "windowFocused=${hostForegroundState.isWindowFocused.value}"
+        )
+        runCatching { cm?.setPrimaryClip(ClipData.newPlainText("linexa-audit", hostMarker)) }
+        val state = runCatching {
+            supervisor.reconcileClipboard(
+                workspaceId,
+                enabled = true,
+                aliases = FeatureSettings().selectedAliases
+            )
+        }.getOrElse { "Failed(${it.javaClass.simpleName}: ${it.message})" }
+        out(
+            "desktop_clipboard_reconcile state=${state::class.java.simpleName} " +
+                "detail=<${oneLine(state.toString(), 220)}>"
+        )
+        val mirrorWritten = awaitCondition(10_000, 150) {
+            mirrorFile.isFile && runCatching { mirrorFile.readText() }.getOrNull() == hostMarker
+        }
+        val paste = runCatching {
+            binder.execCommand(workspaceId, "/usr/local/bin/linexa-clip-paste 2>/dev/null || true")
+        }.getOrNull()
+        val pasteOut = paste?.output?.trim().orEmpty()
+        val h2gOk = mirrorWritten && pasteOut == hostMarker
+        out(
+            "desktop_clipboard_host_to_guest mirror_written=$mirrorWritten " +
+                "guest_match=${pasteOut == hostMarker} guest_exit=${paste?.exitCode} " +
+                "value_len=${pasteOut.length} result=${if (h2gOk) "PASS" else "FAIL"}"
+        )
+
+        val copy = runCatching {
+            binder.execCommand(
+                workspaceId,
+                "printf %s '$guestMarker' | /usr/local/bin/linexa-clip-copy"
+            )
+        }.getOrNull()
+        delay(300)
+        runCatching { supervisor.drainOnce(workspaceId) }
+        out(
+            "desktop_clipboard_guest_focus isForeground=${hostForegroundState.isForeground.value} " +
+                "windowFocused=${hostForegroundState.isWindowFocused.value}"
+        )
+        val hostReached = awaitCondition(4_000, 250) {
+            val text = runCatching {
+                cm?.primaryClip?.getItemAt(0)?.coerceToText(applicationContext)?.toString()
+            }.getOrNull()
+            text == guestMarker
+        }
+        val hostText = runCatching {
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(applicationContext)?.toString()
+        }.getOrNull()
+        val g2hOk = copy?.exitCode == 0 && hostReached && hostText == guestMarker
+        out(
+            "desktop_clipboard_guest_to_host copy_exit=${copy?.exitCode} " +
+                "copy_error=<${oneLine(copy?.error.orEmpty(), 120)}> " +
+                "host_match=${hostText == guestMarker} value_len=${hostText?.length ?: -1} " +
+                "result=${if (g2hOk) "PASS" else "FAIL"}"
+        )
+    }
+
+    private data class XWindowGeometry(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int
+    )
+
+    private fun parseXWindowGeometry(text: String): XWindowGeometry? {
+        val x = Regex("""Absolute upper-left X:\s+(-?\d+)""").find(text)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val y = Regex("""Absolute upper-left Y:\s+(-?\d+)""").find(text)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val w = Regex("""Width:\s+(\d+)""").find(text)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        val h = Regex("""Height:\s+(\d+)""").find(text)
+            ?.groupValues?.get(1)?.toIntOrNull() ?: return null
+        return if (w > 0 && h > 0) XWindowGeometry(x, y, w, h) else null
+    }
+
+    private suspend fun validateDesktopInput(
+        workspaceId: String,
+        binder: RuntimeBinder,
+        display: String,
+        client: VncClient,
+        frameWidth: Int,
+        frameHeight: Int
+    ) {
+        val xevDaemon = "audit-xev"
+        val xtermDaemon = "audit-xterm"
+        val stdbuf = runCatching {
+            binder.execCommand(workspaceId, "command -v stdbuf 2>/dev/null || true")
+        }.getOrNull()?.output?.trim().orEmpty()
+        val xevRunner = if (stdbuf.isNotBlank()) "stdbuf -oL -eL xev" else "xev"
+        out("desktop_xev_tool stdbuf=<${oneLine(stdbuf, 80)}> runner=<$xevRunner>")
+        runCatching { binder.stopDaemon(workspaceId, xevDaemon) }
+        guestExec(binder, workspaceId, "xev_cleanup", "rm -f /tmp/linexa-xev.log")
+        val xevCmd = """env DISPLAY=$display $xevRunner -geometry 300x200+40+40 > /tmp/linexa-xev.log 2>&1"""
+        val xevStarted = runCatching {
+            binder.startDaemon(workspaceId, xevDaemon, xevCmd)
+        }.getOrDefault(false)
+        delay(2_000)
+        out(
+            "desktop_xev started=$xevStarted alive=${binder.isDaemonAlive(workspaceId, xevDaemon)}"
+        )
+        var xevGeom: XWindowGeometry? = null
+        repeat(4) {
+            if (xevGeom == null) {
+                val r = runCatching {
+                    binder.execCommand(workspaceId, """env DISPLAY=$display xwininfo -name 'Event Tester' 2>&1""")
+                }.getOrNull()
+                xevGeom = parseXWindowGeometry(r?.output.orEmpty())
+                if (xevGeom == null) delay(1_200)
+            }
+        }
+        val g = xevGeom ?: XWindowGeometry(40, 40, 300, 200)
+        val px = (g.x + g.width / 2).coerceIn(1, maxOf(1, frameWidth - 2))
+        val py = (g.y + g.height / 2).coerceIn(1, maxOf(1, frameHeight - 2))
+        out(
+            "desktop_pointer_target source=${if (xevGeom != null) "xwininfo" else "fallback"} " +
+                "rect=${g.x},${g.y},${g.width}x${g.height} click=$px,$py " +
+                "xev_alive=${binder.isDaemonAlive(workspaceId, xevDaemon)}"
+        )
+        client.sendPointerEvent(px, py, 0)
+        delay(150)
+        client.sendPointerEvent(px, py, 1)
+        delay(120)
+        client.sendPointerEvent(px, py, 0)
+        delay(1_500)
+        val xevGrep = runCatching {
+            binder.execCommand(workspaceId, "grep -m1 'ButtonPress' /tmp/linexa-xev.log 2>/dev/null || true")
+        }.getOrNull()
+        val buttonPress = xevGrep?.output.orEmpty().contains("ButtonPress")
+        out(
+            "desktop_pointer_result button_press=$buttonPress " +
+                "line=<${oneLine(xevGrep?.output.orEmpty(), 200)}> " +
+                "result=${if (buttonPress) "PASS" else "FAIL"}"
+        )
+        if (!buttonPress) {
+            val xevLog = runCatching {
+                binder.execCommand(workspaceId, "tail -8 /tmp/linexa-xev.log 2>/dev/null || true")
+            }.getOrNull()
+            out("desktop_pointer_debug log=<${oneLine(xevLog?.output.orEmpty(), 300)}>")
+        }
+        runCatching { binder.stopDaemon(workspaceId, xevDaemon) }
+        out("desktop_xev_stopped alive=${binder.isDaemonAlive(workspaceId, xevDaemon)}")
+
+        // xterm keyboard input proof
+        runCatching { binder.stopDaemon(workspaceId, xtermDaemon) }
+        guestExec(
+            binder, workspaceId, "xterm_cleanup",
+            "rm -f /tmp/linexa-vnc-input.txt /tmp/linexa-xterm.log"
+        )
+        val xtermCmd = """env DISPLAY=$display xterm -T LinexaAuditTerm -geometry 80x24+420+260 -e sh -c 'IFS= read -r line; printf "%s" "${'$'}line" > /tmp/linexa-vnc-input.txt; sleep 30' > /tmp/linexa-xterm.log 2>&1"""
+        val xtermStarted = runCatching {
+            binder.startDaemon(workspaceId, xtermDaemon, xtermCmd)
+        }.getOrDefault(false)
+        delay(2_500)
+        out(
+            "desktop_xterm started=$xtermStarted alive=${binder.isDaemonAlive(workspaceId, xtermDaemon)}"
+        )
+        var xtermGeom: XWindowGeometry? = null
+        repeat(4) {
+            if (xtermGeom == null) {
+                val r = runCatching {
+                    binder.execCommand(
+                        workspaceId,
+                        """env DISPLAY=$display xwininfo -name 'LinexaAuditTerm' 2>&1"""
+                    )
+                }.getOrNull()
+                xtermGeom = parseXWindowGeometry(r?.output.orEmpty())
+                if (xtermGeom == null) delay(1_200)
+            }
+        }
+        val tg = xtermGeom ?: XWindowGeometry(420, 260, 520, 380)
+        val tx = (tg.x + tg.width / 2).coerceIn(1, maxOf(1, frameWidth - 2))
+        val ty = (tg.y + tg.height / 2).coerceIn(1, maxOf(1, frameHeight - 2))
+        out(
+            "desktop_keyboard_target source=${if (xtermGeom != null) "xwininfo" else "fallback"} " +
+                "rect=${tg.x},${tg.y},${tg.width}x${tg.height} click=$tx,$ty " +
+                "xterm_alive=${binder.isDaemonAlive(workspaceId, xtermDaemon)}"
+        )
+        client.sendPointerEvent(tx, ty, 0)
+        delay(150)
+        client.sendPointerEvent(tx, ty, 1)
+        delay(120)
+        client.sendPointerEvent(tx, ty, 0)
+        delay(400)
+        val text = "linexa24"
+        text.forEach { ch ->
+            client.sendKeysymPress(ch.code)
+            delay(90)
+        }
+        client.sendKeysymPress(0xFF0D) // Return
+        var inputActual = ""
+        val inputOk = awaitCondition(10_000, 800) {
+            val r = runCatching {
+                binder.execCommand(
+                    workspaceId,
+                    "cat /tmp/linexa-vnc-input.txt 2>/dev/null || true"
+                )
+            }.getOrNull()
+            inputActual = r?.output?.trim().orEmpty()
+            inputActual == text
+        }
+        out(
+            "desktop_keyboard_result expected=$text actual=<${oneLine(inputActual, 80)}> " +
+                "result=${if (inputOk) "PASS" else "FAIL"}"
+        )
+        // A visible xterm window proves the VNC framebuffer paints even when a
+        // guest desktop session leaves the root background black.
+        var xtermFrame = client.frame.value
+        if (xtermFrame == null || !frameLooksPainted(xtermFrame)) {
+            val painted = withTimeoutOrNull(10_000) {
+                client.frame.filterNotNull().first { frameLooksPainted(it) }
+            }
+            if (painted != null) xtermFrame = painted
+        }
+        if (xtermFrame != null) {
+            val xev = saveFrameEvidence("desktop_frame_xterm", xtermFrame)
+            out(
+                "desktop_frame_xterm generation=${xtermFrame.generation} " +
+                    "distinct_sampled=${xev.distinctSampled} non_black_sampled=${xev.nonBlackSampled}/${xev.sampled} " +
+                    "file=${xev.file} result=${if (xev.nonBlackSampled > 0 && xev.distinctSampled > 1) "PASS" else "FAIL"}"
+            )
+        } else {
+            out("desktop_frame_xterm result=FAIL reason=no_frame")
+        }
+        guestExec(
+            binder, workspaceId, "xterm_log",
+            "tail -5 /tmp/linexa-xterm.log 2>/dev/null || true"
+        )
+        runCatching { binder.stopDaemon(workspaceId, xtermDaemon) }
+        out("desktop_xterm_stopped alive=${binder.isDaemonAlive(workspaceId, xtermDaemon)}")
     }
 
     private fun sha256(file: File): String = runCatching {

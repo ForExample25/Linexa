@@ -628,7 +628,11 @@ class RootfsExtractor @Inject constructor(
                 } else {
                     "$EXTRACTION_STALL_TIMEOUT_MINUTES minutes"
                 }
-                val startedAt = System.currentTimeMillis()
+                // Monotonic milliseconds: the absolute/stall deadlines are
+                // relative durations, so a wall-clock step must not make an
+                // extraction time out early (or extend its bound).
+                val monotonicMs = { System.nanoTime() / 1_000_000L }
+                val startedAt = monotonicMs()
                 var lastProgressAt = startedAt
                 var lastCheckpoint = 0L
                 var completed = false
@@ -645,7 +649,7 @@ class RootfsExtractor @Inject constructor(
                         completed = true
                         break
                     }
-                    val now = System.currentTimeMillis()
+                    val now = monotonicMs()
                     val records = checkpoint.get()
                     if (records != lastCheckpoint) {
                         lastCheckpoint = records
@@ -691,7 +695,7 @@ class RootfsExtractor @Inject constructor(
                 }
                 if (!completed) {
                     val timeoutLabel = timedOutLabel ?: absoluteLabel
-                    val elapsedMs = System.currentTimeMillis() - startedAt
+                    val elapsedMs = monotonicMs() - startedAt
                     Logger.e(TAG, "Native extraction timed out after $timeoutLabel")
                     // RootFS R1: containment BEFORE any cleanup. The extractor
                     // ships no `setsid`, so this host is not a group leader;

@@ -66,6 +66,7 @@ class FeatureConfigTest {
         assertTrue(FeatureConfig.isConfigurable(SshdProvisioner.FEATURE_SSH))
         assertTrue(FeatureConfig.isConfigurable(ClipboardBridgeProvisioner.FEATURE_CLIPBOARD))
         assertFalse(FeatureConfig.isConfigurable("audio"))
+        assertFalse(FeatureConfig.isConfigurable("mic"))
         assertFalse(FeatureConfig.isConfigurable("notifications"))
         assertFalse(FeatureConfig.isConfigurable("storage"))
         assertFalse(FeatureConfig.isConfigurable("not-a-feature"))

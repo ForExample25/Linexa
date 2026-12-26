@@ -392,7 +392,7 @@ object AttributionCatalog {
         AttributionComponent(
             id = "kotlin",
             name = "Kotlin Standard Library",
-            version = "2.1.20",
+            version = "2.2.21",
             licenses = listOf(LicenseRef.APACHE_2_0),
             sourceUrl = "https://github.com/JetBrains/kotlin",
             kind = AttributionKind.APP_DEPENDENCY
@@ -435,7 +435,7 @@ object AttributionCatalog {
         AttributionComponent(
             id = "hilt",
             name = "Dagger and Hilt",
-            version = "2.56.2",
+            version = "2.57.2",
             licenses = listOf(LicenseRef.APACHE_2_0),
             sourceUrl = "https://github.com/google/dagger",
             kind = AttributionKind.APP_DEPENDENCY

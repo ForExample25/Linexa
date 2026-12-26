@@ -107,7 +107,7 @@
     <string name="install_access_profile_recommended_title">Recomendado</string>
     <string name="install_access_profile_recommended_desc">Comienzan el portapapeles, las notificaciones, el audio y el almacenamiento compartido. SSH y GPU comienzan.</string>
     <string name="install_access_profile_extended_title">Extendido</string>
-    <string name="install_access_profile_extended_desc">Para uso avanzado. Los mismos valores iniciales que Recomendado, más sesiones con root emulado y montajes bind personalizados.</string>
+    <string name="install_access_profile_extended_desc">Para uso avanzado. Los mismos valores iniciales que Recomendado, más montajes bind personalizados.</string>
     <string name="install_access_profile_legacy_title">Legado</string>
     <string name="install_access_profile_legacy_desc">Comportamiento del espacio de trabajo existente. Este perfil nunca se asigna a un nuevo espacio de trabajo.</string>
     <string name="install_access_profile_default">Predeterminado</string>
@@ -699,7 +699,7 @@
     <string name="capability_custom_bind_mounts_title">Montajes de enlace personalizados</string>
     <string name="capability_custom_bind_mounts_desc">Monte carpetas de host adicionales en el espacio de trabajo.</string>
     <string name="capability_root_emulation_title">Emulación de raíz</string>
-    <string name="capability_root_emulation_desc">Ejecute comandos invitados con UID 0 emulado. Se requiere el perfil extendido; esta no es la raíz Android.</string>
+    <string name="capability_root_emulation_desc">Ejecute comandos invitados con UID 0 emulado. Esta es la identidad de terminal predeterminada; no es la raíz Android.</string>
     <string name="capability_network_host_title">Red anfitriona</string>
     <string name="capability_network_host_desc">El espacio de trabajo utiliza la red del dispositivo sin aislamiento.</string>
     <string name="capability_background_services_title">Servicios en segundo plano</string>
@@ -1430,6 +1430,7 @@
     <string name="haven_files">Archivos</string>
     <string name="haven_packages">Paquetes</string>
     <string name="haven_root_shell">Root shell</string>
+    <string name="haven_normal_user_shell">Shell de usuario normal (linexa)</string>
     <string name="haven_commands_title">Comandos</string>
     <string name="haven_command_opening">Abriendo una nueva terminal…</string>
     <string name="haven_command_sent">Enviado a la terminal</string>
@@ -1725,6 +1726,7 @@
     <string name="operation_phase_upgrading">Actualización</string>
     <string name="operation_phase_provisioning">Aprovisionamiento</string>
     <string name="operation_error_download_interrupted">Descarga interrumpida</string>
+    <string name="operation_error_download_timeout">Descarga pausada porque se alcanzó el límite de datos en segundo plano de Android. Se conservaron los datos parciales; vuelve a abrir Linexa y reinténtalo para continuar.</string>
     <string name="operation_error_unknown">Error desconocido</string>
     <string name="operation_error_distro_unavailable">Distribución no disponible: %1$s</string>
     <string name="operation_error_resolve_url">No se pudo resolver una descarga URL para %1$s</string>
@@ -1892,6 +1894,7 @@
     <string name="feature_gpu_status_unavailable">No disponible en esta versión (falta: %1$s)</string>
     <string name="terminal_overview_more">Menú terminal</string>
     <string name="terminal_root_shell_desc">Raíz emulada: sin privilegios Android</string>
+    <string name="terminal_normal_user_shell_desc">Usuario normal opcional: sin derechos de administrador</string>
     <string name="terminal_limit_settings_title">Terminales máximos por espacio de trabajo</string>
     <string name="terminal_limit_settings_desc">Cada terminal ejecuta un árbol de procesos Linux independiente. Elija %1$d a %2$d.</string>
     <string name="terminal_limit_decrease">Menos terminales</string>
@@ -2100,4 +2103,17 @@
     <string name="catalog_release_count">%1$d versiones</string>
     <string name="catalog_install">Instalar</string>
     <string name="catalog_bundled">Incluido</string>
+    <string name="feature_mic_title">Micrófono</string>
+    <string name="feature_mic_desc">Grabar el audio del micrófono del dispositivo en el espacio de trabajo</string>
+    <string name="feature_mic_unavailable">Se iniciará cuando el espacio de trabajo esté en ejecución</string>
+    <string name="feature_mic_active">Las aplicaciones del espacio de trabajo pueden grabar desde el micrófono de Android</string>
+    <string name="feature_mic_active_via">Las aplicaciones del espacio de trabajo pueden grabar desde el micrófono de Android (%1$s)</string>
+    <string name="feature_mic_permission_denied">Android no ha permitido el acceso al micrófono</string>
+    <string name="feature_mic_unsupported">Este dispositivo no proporciona entrada de micrófono</string>
+    <string name="feature_mic_conflict">Este espacio de trabajo tiene su propia configuración de ALSA, que se dejó intacta</string>
+    <string name="workspace_permissions_microphone_permission_title">Permiso del micrófono</string>
+    <string name="workspace_permissions_microphone_permission_waiting">El acceso al micrófono está desactivado. Al activar el micrófono, Android pedirá permiso; no se graba nada hasta que una aplicación del espacio de trabajo escuche.</string>
+    <string name="workspace_permissions_microphone_permission_denied">El acceso al micrófono está denegado. Abre los ajustes del sistema para permitirlo; Linexa no volverá a preguntar.</string>
+    <string name="workspace_permissions_grant_microphone">Permitir micrófono</string>
+    <string name="workspace_permissions_open_microphone_settings">Abrir ajustes de la aplicación</string>
 </resources>

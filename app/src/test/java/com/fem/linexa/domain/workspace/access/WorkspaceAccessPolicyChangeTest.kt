@@ -164,8 +164,8 @@ class WorkspaceAccessPolicyChangeTest {
         assertFalse(result.proposed.effectiveToggles.containsKey("camera"))
         assertTrue(result.hasChanges)
         assertEquals(
-            "the legacy root-emulation trust is removed by the profile change",
-            setOf(WorkspaceCapability.SSH_SERVER, WorkspaceCapability.ROOT_EMULATION),
+            "audit/profile transitions keep root emulation enabled in every profile",
+            setOf(WorkspaceCapability.SSH_SERVER),
             result.changed.map { it.capability }.toSet()
         )
     }
@@ -199,11 +199,12 @@ class WorkspaceAccessPolicyChangeTest {
             result.proposed.effectiveFor(WorkspaceCapability.SSH_SERVER)
         )
         assertFalse(result.proposed.effectiveToggles.containsKey("camera"))
-        assertTrue(
-            "clearing overrides also removes the legacy root-emulation trust",
-            result.hasChanges
-        )
-        assertTrue(
+        // Root-first: the effective defaults now agree, so clearing the
+        // persisted map changes no capability and removes no root trust.
+        assertFalse("nothing differs from the Recommended defaults", result.hasChanges)
+        assertTrue(result.changed.isEmpty())
+        assertFalse(
+            "root emulation is the default identity in every profile and never changes",
             result.changed.map { it.capability }.toSet().contains(WorkspaceCapability.ROOT_EMULATION)
         )
     }

@@ -32,7 +32,9 @@ This index covers the documentation published with the `0.3.0` source release.
 - [`features/DESKTOP_AND_VNC.md`](./features/DESKTOP_AND_VNC.md) — desktop run modes, VNC client, geometry, authentication.
 - [`features/NETWORKING.md`](./features/NETWORKING.md) — per-workspace DNS, `/etc/hosts`, package mirrors, RootFS download mirror.
 - [`features/SECURITY_AND_PERMISSIONS.md`](./features/SECURITY_AND_PERMISSIONS.md) — security boundaries, access profiles, permissions, bridges, backup rules.
-- [`features/ROOT_SHELL_AND_SUDO.md`](./features/ROOT_SHELL_AND_SUDO.md) — root shell entry point and guest `sudo` bridge.
+- [`features/ROOT_SHELL_AND_SUDO.md`](./features/ROOT_SHELL_AND_SUDO.md) — root-first terminal identity, root shell, and guest `sudo` bridge.
+- [`features/AUDIO_AND_MICROPHONE.md`](./features/AUDIO_AND_MICROPHONE.md) — audio playback bridge and opt-in microphone capture.
+- [`features/GPU_ACCELERATION.md`](./features/GPU_ACCELERATION.md) — gated VirGL host bridge and software-rendering fallback.
 - [`features/HOST_SYSTEM_INFO.md`](./features/HOST_SYSTEM_INFO.md) — host facts and selective guest pass-through.
 
 ## Design

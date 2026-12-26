@@ -30,13 +30,13 @@ class GuestEnvironmentResolverTest {
     )
 
     @Test
-    fun `undeclared image resolves the normal-user defaults`() {
-        // Issue #1 (2026-09-03): the defaults are the NORMAL-USER environment
-        // (linexa at /home/linexa) — the bundled profiles declare the same
-        // values explicitly, so this only governs undeclared imports.
+    fun `undeclared image resolves the root-first defaults`() {
+        // Root-first (2026-12-23): an undeclared image opens as guest root
+        // at /root; the optional linexa account stays at /home/linexa.
         val env = GuestEnvironmentResolver.resolve(null)
-        assertEquals("/home/linexa", env.home)
-        assertEquals("linexa", env.user)
+        assertEquals("/root", env.home)
+        assertEquals("root", env.user)
+        assertEquals("/root", env.startupDirectory)
         assertFalse(env.workspaceDeclared)
     }
 
@@ -46,7 +46,7 @@ class GuestEnvironmentResolverTest {
         // the ~/linexa project directory is a filesystem ensure, not a
         // resolver concern.
         val env = GuestEnvironmentResolver.resolve(metadata())
-        assertEquals("/home/linexa", env.startupDirectory)
+        assertEquals("/root", env.startupDirectory)
         assertFalse(env.workspaceDeclared)
     }
 
@@ -57,13 +57,15 @@ class GuestEnvironmentResolverTest {
         // config.yaml still carried it), so the resolver deliberately ignores
         // it. The flag stays informational.
         val env = GuestEnvironmentResolver.resolve(metadata(workspace = "/home/linexa/ws"))
-        assertEquals("/home/linexa", env.startupDirectory)
+        assertEquals("/root", env.startupDirectory)
         assertTrue(env.workspaceDeclared)
     }
 
     @Test
     fun `declared home shifts the default workspace base`() {
-        // Issue #1: the startup directory defaults to the HOME itself.
+        // Issue #1: the startup directory defaults to the HOME itself. Older
+        // workspaces still declare the optional linexa account/home; the
+        // runtime launch policy overrides the default terminal to root.
         val env = GuestEnvironmentResolver.resolve(metadata(home = "/home/linexa"))
         assertEquals("/home/linexa", env.home)
         assertEquals("/home/linexa", env.startupDirectory)
@@ -80,15 +82,15 @@ class GuestEnvironmentResolverTest {
         // Relative home, home that trims to "/", and a relative workspace all
         // collapse to the safe defaults — the resolver is total by contract.
         assertEquals(
-            "/home/linexa",
+            "/root",
             GuestEnvironmentResolver.resolve(metadata(home = "relative")).home
         )
         assertEquals(
-            "/home/linexa",
+            "/root",
             GuestEnvironmentResolver.resolve(metadata(home = "/")).home
         )
         val relative = GuestEnvironmentResolver.resolve(metadata(workspace = "relative"))
-        assertEquals("/home/linexa", relative.startupDirectory)
+        assertEquals("/root", relative.startupDirectory)
         assertFalse(relative.workspaceDeclared)
     }
 

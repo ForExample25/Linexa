@@ -1,8 +1,9 @@
 package com.fem.linexa.ui.screens.desktop
 
+import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
 import com.fem.linexa.ui.theme.haven.HavenDim
 import com.fem.linexa.ui.theme.haven.ShapeRole
-import android.content.pm.ActivityInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -329,12 +330,12 @@ fun DesktopScreen(
         onDispose {
             controller?.show(WindowInsetsCompat.Type.systemBars())
             if (windowMode.landscape) {
-                activity?.requestedOrientation = previousOrientation
+                restoreRequestedOrientation(activity, previousOrientation)
             }
         }
     }
 
-    // HAVEN: the Desktop surface keeps the SAME workspace bar (workspace name
+// HAVEN: the Desktop surface keeps the SAME workspace bar (workspace name
     // left, Terminal + Desktop right) but hosted directly on the Haven screen
     // root — no M3 Scaffold. The fullscreen exception stays data-driven: the
     // bar is simply not composed while the session actually runs, and the
@@ -646,4 +647,20 @@ private fun DesktopPlaceholder(
             )
         }
     }
+}
+
+/**
+ * Orientation restore: [previousOrientation] was read from the
+ * activity's own `requestedOrientation`, so it is one of Android's
+ * `@ScreenOrientation` constants even though the getter's return type is
+ * plain `Int`. Lint's `WrongConstant` cannot follow that provenance through
+ * the nullable read and elvis fallback; suppression is scoped to this one
+ * framework setter rather than the whole screen.
+ */
+@SuppressLint("WrongConstant")
+private fun restoreRequestedOrientation(
+    activity: android.app.Activity?,
+    previousOrientation: Int,
+) {
+    activity?.requestedOrientation = previousOrientation
 }

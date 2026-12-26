@@ -107,7 +107,7 @@
     <string name="install_access_profile_recommended_title">अनुशंसित</string>
     <string name="install_access_profile_recommended_desc">क्लिपबोर्ड, सूचनाएँ, ऑडियो और साझा स्टोरेज चालू शुरू होते हैं। SSH और GPU बंद रहते हैं।</string>
     <string name="install_access_profile_extended_title">विस्तारित</string>
-    <string name="install_access_profile_extended_desc">उन्नत उपयोग के लिए। Recommended के समान प्रारंभिक डिफ़ॉल्ट, साथ में root-अनुकरण सत्र और कस्टम बाइंड माउंट।</string>
+    <string name="install_access_profile_extended_desc">उन्नत उपयोग के लिए। Recommended के समान प्रारंभिक डिफ़ॉल्ट, साथ में कस्टम बाइंड माउंट।</string>
     <string name="install_access_profile_legacy_title">लीगेसी</string>
     <string name="install_access_profile_legacy_desc">मौजूदा वर्कस्पेस का व्यवहार। यह प्रोफ़ाइल कभी किसी नए वर्कस्पेस को नहीं दी जाती।</string>
     <string name="install_access_profile_default">डिफ़ॉल्ट</string>
@@ -716,7 +716,7 @@
     <string name="capability_custom_bind_mounts_title">कस्टम बाइंड माउंट</string>
     <string name="capability_custom_bind_mounts_desc">अतिरिक्त होस्ट फ़ोल्डर वर्कस्पेस में माउंट करें।</string>
     <string name="capability_root_emulation_title">रूट इमुलेशन</string>
-    <string name="capability_root_emulation_desc">गेस्ट कमांड नकली UID 0 के साथ चलाएँ। विस्तारित प्रोफ़ाइल आवश्यक है; यह Android root नहीं है।</string>
+    <string name="capability_root_emulation_desc">गेस्ट कमांड नकली UID 0 के साथ चलाएँ। यह डिफ़ॉल्ट टर्मिनल पहचान है; यह Android root नहीं है।</string>
     <string name="capability_network_host_title">होस्ट नेटवर्क</string>
     <string name="capability_network_host_desc">वर्कस्पेस बिना अलगाव के डिवाइस नेटवर्क उपयोग करता है।</string>
     <string name="capability_background_services_title">पृष्ठभूमि सेवाएँ</string>
@@ -856,6 +856,7 @@
     <string name="terminal_overview_capacity_reason">जगह खाली करने के लिए कोई निष्क्रिय शेल बंद करें</string>
     <string name="terminal_overview_more">टर्मिनल मेनू</string>
     <string name="terminal_root_shell_desc">एमुलेटेड root — कोई Android अधिकार नहीं</string>
+    <string name="terminal_normal_user_shell_desc">वैकल्पिक सामान्य उपयोगकर्ता — बिना व्यवस्थापक अधिकार</string>
     <string name="management_terminal_host_shell">होस्ट शेल</string>
     <string name="management_terminal_connecting">Linexa टर्मिनल शुरू हो रहा है…</string>
     <string name="terminal_settings_recent_layout_title">हाल के सेशन</string>
@@ -1461,6 +1462,7 @@
     <string name="haven_files">फ़ाइलें</string>
     <string name="haven_packages">पैकेज</string>
     <string name="haven_root_shell">रूट शेल</string>
+    <string name="haven_normal_user_shell">सामान्य उपयोगकर्ता शेल (linexa)</string>
     <string name="haven_commands_title">कमांड</string>
     <string name="haven_command_opening">नया टर्मिनल खुल रहा है…</string>
     <string name="haven_command_sent">टर्मिनल को भेजा गया</string>
@@ -1877,6 +1879,7 @@
     <string name="operation_phase_provisioning">तैयार किया जा रहा है</string>
     <!-- Fixed operation messages generated outside the composition. -->
     <string name="operation_error_download_interrupted">डाउनलोड बाधित हुआ</string>
+    <string name="operation_error_download_timeout">Android की पृष्ठभूमि डेटा समय-सीमा पूरी होने के कारण डाउनलोड रोक दिया गया। आंशिक डेटा सुरक्षित रखा गया; जारी रखने के लिए Linexa को फिर से खोलें और पुनः प्रयास करें।</string>
     <string name="operation_error_unknown">अज्ञात त्रुटि</string>
     <string name="operation_error_distro_unavailable">डिस्ट्रो उपलब्ध नहीं: %1$s</string>
     <string name="operation_error_resolve_url">%1$s के लिए डाउनलोड URL नहीं मिल सका</string>
@@ -2115,4 +2118,17 @@
     <string name="catalog_release_count">%1$d रिलीज़</string>
     <string name="catalog_install">इंस्टॉल</string>
     <string name="catalog_bundled">शामिल</string>
+    <string name="feature_mic_title">माइक्रोफ़ोन</string>
+    <string name="feature_mic_desc">वर्कस्पेस में डिवाइस माइक्रोफ़ोन ऑडियो रिकॉर्ड करें</string>
+    <string name="feature_mic_unavailable">वर्कस्पेस चलने पर शुरू होगा</string>
+    <string name="feature_mic_active">वर्कस्पेस ऐप्स Android माइक्रोफ़ोन से रिकॉर्ड कर सकते हैं</string>
+    <string name="feature_mic_active_via">वर्कस्पेस ऐप्स Android माइक्रोफ़ोन से रिकॉर्ड कर सकते हैं (%1$s)</string>
+    <string name="feature_mic_permission_denied">Android ने माइक्रोफ़ोन पहुँच की अनुमति नहीं दी है</string>
+    <string name="feature_mic_unsupported">इस डिवाइस ने माइक्रोफ़ोन इनपुट नहीं दिया</string>
+    <string name="feature_mic_conflict">इस वर्कस्पेस की अपनी ALSA सेटिंग है, जिसे नहीं बदला गया</string>
+    <string name="workspace_permissions_microphone_permission_title">माइक्रोफ़ोन अनुमति</string>
+    <string name="workspace_permissions_microphone_permission_waiting">माइक्रोफ़ोन पहुँच बंद है। माइक्रोफ़ोन चालू करने पर Android अनुमति माँगेगा; जब तक वर्कस्पेस ऐप सुनना शुरू न करे, कुछ रिकॉर्ड नहीं होता।</string>
+    <string name="workspace_permissions_microphone_permission_denied">माइक्रोफ़ोन पहुँच अस्वीकृत है। अनुमति देने के लिए सिस्टम सेटिंग खोलें; Linexa फिर नहीं पूछेगा।</string>
+    <string name="workspace_permissions_grant_microphone">माइक्रोफ़ोन की अनुमति दें</string>
+    <string name="workspace_permissions_open_microphone_settings">ऐप सेटिंग खोलें</string>
 </resources>

@@ -9,6 +9,7 @@ import com.fem.linexa.domain.workspace.access.WorkspaceCapability
 import com.fem.linexa.test.support.buildWorkspaceMetadata
 import com.fem.linexa.service.runtime.features.AudioBridgeProvisioner
 import com.fem.linexa.service.runtime.features.ClipboardBridgeProvisioner
+import com.fem.linexa.service.runtime.features.MicBridgeProvisioner
 import com.fem.linexa.service.runtime.features.NotifySendProvisioner
 import com.fem.linexa.service.runtime.features.SshdProvisioner
 import com.fem.linexa.domain.runtime.FEATURE_DESKTOP
@@ -84,6 +85,7 @@ class WorkspaceFeatureResolutionTest {
 
         listOf(
             AudioBridgeProvisioner.FEATURE_AUDIO,
+            MicBridgeProvisioner.FEATURE_MIC,
             ClipboardBridgeProvisioner.FEATURE_CLIPBOARD,
             NotifySendProvisioner.FEATURE_NOTIFICATIONS,
             SshdProvisioner.FEATURE_SSH,
@@ -100,6 +102,10 @@ class WorkspaceFeatureResolutionTest {
         val resolved = effective(WorkspaceAccessProfile.RECOMMENDED)
 
         assertTrue(resolved.getValue(AudioBridgeProvisioner.FEATURE_AUDIO))
+        assertFalse(
+            "Microphone is opt-in and requires RECORD_AUDIO",
+            resolved.getValue(MicBridgeProvisioner.FEATURE_MIC)
+        )
         assertTrue(resolved.getValue(ClipboardBridgeProvisioner.FEATURE_CLIPBOARD))
         assertTrue(resolved.getValue(NotifySendProvisioner.FEATURE_NOTIFICATIONS))
         assertTrue(resolved.getValue(FEATURE_STORAGE))

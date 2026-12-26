@@ -443,8 +443,8 @@ object FakeProot {
      * a "daemon did not start", which is indistinguishable from a real defect.
      */
     fun awaitPidFile(dir: File, name: String, timeoutMs: Long = 30_000): Int? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             pidFile(dir, name)?.let { return it }
             Thread.sleep(25)
         }
@@ -457,8 +457,8 @@ object FakeProot {
      * wait for the rewrite instead of reading the first daemon's stale PID.
      */
     fun awaitNewPidFile(dir: File, name: String, previous: Int?, timeoutMs: Long = 30_000): Int? {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             pidFile(dir, name)?.takeIf { it != previous }?.let { return it }
             Thread.sleep(25)
         }

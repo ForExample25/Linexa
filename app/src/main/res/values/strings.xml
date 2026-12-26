@@ -122,7 +122,7 @@
     <string name="install_access_profile_recommended_title">Recommended</string>
     <string name="install_access_profile_recommended_desc">Clipboard, notifications, audio, and shared storage start on. SSH and GPU start off.</string>
     <string name="install_access_profile_extended_title">Extended</string>
-    <string name="install_access_profile_extended_desc">For advanced use. Same starting defaults as Recommended, plus root-emulated sessions and custom bind mounts.</string>
+    <string name="install_access_profile_extended_desc">For advanced use. Same starting defaults as Recommended, plus custom bind mounts.</string>
     <string name="install_access_profile_legacy_title">Legacy</string>
     <string name="install_access_profile_legacy_desc">Existing workspace behavior. This profile is never assigned to a new workspace.</string>
     <string name="install_access_profile_default">Default</string>
@@ -958,7 +958,7 @@
     <string name="capability_custom_bind_mounts_title">Custom bind mounts</string>
     <string name="capability_custom_bind_mounts_desc">Mount extra host folders into the workspace.</string>
     <string name="capability_root_emulation_title">Root emulation</string>
-    <string name="capability_root_emulation_desc">Run guest commands with emulated UID 0. The Extended profile is required; this is not Android root.</string>
+    <string name="capability_root_emulation_desc">Run guest commands with emulated UID 0. This is the default terminal identity; it is not Android root.</string>
     <string name="capability_network_host_title">Host network</string>
     <string name="capability_network_host_desc">The workspace uses the device network without isolation.</string>
     <string name="capability_background_services_title">Background services</string>
@@ -1772,6 +1772,7 @@
     <string name="haven_files">Files</string>
     <string name="haven_packages">Packages</string>
     <string name="haven_root_shell">Root shell</string>
+    <string name="haven_normal_user_shell">Normal user shell (linexa)</string>
     <string name="haven_commands_title">Commands</string>
     <string name="haven_command_opening">Opening a new terminal…</string>
     <string name="haven_command_sent">Sent to terminal</string>
@@ -2103,6 +2104,7 @@
     <string name="operation_phase_provisioning">Provisioning</string>
     <!-- Fixed operation messages generated outside the composition. -->
     <string name="operation_error_download_interrupted">Download interrupted</string>
+    <string name="operation_error_download_timeout">Download paused because Android\'s background data time limit was reached. Partial data was kept; reopen Linexa and retry to resume.</string>
     <string name="operation_error_unknown">Unknown error</string>
     <string name="operation_error_distro_unavailable">Distro unavailable: %1$s</string>
     <string name="operation_error_resolve_url">Could not resolve a download URL for %1$s</string>
@@ -2283,6 +2285,7 @@
     <string name="feature_gpu_status_unavailable">Unavailable in this build (missing: %1$s)</string>
     <string name="terminal_overview_more">Terminal menu</string>
     <string name="terminal_root_shell_desc">Emulated root — no Android privileges</string>
+    <string name="terminal_normal_user_shell_desc">Optional normal user — no administrator rights</string>
     <string name="terminal_limit_settings_title">Maximum terminals per workspace</string>
     <string name="terminal_limit_settings_desc">Each terminal runs a separate Linux process tree. Choose %1$d to %2$d.</string>
     <string name="terminal_limit_decrease">Fewer terminals</string>
@@ -2445,4 +2448,17 @@
     <string name="diagnostic_linux_probe_status_unknown">Unknown</string>
     <string name="diagnostic_linux_probe_copied">Capability report copied to clipboard</string>
     <string name="diagnostic_linux_probe_no_report">Run the capability check first</string>
+    <string name="feature_mic_title">Microphone</string>
+    <string name="feature_mic_desc">Record device microphone audio in the workspace</string>
+    <string name="feature_mic_unavailable">Will start when the workspace is running</string>
+    <string name="feature_mic_active">Workspace apps can record from the Android microphone</string>
+    <string name="feature_mic_active_via">Workspace apps can record from the Android microphone (%1$s)</string>
+    <string name="feature_mic_permission_denied">Android has not allowed microphone access</string>
+    <string name="feature_mic_unsupported">This device did not provide microphone input</string>
+    <string name="feature_mic_conflict">This workspace has its own ALSA setup, which was left alone</string>
+    <string name="workspace_permissions_microphone_permission_title">Microphone permission</string>
+    <string name="workspace_permissions_microphone_permission_waiting">Microphone access is off. Turning on Microphone will ask Android for permission; nothing is recorded until a workspace app listens.</string>
+    <string name="workspace_permissions_microphone_permission_denied">Microphone access is denied. Open the system settings to allow it; Linexa will not ask again.</string>
+    <string name="workspace_permissions_grant_microphone">Allow microphone</string>
+    <string name="workspace_permissions_open_microphone_settings">Open app settings</string>
 </resources>

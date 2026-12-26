@@ -123,8 +123,8 @@ class RootfsExtractorTermEscalationContainmentTest {
     private fun isLive(pid: Int): Boolean = ProcessTableReader.readEntry(pid)?.isLive == true
 
     private fun awaitDead(pid: Int, timeoutMs: Long = 10_000): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             if (!isLive(pid)) return true
             Thread.sleep(25)
         }

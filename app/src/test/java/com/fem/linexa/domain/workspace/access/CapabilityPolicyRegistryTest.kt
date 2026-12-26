@@ -168,9 +168,9 @@ class CapabilityPolicyRegistryTest {
             ),
             WorkspaceCapability.AUDIO_INPUT to CapabilityPolicy(
                 capability = WorkspaceCapability.AUDIO_INPUT,
-                governance = CapabilityGovernance.UNSUPPORTED,
-                support = CapabilitySupport.PLANNED,
-                applyPolicy = CapabilityApplyPolicy.ANDROID_PERMISSION_FLOW,
+                governance = CapabilityGovernance.FEATURE_TOGGLE,
+                support = CapabilitySupport.IMPLEMENTED,
+                applyPolicy = CapabilityApplyPolicy.LIVE,
                 requiresAndroidAuthorization = true,
                 sensitive = true
             ),
@@ -231,14 +231,17 @@ class CapabilityPolicyRegistryTest {
     }
 
     @Test
-    fun onlyNotificationsRequireAndroidAuthorizationAmongImplementedCapabilities() {
+    fun onlyNotificationsAndMicrophoneRequireAndroidAuthorizationAmongImplementedCapabilities() {
         val implementedWithAndroidGate = CapabilityPolicies.all
             .filter { it.support == CapabilitySupport.IMPLEMENTED }
             .filter { it.requiresAndroidAuthorization }
             .map { it.capability }
             .toSet()
 
-        assertEquals(setOf(WorkspaceCapability.NOTIFICATIONS_OUT), implementedWithAndroidGate)
+        assertEquals(
+            setOf(WorkspaceCapability.NOTIFICATIONS_OUT, WorkspaceCapability.AUDIO_INPUT),
+            implementedWithAndroidGate
+        )
     }
 
     @Test

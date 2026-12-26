@@ -431,7 +431,7 @@ class WorkspaceStopContainmentTest {
             )
             assertTrue(harness.runtime.isDaemonAlive(workspaceId, "xvnc"))
 
-            val startedAt = System.currentTimeMillis()
+            val startedAt = System.nanoTime()
             val failure = runBlocking {
                 // A bound far below the ~2.25 s containment window: it fires
                 // while the terminal tree is still being reaped. Unconfirmed
@@ -440,7 +440,7 @@ class WorkspaceStopContainmentTest {
                     withTimeoutOrNull(300) { harness.runtime.closeWorkspaceSessions(workspaceId) }
                 }.exceptionOrNull()
             }
-            val elapsed = System.currentTimeMillis() - startedAt
+            val elapsed = (System.nanoTime() - startedAt) / 1_000_000L
             assertTrue(
                 "the teardown must have outlived the caller's 300 ms bound (took ${elapsed}ms)",
                 elapsed >= 2_000

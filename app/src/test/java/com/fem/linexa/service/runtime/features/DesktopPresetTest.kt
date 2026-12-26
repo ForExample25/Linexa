@@ -88,7 +88,7 @@ class DesktopPresetTest {
         assertTrue(apt.contains("thunar"))
         assertTrue(apt.contains("apt-get update"))
         assertTrue(apt.contains("DEBIAN_FRONTEND=noninteractive"))
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "pacman")!!.contains("--needed xfce4"))
+        assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "pacman")!!.contains("pacman -Syu --noconfirm --needed xfce4"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "apk")!!.contains("apk add xfce4"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "dnf")!!.contains("@xfce-desktop-environment"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.XFCE, "zypper")!!.contains("-t pattern xfce"))
@@ -101,7 +101,7 @@ class DesktopPresetTest {
         assertTrue(apt.contains("openbox"))
         assertTrue(apt.contains("pcmanfm-qt"))
         assertTrue(apt.contains("qterminal"))
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "pacman")!!.contains("--needed lxqt"))
+        assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "pacman")!!.contains("pacman -Syu --noconfirm --needed lxqt"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "apk")!!.contains("apk add lxqt-core"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "dnf")!!.contains("@lxqt-desktop-environment"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.LXQT, "zypper")!!.contains("-t pattern lxqt"))
@@ -110,7 +110,7 @@ class DesktopPresetTest {
     @Test
     fun openboxInstallCommandsNameOpenboxPackages() {
         assertTrue(DesktopPreset.installCommand(DesktopPreset.OPENBOX, "apt")!!.contains("openbox xterm"))
-        assertTrue(DesktopPreset.installCommand(DesktopPreset.OPENBOX, "pacman")!!.contains("--needed openbox"))
+        assertTrue(DesktopPreset.installCommand(DesktopPreset.OPENBOX, "pacman")!!.contains("pacman -Syu --noconfirm --needed openbox"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.OPENBOX, "apk")!!.contains("apk add openbox"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.OPENBOX, "dnf")!!.contains("dnf install -y openbox"))
         assertTrue(DesktopPreset.installCommand(DesktopPreset.OPENBOX, "zypper")!!.contains("zypper --non-interactive install -y openbox"))

@@ -112,14 +112,16 @@ object SshdProvisioner {
      * The one-shot install command that brings sshd into the guest for
      * [packageManagerKey], or null for an unsupported key. Includes the index
      * refresh where the manager requires one (apt/pacman), so a fresh
-     * workspace with stale package lists still resolves the package.
+     * workspace with stale package lists still resolves the package. Pacman
+     * uses `-Syu` rather than `-Sy` so provisioning never creates an
+     * unsupported partial upgrade.
      */
     fun installCommand(packageManagerKey: String): String? {
         val pkg = packageFor(packageManagerKey) ?: return null
         return when (packageManagerKey) {
             PackageManagerDetector.KEY_APT -> "apt-get update && apt-get install -y $pkg"
             PackageManagerDetector.KEY_APK -> "apk add --no-cache $pkg"
-            PackageManagerDetector.KEY_PACMAN -> "pacman -Sy --noconfirm $pkg"
+            PackageManagerDetector.KEY_PACMAN -> "pacman -Syu --noconfirm $pkg"
             PackageManagerDetector.KEY_DNF -> "dnf install -y $pkg"
             PackageManagerDetector.KEY_ZYPPER -> "zypper --non-interactive install -y $pkg"
             else -> null

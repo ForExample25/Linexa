@@ -43,8 +43,15 @@ import kotlinx.coroutines.CancellationException
  *
  * the `clipboard` toggle joins them, with the same independence rule.
  *
- * and `audio`, which completes 's guest-side consumers (Mic, GPU,
- * USB, Camera and Location remain intentionally out of scope —).
+ * and `audio`, which completes the guest-side audio output consumers (GPU
+ * has its own supervisor; USB, Camera and Location remain intentionally out
+ * of scope).
+ *
+ * Microphone capture (`mic`) joins the deferred phase. It is off by default
+ * in every profile and requires `RECORD_AUDIO`; the supervisor itself converts
+ * a missing grant or hardware absence into [MicFeatureState.PermissionDenied] /
+ * [MicFeatureState.Unsupported] without touching the guest, and the launch path
+ * reports that outcome through the health registry rather than failing.
  *
  * the launch application is split in two — [onSessionStarted]
  * (network, awaited inline) and [onSessionStartedDeferred] (ssh →
@@ -61,6 +68,7 @@ class WorkspaceFeatureReconciler @Inject constructor(
     private val notificationSupervisor: WorkspaceNotificationSupervisor,
     private val clipboardSupervisor: WorkspaceClipboardSupervisor,
     private val audioSupervisor: WorkspaceAudioSupervisor,
+    private val micSupervisor: WorkspaceMicSupervisor,
     private val openUrlSupervisor: WorkspaceXdgOpenSupervisor,
     private val networkProvisioner: WorkspaceNetworkProvisioner,
     /**
@@ -148,6 +156,10 @@ class WorkspaceFeatureReconciler @Inject constructor(
         applyAudio(
             workspaceId = workspaceId,
             enabled = toggles[AudioBridgeProvisioner.FEATURE_AUDIO] ?: false
+        )
+        applyMic(
+            workspaceId = workspaceId,
+            enabled = toggles[MicBridgeProvisioner.FEATURE_MIC] ?: false
         )
         applyOpenUrl(
             workspaceId = workspaceId,
@@ -372,6 +384,65 @@ class WorkspaceFeatureReconciler @Inject constructor(
     }
 
     /**
+     * Microphone capture: create the capture FIFO, start the host pump and wire
+     * the guest's capture path when the `mic` toggle is on.
+     *
+     * Off by default in every profile, so this runs only after an explicit
+     * opt-in. Like audio, the pump blocks on the FIFO until a guest reader
+     * appears and is started on the supervisor's own IO scope; enabling with no
+     * Android permission is reported degraded (not Failed) and touches nothing
+     * in the guest.
+     */
+    private suspend fun applyMic(workspaceId: String, enabled: Boolean) {
+        if (!enabled) {
+            Logger.i(TAG, "$workspaceId: mic toggle off — no capture bridge installed at launch")
+            return
+        }
+        val state = try {
+            micSupervisor.reconcileMic(workspaceId, enabled = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(TAG, "$workspaceId: mic launch reconcile threw — workspace keeps running", e)
+            return
+        }
+        when (state) {
+            is MicFeatureState.Active -> {
+                Logger.i(TAG, "$workspaceId: microphone bridged at launch (${state.mechanisms})")
+                healthRegistry.reportHealthy(workspaceId, COMPONENT_MIC)
+            }
+            is MicFeatureState.Conflict -> {
+                Logger.w(TAG, "$workspaceId: mic bridge up but the guest has its own audio configuration")
+                healthRegistry.reportHealthy(workspaceId, COMPONENT_MIC)
+            }
+            is MicFeatureState.PermissionDenied -> {
+                Logger.w(TAG, "$workspaceId: mic enabled but RECORD_AUDIO is not granted — nothing bridged")
+                healthRegistry.reportDegraded(
+                    workspaceId,
+                    COMPONENT_MIC,
+                    "microphone permission not granted"
+                )
+            }
+            is MicFeatureState.Unsupported -> {
+                Logger.w(TAG, "$workspaceId: this device gave no microphone input — nothing bridged")
+                healthRegistry.reportDegraded(
+                    workspaceId,
+                    COMPONENT_MIC,
+                    "this device gave no microphone input"
+                )
+            }
+            is MicFeatureState.Failed -> {
+                Logger.w(TAG, "$workspaceId: mic enabled but the bridge failed: ${state.reason}")
+                healthRegistry.reportDegraded(workspaceId, COMPONENT_MIC, "microphone bridge failed: ${state.reason}")
+            }
+            else -> {
+                Logger.w(TAG, "$workspaceId: mic launch reconcile ended in $state")
+                healthRegistry.reportDegraded(workspaceId, COMPONENT_MIC, "microphone reconcile ended in $state")
+            }
+        }
+    }
+
+    /**
      * install the `xdg-open` shim and start watching its spool when the
      * `open-url` toggle is on.
      *
@@ -467,6 +538,17 @@ class WorkspaceFeatureReconciler @Inject constructor(
         } catch (e: Exception) {
             Logger.w(TAG, "$workspaceId: audio release failed (teardown continues): ${e.message}")
         }
+        // Microphone: stop the capture pump, release any open AudioRecord and
+        // unblock a waiting FIFO open. The guest may already be gone, so no
+        // uninstall command is run here; the FIFO holds no data at rest. The
+        // microphone must never stay held by a stopped workspace.
+        try {
+            micSupervisor.releaseHostState(workspaceId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.w(TAG, "$workspaceId: mic release failed (teardown continues): ${e.message}")
+        }
         // stop the open-url poller and drop its nonce memory. The shim
         // stays in the rootfs like the other shims; the next session refreshes
         // it. No guest command is run here — the guest may already be gone.
@@ -505,6 +587,7 @@ class WorkspaceFeatureReconciler @Inject constructor(
         const val COMPONENT_NOTIFICATIONS = "notifications"
         const val COMPONENT_CLIPBOARD = "clipboard"
         const val COMPONENT_AUDIO = "audio"
+        const val COMPONENT_MIC = "mic"
         const val COMPONENT_OPEN_URL = "open-url"
         const val COMPONENT_NETWORK = "network"
     }

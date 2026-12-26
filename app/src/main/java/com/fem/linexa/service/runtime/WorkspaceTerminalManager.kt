@@ -171,6 +171,15 @@ class WorkspaceTerminalManager @Inject constructor(
     private val rootTerminals = mutableMapOf<String, MutableSet<String>>()
 
     /**
+     * Explicit OPTIONAL normal-user (`linexa`) terminals opened via
+     * [openNormalUserTerminal] / [RuntimeBinder.openNormalUserTerminal].
+     * Default/root terminals never appear here. Remembered per id so a restart
+     * keeps the explicit normal-user choice instead of silently turning root
+     * (or vice versa). Cleared with the rest of the session state.
+     */
+    private val normalUserTerminals = mutableMapOf<String, MutableSet<String>>()
+
+    /**
      * Workspaces whose *runtime session* is live: [beginWorkspaceSession] (or a
      * trusted direct [openTerminal]) ran and no [closeWorkspace] has run since.
      *
@@ -446,7 +455,13 @@ class WorkspaceTerminalManager @Inject constructor(
         rootfsPath: String,
         asRoot: Boolean = false,
         expectedEpoch: Long? = null,
-        persistenceRequest: Boolean = false
+        persistenceRequest: Boolean = false,
+        /**
+         * Root-first (2026-12-23): explicit optional normal-user (`linexa`)
+         * request. Never defaulted on; default creation paths leave it false
+         * and open as root.
+         */
+        normalUser: Boolean = false
     ): String {
         val terminalId = mutex.withLock {
             if (workspaceId in stoppingWorkspaces) {
@@ -466,7 +481,7 @@ class WorkspaceTerminalManager @Inject constructor(
             }
             checkCapacityLocked(workspaceId, terminalId = null)
             val id = allocateTerminalIdLocked(workspaceId)
-            claimSlotLocked(workspaceId, id, asRoot)
+            claimSlotLocked(workspaceId, id, asRoot, normalUser)
             id
         }
         launchClaimedTerminal(
@@ -474,6 +489,7 @@ class WorkspaceTerminalManager @Inject constructor(
             rootfsPath,
             terminalId,
             asRoot,
+            normalUser = normalUser,
             removeFailedSlot = true,
             persistenceRequest = persistenceRequest
         )
@@ -504,7 +520,8 @@ class WorkspaceTerminalManager @Inject constructor(
         rootfsPath: String,
         terminalId: String = DEFAULT_TERMINAL_ID,
         asRoot: Boolean = false,
-        persistenceRequest: Boolean = false
+        persistenceRequest: Boolean = false,
+        normalUser: Boolean = false
     ): PtySession {
         require(isValidTerminalId(terminalId)) {
             "invalid terminal id '$terminalId' (§9.1: [A-Za-z0-9_-])"
@@ -517,13 +534,14 @@ class WorkspaceTerminalManager @Inject constructor(
             if (workspaceId !in liveWorkspaces) beginSessionLocked(workspaceId)
             checkCapacityLocked(workspaceId, terminalId)
             // A fresh open supersedes a prior close of this id.
-            claimSlotLocked(workspaceId, terminalId, asRoot)
+            claimSlotLocked(workspaceId, terminalId, asRoot, normalUser)
         }
         return launchClaimedTerminal(
             workspaceId,
             rootfsPath,
             terminalId,
             asRoot,
+            normalUser = normalUser,
             removeFailedSlot = false,
             persistenceRequest = persistenceRequest
         )
@@ -569,15 +587,27 @@ class WorkspaceTerminalManager @Inject constructor(
      * the reservation — it is what [checkCapacityLocked] counts. Caller must
      * hold [mutex].
      */
-    private fun claimSlotLocked(workspaceId: String, terminalId: String, asRoot: Boolean) {
+    private fun claimSlotLocked(
+        workspaceId: String,
+        terminalId: String,
+        asRoot: Boolean,
+        normalUser: Boolean = false
+    ) {
         closedDuringStart.remove(workspaceId to terminalId)
         // Finding 011: remember elevation from the attempt itself, so a
         // root shell that fails before registration can be restarted as
-        // root. A later non-root open of the same id clears it.
-        if (asRoot) {
-            rootTerminals.getOrPut(workspaceId) { mutableSetOf() } += terminalId
-        } else {
+        // root. Root-first (2026-12-23): the default non-normalUser session
+        // is root, so only the explicit normal-user choice needs its own set.
+        if (normalUser) {
+            normalUserTerminals.getOrPut(workspaceId) { mutableSetOf() } += terminalId
             rootTerminals[workspaceId]?.remove(terminalId)
+        } else {
+            normalUserTerminals[workspaceId]?.remove(terminalId)
+            if (asRoot) {
+                rootTerminals.getOrPut(workspaceId) { mutableSetOf() } += terminalId
+            } else {
+                rootTerminals[workspaceId]?.remove(terminalId)
+            }
         }
         // Replacing an existing terminal: drop its record + cancel its
         // observer so the old pty's exit can't transition state after the
@@ -604,16 +634,26 @@ class WorkspaceTerminalManager @Inject constructor(
         terminalId: String,
         asRoot: Boolean,
         removeFailedSlot: Boolean,
-        persistenceRequest: Boolean = false
+        persistenceRequest: Boolean = false,
+        normalUser: Boolean = false
     ): PtySession {
         val pty = try {
-            containerRuntime.openTerminal(
-                workspaceId,
-                rootfsPath,
-                terminalId,
-                asRoot = asRoot,
-                persistenceRequest = persistenceRequest
-            )
+            if (normalUser) {
+                containerRuntime.openNormalUserTerminal(
+                    workspaceId,
+                    rootfsPath,
+                    terminalId,
+                    persistenceRequest = persistenceRequest
+                )
+            } else {
+                containerRuntime.openTerminal(
+                    workspaceId,
+                    rootfsPath,
+                    terminalId,
+                    asRoot = asRoot,
+                    persistenceRequest = persistenceRequest
+                )
+            }
         } catch (e: ShutdownIncompleteException) {
             // an unconfirmed open rollback leaves a live/unresolved
             // process tree (and possibly its PTY slot) behind. Keep the
@@ -633,7 +673,10 @@ class WorkspaceTerminalManager @Inject constructor(
                 mutex.withLock {
                     if (!closedDuringStart.contains(workspaceId to terminalId)) {
                         removeStateLocked(workspaceId, terminalId)
-                        if (removeFailedSlot) rootTerminals[workspaceId]?.remove(terminalId)
+                        if (removeFailedSlot) {
+                            rootTerminals[workspaceId]?.remove(terminalId)
+                            normalUserTerminals[workspaceId]?.remove(terminalId)
+                        }
                     }
                 }
             }
@@ -646,6 +689,7 @@ class WorkspaceTerminalManager @Inject constructor(
                         // terminal is left behind to hold a slot.
                         removeStateLocked(workspaceId, terminalId)
                         rootTerminals[workspaceId]?.remove(terminalId)
+                        normalUserTerminals[workspaceId]?.remove(terminalId)
                         runtimeTrace.record(
                             workspaceId,
                             "terminal create FAILED terminalId=$terminalId (slot released): ${e.message}"
@@ -851,6 +895,7 @@ class WorkspaceTerminalManager @Inject constructor(
                 removeSessionLocked(workspaceId, terminalId)
                 // Finding 011: the id is spent; its elevation record goes with it.
                 rootTerminals[workspaceId]?.remove(terminalId)
+                normalUserTerminals[workspaceId]?.remove(terminalId)
                 // if the closed terminal was the last-active one, the
                 // notification target falls back to the most recently opened
                 // remaining terminal (or is dropped when none remain).
@@ -941,6 +986,7 @@ class WorkspaceTerminalManager @Inject constructor(
                 rootfsPaths.remove(workspaceId)
                 // Finding 011: elevation is session state too.
                 rootTerminals.remove(workspaceId)
+                normalUserTerminals.remove(workspaceId)
                 Logger.i(TAG, "closeWorkspace $workspaceId complete")
                 runtimeTrace.record(workspaceId, "WorkspaceTerminalManager.closeWorkspace complete")
             }
@@ -1012,6 +1058,7 @@ class WorkspaceTerminalManager @Inject constructor(
     ): PtySession {
         val rootfsPath: String
         val asRoot: Boolean
+        val normalUser: Boolean
         mutex.withLock {
             val state = _terminalStates.value[workspaceId]?.get(terminalId)
             check(state is TerminalState.Error || (allowRunning && state is TerminalState.Running)) {
@@ -1030,13 +1077,20 @@ class WorkspaceTerminalManager @Inject constructor(
             rootfsPath = rootfsPathOverride ?: rootfsPaths[workspaceId]
                 ?: error("This workspace has no installed root filesystem to open.")
             asRoot = rootTerminals[workspaceId]?.contains(terminalId) == true
+            normalUser = normalUserTerminals[workspaceId]?.contains(terminalId) == true
         }
-        Logger.i(TAG, "restartTerminal $workspaceId/$terminalId allowRunning=$allowRunning asRoot=$asRoot")
+        Logger.i(TAG, "restartTerminal $workspaceId/$terminalId allowRunning=$allowRunning asRoot=$asRoot normalUser=$normalUser")
         runtimeTrace.record(
             workspaceId,
-            "WorkspaceTerminalManager.restartTerminal terminalId=$terminalId allowRunning=$allowRunning asRoot=$asRoot"
+            "WorkspaceTerminalManager.restartTerminal terminalId=$terminalId allowRunning=$allowRunning asRoot=$asRoot normalUser=$normalUser"
         )
-        return openTerminal(workspaceId, rootfsPath, terminalId, asRoot = asRoot)
+        return openTerminal(
+            workspaceId,
+            rootfsPath,
+            terminalId,
+            asRoot = asRoot,
+            normalUser = normalUser
+        )
     }
 
     /**

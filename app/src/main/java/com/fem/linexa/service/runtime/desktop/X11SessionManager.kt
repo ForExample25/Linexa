@@ -149,8 +149,9 @@ class X11SessionManager @Inject constructor(
         timeoutMs: Long = DEFAULT_SOCKET_TIMEOUT_MS
     ): Boolean {
         val socket = X11SocketReadiness.hostSocketFile(rootfsPath, display)
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        // Monotonic deadline: wall-clock steps must not shorten this wait.
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000L
+        while (System.nanoTime() < deadlineNanos) {
             if (socket.exists()) return true
             delay(POLL_INTERVAL_MS)
         }

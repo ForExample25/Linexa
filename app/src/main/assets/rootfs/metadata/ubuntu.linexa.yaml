@@ -17,8 +17,9 @@
 #    assumed).
 #  - btop/neofetch are in jammy's universe; fastfetch is not (24.04+) — the
 #    system-info shortcut uses the same host-backed fallback as Debian.
-#  - user/home/workspace mirror the Debian profile (issue #1): the terminal
-#    runs as the real `linexa` account with /home/linexa as home.
+#  - The terminal defaults to guest root (`proot -0`) with /root as HOME and
+#    startup directory (root-first policy, 2026-12-23). The `linexa` account
+#    and /home/linexa remain provisioned as the optional normal-user identity.
 linexa:
   schema_version: 2
 
@@ -42,18 +43,21 @@ linexa:
     shell: /bin/bash
     shell_args:
       - --login
-    user: linexa
-    home: /home/linexa
+    # Root-first terminal default (2026-12-23): interactive terminals run
+    # as guest root (`proot -0`) with HOME=/root. The `linexa` normal-user
+    # account and /home/linexa are still provisioned as an optional identity.
+    user: root
+    home: /root
     variables:
-      LINEXA_WORKSPACE: /home/linexa
+      LINEXA_WORKSPACE: /root
 
   # Issue #2 (2026-09-04): the terminal's startup directory is ALWAYS the
-  # account home (prompt `linexa@localhost:~$`), regardless of this
-  # declaration — the runtime no longer honors `linexa.workspace.directory`
-  # for the startup directory, and the equivalent `~/linexa` folder is not
-  # created. Kept (pointing at the home) so the schema stays complete.
+  # resolved home regardless of this declaration — the runtime no longer
+  # honors `linexa.workspace.directory` for the startup directory, and the
+  # equivalent `~/linexa` folder is not created. Kept (pointing at the home)
+  # so the schema stays complete.
   workspace:
-    directory: /home/linexa
+    directory: /root
 
   shell_config:
     aliases:
@@ -69,7 +73,7 @@ linexa:
     # created. (The old `mkdir -p /home/linexa/linexa ...` produced the
     # "linexa inside linexa" directory the requirement forbids.)
     post_install:
-      - "mkdir -p /home/linexa/projects /home/linexa/scripts /home/linexa/bin"
+      - "mkdir -p /root/projects /root/scripts /root/bin /home/linexa/projects /home/linexa/scripts /home/linexa/bin"
     # Ubuntu base already ships sudo — nothing to install.
     first_boot: []
 

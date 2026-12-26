@@ -125,12 +125,21 @@ class BundledRootfsMetadataProviderVersionTest {
         for (id in listOf("debian", "ubuntu")) {
             val md = validateShipped(provider.forDistro(id)!!, expectedDistroId = id)
             val reason = { what: String -> "shipped $id profile must declare $what" }
-            // Issue #4: a dedicated workspace directory, NOT /root.
+            // Root-first (2026-12-23): the declared workspace/home is /root;
+            // the optional linexa account is still provisioned alongside it.
             val workspace = md.workspace!!.directory
             assertTrue(reason("a workspace directory"), !workspace.isNullOrBlank())
             assertTrue(
-                reason("workspace under a normal home, not /root"),
-                workspace!!.startsWith("/home/")
+                reason("the root-first workspace directory /root"),
+                workspace == "/root"
+            )
+            assertTrue(
+                reason("the root-first environment user root"),
+                md.environment?.user == "root"
+            )
+            assertTrue(
+                reason("the root-first environment home /root"),
+                md.environment?.home == "/root"
             )
             // Issue #7: the Termux-like alias baseline is declared and documented.
             val aliases = md.shellConfig!!.aliases

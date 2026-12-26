@@ -40,7 +40,9 @@ val linexaIsBeta: Boolean = providers.gradleProperty("linexa.isBeta")
 
 android {
     namespace = "com.fem.linexa"
-    compileSdk = 34
+    compileSdk = 36
+    buildToolsVersion = "36.0.0"
+    ndkVersion = "28.2.13676358"
 
     val signingProps = Properties().apply {
         val f = rootProject.file("local.properties")
@@ -86,7 +88,7 @@ android {
     defaultConfig {
         applicationId = "com.fem.linexa"
         minSdk = 28
-        targetSdk = 34
+        targetSdk = 36
         versionCode = linexaVersionCode
         versionName = "0.3.0"
         buildConfigField("boolean", "IS_BETA", linexaIsBeta.toString())
@@ -195,13 +197,14 @@ android {
 
     // `lintDebug` is a CI gate and `lintRelease` runs before signing.
     lint {
-        // AGP 8.5's lint bundles a kotlinx-metadata reader that stops at Kotlin
-        // metadata 2.0.0, while the project compiles with Kotlin 2.1.20. The
-        // Compose detectors below read that metadata and crash the analysis of
-        // every file that touches a StateFlow, a coroutine or a flow operator
-        // (`[LintError]`), which would fail the gate for a tooling mismatch
-        // rather than a defect. Disable those detectors until the AGP/Kotlin
-        // upgrade of AGP/Kotlin brings a matching lint.
+        // Compose BOM 2024.06.00 (runtime 1.6.8) bundles a lint jar whose
+        // kotlinx-metadata-jvm reader stops at Kotlin metadata 2.0.0, while
+        // Kotlin 2.2.21 compiles the stdlib with metadata 2.2.0. The three
+        // Compose detectors below dereference stdlib metadata and crash lint
+        // with `Provided Metadata instance has version 2.2.0, while maximum
+        // supported version is 2.0.0`, independent of the app's own metadata
+        // version. They remain disabled until Compose is upgraded; all other
+        // Android and Compose lint checks stay active.
         disable += setOf(
             "StateFlowValueCalledInComposition",
             "CoroutineCreationDuringComposition",
@@ -276,8 +279,8 @@ dependencies {
     implementation("androidx.room:room-ktx:2.7.2")
     ksp("androidx.room:room-compiler:2.7.2")
 
-    implementation("com.google.dagger:hilt-android:2.56.2")
-    ksp("com.google.dagger:hilt-android-compiler:2.56.2")
+    implementation("com.google.dagger:hilt-android:2.57.2")
+    ksp("com.google.dagger:hilt-android-compiler:2.57.2")
     implementation("androidx.hilt:hilt-navigation-compose:1.2.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")

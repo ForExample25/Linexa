@@ -210,9 +210,9 @@ class DefaultProcessRunnerTest {
             )
         }
 
-        val deadline = System.currentTimeMillis() + 2_000
+        val deadlineNanos = System.nanoTime() + 2_000 * 1_000_000L
         var names = emptyList<String>()
-        while (System.currentTimeMillis() < deadline) {
+        while (System.nanoTime() < deadlineNanos) {
             names = Thread.getAllStackTraces().keys
                 .map { it.name }
                 .filter { it.startsWith("linexa-proc-thread-name-test") }

@@ -85,6 +85,9 @@ class AppLauncherViewModel @Inject constructor(
         /** Synthetic window identity for the terminal menu's Root shell action. */
         const val ROOT_SHELL_APP_ID = "linexa:root-shell"
 
+        /** Synthetic window identity for the optional normal-user (linexa) shell. */
+        const val NORMAL_USER_SHELL_APP_ID = "linexa:normal-user-shell"
+
         private const val PTY_ATTEMPTS = 20
         private const val PTY_RETRY_MS = 100L
     }
@@ -153,6 +156,16 @@ class AppLauncherViewModel @Inject constructor(
     val rootShellState: StateFlow<AppLaunchState> = _rootShellState.asStateFlow()
 
     private var rootShellJob: Job? = null
+
+    /**
+     * Optional normal-user (`linexa`) shell action state. Root is the default
+     * terminal identity; this explicit menu action is the only UI path that
+     * opens the preserved UID-1000 account.
+     */
+    private val _normalShellState = MutableStateFlow<AppLaunchState>(AppLaunchState.Idle)
+    val normalShellState: StateFlow<AppLaunchState> = _normalShellState.asStateFlow()
+
+    private var normalShellJob: Job? = null
 
     private var binder: RuntimeBinder? = null
     private var workspaceId: String? = null
@@ -523,6 +536,9 @@ class AppLauncherViewModel @Inject constructor(
         rootShellJob?.cancel()
         rootShellJob = null
         _rootShellState.value = AppLaunchState.Idle
+        normalShellJob?.cancel()
+        normalShellJob = null
+        _normalShellState.value = AppLaunchState.Idle
         _state.value = LauncherState()
         _launchStates.value = emptyMap()
         _launchedTerminal.value = null
@@ -777,14 +793,57 @@ class AppLauncherViewModel @Inject constructor(
     }
 
     /**
-     * Shared terminal-launch choreography for a catalog app and Root Shell.
-     * Publishes [AppLaunchState] through [onState]; [label] only shapes the
-     * diagnostic log.
+     * Root-first (2026-12-23): explicit OPTIONAL normal-user (`linexa`)
+     * terminal from the Recent Sessions menu. Default terminals are always
+     * guest root; this path calls the runtime's explicit `--change-id` launch
+     * so the preserved normal account stays genuinely available.
+     */
+    fun launchNormalUserShell(title: String) {
+        val b = binder ?: run {
+            Logger.w(TAG, "Normal user shell ignored: no binder attached")
+            _normalShellState.value = AppLaunchState.Failed("The runtime is not connected yet")
+            return
+        }
+        val ws = workspaceId ?: run {
+            _normalShellState.value = AppLaunchState.Failed("No workspace is attached")
+            return
+        }
+        if (normalShellJob?.isActive == true) {
+            Logger.d(TAG, "Normal user shell ignored: a launch is already in flight")
+            return
+        }
+        val identity = TerminalWindowIdentity(
+            title = title,
+            appId = NORMAL_USER_SHELL_APP_ID,
+            iconKey = "terminal",
+            iconRes = WorkspaceShortcuts.iconFor("terminal"),
+            command = null
+        )
+        _normalShellState.value = AppLaunchState.Opening
+        normalShellJob = viewModelScope.launch {
+            openTerminalForLaunch(
+                binder = b,
+                ws = ws,
+                asRoot = false,
+                normalUser = true,
+                identity = identity,
+                command = null,
+                label = "Normal user shell",
+                persistenceRequest = false
+            ) { state -> _normalShellState.value = state }
+        }
+    }
+
+    /**
+     * Shared terminal-launch choreography for a catalog app, Root Shell, and
+     * the optional Normal user shell. Publishes [AppLaunchState] through
+     * [onState]; [label] only shapes the diagnostic log.
      */
     private suspend fun openTerminalForLaunch(
         binder: RuntimeBinder,
         ws: String,
         asRoot: Boolean,
+        normalUser: Boolean = false,
         identity: TerminalWindowIdentity,
         command: String?,
         label: String,
@@ -794,10 +853,10 @@ class AppLauncherViewModel @Inject constructor(
         var openedTerminalId: String? = null
         var handedOff = false
         try {
-            val terminalId = if (asRoot) {
-                binder.openRootTerminal(ws, persistenceRequest = persistenceRequest)
-            } else {
-                binder.openTerminal(ws, persistenceRequest = persistenceRequest)
+            val terminalId = when {
+                normalUser -> binder.openNormalUserTerminal(ws, persistenceRequest = persistenceRequest)
+                asRoot -> binder.openRootTerminal(ws, persistenceRequest = persistenceRequest)
+                else -> binder.openTerminal(ws, persistenceRequest = persistenceRequest)
             }
             openedTerminalId = terminalId
             windowIdentities.record(ws, terminalId, identity)
@@ -880,6 +939,20 @@ class AppLauncherViewModel @Inject constructor(
     fun dismissRootShellError() {
         if (_rootShellState.value is AppLaunchState.Failed) {
             _rootShellState.value = AppLaunchState.Idle
+        }
+    }
+
+    /** Consumes a successful optional normal-user shell launch. */
+    fun consumeNormalShellState() {
+        if (_normalShellState.value is AppLaunchState.Launched) {
+            _normalShellState.value = AppLaunchState.Idle
+        }
+    }
+
+    /** Dismisses a failed optional normal-user shell launch's reason. */
+    fun dismissNormalShellError() {
+        if (_normalShellState.value is AppLaunchState.Failed) {
+            _normalShellState.value = AppLaunchState.Idle
         }
     }
 

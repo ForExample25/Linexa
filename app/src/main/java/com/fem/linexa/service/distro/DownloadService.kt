@@ -139,6 +139,8 @@ class DownloadService : Service() {
     @Volatile private var archiveJob: Job? = null
     @Volatile private var archivePaused = false
     @Volatile private var archiveCancelRequested = false
+    @Volatile private var archiveTimedOut = false
+    @Volatile private var legacyTimedOut = false
     @Volatile private var archiveBytesDone = 0L
     @Volatile private var archiveBytesTotal: Long? = null
     @Volatile private var archiveLastNotificationAt = 0L
@@ -353,6 +355,7 @@ class DownloadService : Service() {
         session = created
         paused = false
         cancelRequested = false
+        legacyTimedOut = false
         operationRegistry.registerCancelHandler(operationId, ownerToken) {
             cancelFromUser(operationId)
             true
@@ -674,6 +677,13 @@ class DownloadService : Service() {
                         updateNotification(current, force = true)
                     }
                 }
+                legacyTimedOut -> {
+                    // Android 15+ dataSync timeout: [onTimeout] already
+                    // recorded the terminal failure with the timeout reason
+                    // and released the slot. The archive partial + sidecar
+                    // remain intact for the next Retry.
+                    Logger.i(TAG, "Download pipeline stopped by foreground-service timeout for $workspaceId")
+                }
                 else -> {
                     // Service teardown is not a download failure: keep the
                     // partial + sidecar so the next Retry resumes safely.
@@ -738,6 +748,7 @@ class DownloadService : Service() {
         archiveSession = created
         archivePaused = false
         archiveCancelRequested = false
+        archiveTimedOut = false
         archiveBytesDone = 0L
         archiveBytesTotal = null
         archiveLastSpeedAt = System.currentTimeMillis()
@@ -805,6 +816,16 @@ class DownloadService : Service() {
                             )
                             updateArchiveNotification(force = true)
                         }
+                    }
+                    archiveTimedOut -> {
+                        // Android 15+ dataSync timeout: [onTimeout] already
+                        // persisted INTERRUPTED and completed the hub with the
+                        // timeout reason; just retire the cancelled run.
+                        Logger.i(
+                            TAG,
+                            "Archive download ${current.identity} stopped by foreground-service timeout"
+                        )
+                        terminal = true
                     }
                     else -> {
                         // Service teardown / system kill is not a user cancel:
@@ -1377,6 +1398,47 @@ class DownloadService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
+    /**
+     * Android 15+ dataSync foreground-service lifetime limit. Once the
+     * cumulative six-hour background budget is exhausted the system calls this
+     * method, the service stops being foreground, and it must call
+     * [stopSelf] within a few seconds or the system throws a
+     * RemoteServiceException. Preserve resumable partial data and mark the
+     * operation interrupted instead of deleting it.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        Logger.w(
+            TAG,
+            "Foreground-service timeout (startId=$startId, fgsType=$fgsType) — preserving partial data"
+        )
+        val reason = linexaString(R.string.operation_error_download_timeout)
+        val current = session
+        if (current != null) {
+            paused = false
+            cancelRequested = false
+            legacyTimedOut = true
+            activeJob?.cancel()
+            activeJob = null
+            // Mark the operation FAILED (not silently CANCELLED) with the
+            // timeout reason; partial bytes and the sidecar stay resumable.
+            finish(OperationRegistry.State.FAILED, error = reason)
+        }
+        val archive = archiveSession
+        if (archive != null) {
+            archiveTimedOut = true
+            archiveSession = null
+            archivePaused = false
+            archiveCancelRequested = false
+            archiveJob?.cancel()
+            archiveJob = null
+            archiveStore.markState(archive.identity, RootFsArchiveState.INTERRUPTED, reason)
+            archiveHub.complete(archive.identity, RootFsDownloadHub.Outcome.Failure(reason))
+            postArchiveFinalNotification(archive.request, RootFsDownloadHub.Outcome.Failure(reason))
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         val archive = archiveSession
@@ -1389,6 +1451,9 @@ class DownloadService : Service() {
                 )
             )
             archiveSession = null
+            archivePaused = false
+            archiveCancelRequested = false
+            archiveTimedOut = false
             Logger.i(TAG, "Archive download ${archive.identity} interrupted by service destruction")
         }
         activeJob?.cancel()

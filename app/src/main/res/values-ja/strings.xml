@@ -107,7 +107,7 @@
     <string name="install_access_profile_recommended_title">おすすめ</string>
     <string name="install_access_profile_recommended_desc">クリップボード、通知、オーディオ、共有ストレージが起動します。 SSH と GPU が始まります。</string>
     <string name="install_access_profile_extended_title">拡張された</string>
-    <string name="install_access_profile_extended_desc">上級者向け。推奨と同じ初期デフォルトに加え、root エミュレーションセッションとカスタムバインドマウントを使用できます。</string>
+    <string name="install_access_profile_extended_desc">上級者向け。推奨と同じ初期デフォルトに加え、カスタムバインドマウントを使用できます。</string>
     <string name="install_access_profile_legacy_title">レガシー</string>
     <string name="install_access_profile_legacy_desc">既存のワークスペースの動作。このプロファイルは新しいワークスペースに割り当てられることはありません。</string>
     <string name="install_access_profile_default">デフォルト</string>
@@ -696,7 +696,7 @@
     <string name="capability_custom_bind_mounts_title">カスタムバインドマウント</string>
     <string name="capability_custom_bind_mounts_desc">追加のホスト フォルダーをワークスペースにマウントします。</string>
     <string name="capability_root_emulation_title">ルートエミュレーション</string>
-    <string name="capability_root_emulation_desc">エミュレートされた UID 0 を使用してゲスト コマンドを実行します。拡張プロファイルが必要です。これは Android ルートではありません。</string>
+    <string name="capability_root_emulation_desc">エミュレートされた UID 0 を使用してゲスト コマンドを実行します。これがデフォルトのターミナル ID です。Android ルートではありません。</string>
     <string name="capability_network_host_title">ホストネットワーク</string>
     <string name="capability_network_host_desc">ワークスペースはデバイス ネットワークを分離せずに使用します。</string>
     <string name="capability_background_services_title">バックグラウンドサービス</string>
@@ -1420,6 +1420,7 @@
     <string name="haven_files">ファイル</string>
     <string name="haven_packages">パッケージ</string>
     <string name="haven_root_shell">Root shell</string>
+    <string name="haven_normal_user_shell">通常ユーザー シェル (linexa)</string>
     <string name="haven_commands_title">コマンド</string>
     <string name="haven_command_opening">新しいターミナルを開いています…</string>
     <string name="haven_command_sent">端末に送信される</string>
@@ -1712,6 +1713,7 @@
     <string name="operation_phase_upgrading">アップグレード中</string>
     <string name="operation_phase_provisioning">プロビジョニング</string>
     <string name="operation_error_download_interrupted">ダウンロードが中断されました</string>
+    <string name="operation_error_download_timeout">Android のバックグラウンドデータ制限に達したため、ダウンロードを一時停止しました。部分データは保持されています。続行するには Linexa を開き直して再試行してください。</string>
     <string name="operation_error_unknown">不明なエラー</string>
     <string name="operation_error_distro_unavailable">ディストリビューションが利用できません: %1$s</string>
     <string name="operation_error_resolve_url">%1$s のダウンロード URL を解決できませんでした</string>
@@ -1878,6 +1880,7 @@
     <string name="feature_gpu_status_unavailable">このビルドでは使用できません (欠落: %1$s)</string>
     <string name="terminal_overview_more">ターミナルメニュー</string>
     <string name="terminal_root_shell_desc">エミュレートされたルート — Android 権限なし</string>
+    <string name="terminal_normal_user_shell_desc">オプションの通常ユーザー — 管理者権限なし</string>
     <string name="terminal_limit_settings_title">ワークスペースあたりの最大端末数</string>
     <string name="terminal_limit_settings_desc">各端末は個別の Linux プロセス ツリーを実行します。 %1$d ～ %2$d を選択します。</string>
     <string name="terminal_limit_decrease">端子の数が少ない</string>
@@ -2086,4 +2089,17 @@
     <string name="catalog_release_count">%1$d 個のリリース</string>
     <string name="catalog_install">インストール</string>
     <string name="catalog_bundled">同梱</string>
+    <string name="feature_mic_title">マイク</string>
+    <string name="feature_mic_desc">ワークスペース内でデバイスのマイク音声を録音する</string>
+    <string name="feature_mic_unavailable">ワークスペースの実行時に開始します</string>
+    <string name="feature_mic_active">ワークスペースのアプリが Android のマイクから録音できます</string>
+    <string name="feature_mic_active_via">ワークスペースのアプリが Android のマイクから録音できます（%1$s）</string>
+    <string name="feature_mic_permission_denied">Android がマイクへのアクセスを許可していません</string>
+    <string name="feature_mic_unsupported">このデバイスはマイク入力を提供していません</string>
+    <string name="feature_mic_conflict">このワークスペースには独自の ALSA 設定があり、そのままにしています</string>
+    <string name="workspace_permissions_microphone_permission_title">マイクの権限</string>
+    <string name="workspace_permissions_microphone_permission_waiting">マイクへのアクセスはオフです。マイクをオンにすると Android が権限を求めます。ワークスペースのアプリが待ち受けるまで何も録音されません。</string>
+    <string name="workspace_permissions_microphone_permission_denied">マイクへのアクセスが拒否されています。許可するにはシステム設定を開いてください。Linexa は再度尋ねません。</string>
+    <string name="workspace_permissions_grant_microphone">マイクを許可</string>
+    <string name="workspace_permissions_open_microphone_settings">アプリの設定を開く</string>
 </resources>

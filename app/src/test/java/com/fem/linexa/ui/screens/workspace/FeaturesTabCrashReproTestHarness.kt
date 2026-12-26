@@ -2,20 +2,25 @@ package com.fem.linexa.ui.screens.workspace
 
 import android.app.Application
 import com.fem.linexa.domain.resource.WorkspaceResourceSample
+import com.fem.linexa.service.runtime.features.AudioCapture
+import com.fem.linexa.service.runtime.features.AudioCaptureStream
 import com.fem.linexa.service.runtime.features.AudioSink
 import com.fem.linexa.service.runtime.features.AudioSource
 import com.fem.linexa.service.runtime.features.AudioStream
+import com.fem.linexa.service.runtime.features.CaptureAvailability
 import com.fem.linexa.service.runtime.features.ClipboardFeatureState
 import com.fem.linexa.service.runtime.features.GuestFeatureHost
 import com.fem.linexa.service.runtime.features.GuestNotification
 import com.fem.linexa.service.runtime.features.GuestNotificationBridge
 import com.fem.linexa.service.runtime.features.HostClipboard
+import com.fem.linexa.service.runtime.features.MicSink
 import com.fem.linexa.service.runtime.features.NotificationFeatureState
 import com.fem.linexa.service.runtime.features.OpenUrlResult
 import com.fem.linexa.service.runtime.features.SshFeatureState
 import com.fem.linexa.service.runtime.features.UrlOpener
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceMicSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
 import com.fem.linexa.domain.runtime.CommandResult
@@ -62,6 +67,14 @@ internal object FeaturesTabCrashReproTestHarness {
                     kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
                 ),
                 sourceFor = { FakeAudioSource }
+            ),
+            micSupervisor = WorkspaceMicSupervisor(
+                host = host,
+                capture = FakeAudioCapture,
+                scope = kotlinx.coroutines.CoroutineScope(
+                    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+                ),
+                sinkFor = { FakeMicSink }
             ),
             openUrlSupervisor = WorkspaceXdgOpenSupervisor(
                 host = host,
@@ -112,6 +125,15 @@ internal object FakeUrlOpener : UrlOpener {
 
 internal object FakeAudioSource : AudioSource {
     override fun open(): InputStream? = null
+}
+
+internal object FakeAudioCapture : AudioCapture {
+    override fun availability(): CaptureAvailability = CaptureAvailability.PERMISSION_DENIED
+    override fun open(): AudioCaptureStream? = null
+}
+
+internal object FakeMicSink : MicSink {
+    override fun open(): java.io.OutputStream? = null
 }
 
 /** No-op monitor — the panel never samples while the workspace is stopped. */

@@ -72,23 +72,47 @@ class TerminalLatencyAuditTest {
         heartbeat.start()
         val opened = mutableListOf<String>()
         try {
-            // 10 normal terminals, sequential: warm pty creation latency.
+            // The workspace enforces a per-workspace terminal limit (settings-backed,
+            // default 5). Sample 10 normal terminals in capacity-sized waves so the
+            // audit never exceeds the product limit.
+            val cap = binder.maxTerminalsPerWorkspace
+            metric("terminal_limit=$cap")
             val open = mutableListOf<Long>()
-            repeat(10) {
-                heartbeat.reset()
-                val t0 = System.nanoTime()
-                val id = binder.openTerminal(workspaceId)
-                val ms = (System.nanoTime() - t0) / 1_000_000
-                opened += id
-                open += ms
-                awaitTerminalState(binder, workspaceId, id) { it is TerminalState.Running }
-                metric("open_ms=$ms")
-                metric("open_heartbeat_max_ms=${heartbeat.snapshot()}")
+            val close = mutableListOf<Long>()
+            var opensRemaining = 10
+            while (opensRemaining > 0) {
+                val batch = minOf(opensRemaining, cap)
+                val wave = mutableListOf<String>()
+                repeat(batch) {
+                    heartbeat.reset()
+                    val t0 = System.nanoTime()
+                    val id = binder.openTerminal(workspaceId)
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    wave += id
+                    opened += id
+                    open += ms
+                    awaitTerminalState(binder, workspaceId, id) { it is TerminalState.Running }
+                    metric("open_ms=$ms")
+                    metric("open_heartbeat_max_ms=${heartbeat.snapshot()}")
+                }
+                opensRemaining -= batch
+                wave.forEach { id ->
+                    heartbeat.reset()
+                    val t0 = System.nanoTime()
+                    binder.closeTerminal(workspaceId, id)
+                    val ms = (System.nanoTime() - t0) / 1_000_000
+                    close += ms
+                    opened.remove(id)
+                    metric("close_ms=$ms")
+                    metric("close_heartbeat_max_ms=${heartbeat.snapshot()}")
+                }
             }
             metric("open_p50_ms=${percentile(open, 50)}")
             metric("open_p90_ms=${percentile(open, 90)}")
             metric("open_p95_ms=${percentile(open, 95)}")
             metric("open_p99_ms=${percentile(open, 99)}")
+            metric("close_p50_ms=${percentile(close, 50)}")
+            metric("close_p90_ms=${percentile(close, 90)}")
 
             // Root terminal on the same live workspace.
             heartbeat.reset()
@@ -99,21 +123,6 @@ class TerminalLatencyAuditTest {
             awaitTerminalState(binder, workspaceId, rootId) { it is TerminalState.Running }
             metric("root_open_ms=$rootMs")
             metric("root_open_heartbeat_max_ms=${heartbeat.snapshot()}")
-
-            // Close 5 of the normal terminals, sequential.
-            val close = mutableListOf<Long>()
-            opened.take(5).forEach { id ->
-                heartbeat.reset()
-                val t0 = System.nanoTime()
-                binder.closeTerminal(workspaceId, id)
-                val ms = (System.nanoTime() - t0) / 1_000_000
-                close += ms
-                opened.remove(id)
-                metric("close_ms=$ms")
-                metric("close_heartbeat_max_ms=${heartbeat.snapshot()}")
-            }
-            metric("close_p50_ms=${percentile(close, 50)}")
-            metric("close_p90_ms=${percentile(close, 90)}")
 
             // Natural shell exit: type `exit`, then watch the main looper while
             // TerminalSession drains the final output and reports completion.
@@ -139,7 +148,7 @@ class TerminalLatencyAuditTest {
                 metric("exit_heartbeat_max_ms=${heartbeat.snapshot()} index=$i")
             }
 
-            // Explicit close of everything this test opened (never T0).
+            // Explicit close of everything this test still owns.
             opened.forEach { id ->
                 runCatching { binder.closeTerminal(workspaceId, id) }
             }

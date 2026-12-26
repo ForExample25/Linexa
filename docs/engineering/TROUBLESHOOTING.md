@@ -13,8 +13,11 @@ current behavior.
 | `UnsatisfiedLinkError: libm.so.6 not found` during KSP | aarch64 Bionic JVM (Termux) using a glibc-linked SQLite native | Set `JAVA_TOOL_OPTIONS` to a Bionic-compatible SQLite native, or build on a glibc host/CI. See [`BUILD_AND_DEVELOPMENT.md`](./BUILD_AND_DEVELOPMENT.md) |
 | Release build fails with a signing error | Missing `signing.*` properties or keystore | Provide all four signing properties in `local.properties`; the build fails rather than producing an unsigned release |
 | `testDebugUnitTest` excludes seven Robolectric classes on aarch64 | No Conscrypt native for `linux-aarch_64` | Expected on aarch64; the default task excludes only those seven classes. Run on x86_64 or CI for them; `testDebugUnitTestEnvironmentOnly` runs them by name and is expected to fail on this host |
-| Gradle cannot resolve dependencies | Offline mode or missing network access | Build online on the first run; the wrapper and repositories are committed |
-| `lintDebug` fails with `[LintError] Unexpected failure during lint analysis` | AGP 8.5's lint cannot read Kotlin 2.1 metadata; the Compose StateFlow detector crashes | The detector is disabled in `app/build.gradle.kts`; re-enable it after a coordinated AGP/Kotlin upgrade |
+| Gradle cannot resolve dependencies offline | Missing cached artifacts and `--offline` not set | Populate the Gradle cache/Tools once and keep `--offline` on offline hosts; do not bypass dependency verification |
+| `aapt2` fails with `exec format error` on native aarch64 Termux | AGP's Maven `aapt2` and build-tools 36's `aapt2` are x86_64 binaries | On Termux set the machine-local `android.aapt2FromMavenOverride` in `~/.gradle/gradle.properties` to the host's native `aapt2`; never commit it |
+| `zipalign` fails with `exec format error` or `libc.so: invalid ELF header` on native aarch64 Termux | SDK build-tools `zipalign` is x86_64; the glibc helper needs the glibc runner environment | Run `grun <sdk>/extras/glibc-tools/zipalign -P 16 -c -v 4 <apk>`; invoking the helper directly fails with `libc.so: invalid ELF header` |
+| NDK `clang` cannot execute on native aarch64 Termux | NDK r28c prebuilt host compiler is x86_64 | `terminal-emulator/scripts/rebuild-libtermux.sh` links with the host's native clang against the NDK sysroot; see `terminal-emulator/PROVENANCE.md` |
+| `lintDebug` fails with `[LintError] Unexpected failure during lint analysis` or Compose metadata errors | Compose BOM 2024.06.00 (runtime 1.6.8) lint jars cannot read Kotlin 2.2 stdlib metadata | The three affected Compose detectors (`StateFlowValueCalledInComposition`, `CoroutineCreationDuringComposition`, `FlowOperatorInvokedInComposition`) are disabled in `app/build.gradle.kts` until Compose is upgraded; all other lint checks stay active |
 
 ---
 
@@ -30,6 +33,7 @@ current behavior.
 | Workspace cannot launch on an x86_64 emulator | No x86_64 `libproot.so` is bundled | Use an arm64 device or arm64 emulator |
 | RootFS extraction fails for a valid archive | Missing owner-write on `/` or `/proc` in the archive | The runtime adds owner-write where needed: the `/` repair is permanent, while `/proc` write windows are restored; check the install diagnostic for a permission error |
 | App killed while many guest processes run | Android phantom-process limit | Reduce concurrent terminals/daemons; Settings → Access shows the platform monitor state but Linexa does not prevent the limit |
+| Long foreground-only test or command stalls while another app is opened | Android cached-app freezer suspends the app (and an attached instrumentation harness) in the background | Keep the app in the foreground during long runs; treat cached-freezer timeouts as contaminated evidence rather than a product failure |
 
 ---
 
@@ -52,10 +56,12 @@ current behavior.
 | Desktop will not start after restoring a backup | VNC password ciphertext cannot be decrypted | Set a new VNC password in Features → Desktop; the stored value is intentionally kept rather than discarded |
 | Desktop refuses to start unauthenticated | `vncpasswd` provisioning failed while a password is configured | Fix the guest/Xvnc installation or clear the password; the app fails closed by design |
 | VNC is reachable beyond the device | Guest Xvnc is older than 1.11 and does not support `-localhost` | Configure a VNC password, upgrade Xvnc, or accept the exposure knowingly |
+| Startup reports the loopback bind proof as `Unverified` | The guest has neither `ss` nor `netstat`, or the Android 17 sandbox denies socket-list discovery (`ss` netlink / `/proc/net/tcp`) | This is fail-closed, not a pass: configure a VNC password or install a socket-listing tool; do not treat `Unverified` as loopback-only proof |
 | Cursor lags behind the pointer | No cursor pseudo-encoding; cursor updates are part of the framebuffer | Use the relative-pointer input mode where appropriate |
 | Frame rate is low on a high-resolution display | Raw decode and upload cost at high resolution | Select a smaller preset (720p/900p), try Desktop scale 75% or 67%, enable 16-bit color (RGB565), or enable ZRLE; changes apply on the next desktop start |
 | Letterboxing after rotation | Framebuffer geometry was chosen before the final window size | Restart the desktop after the device settles in landscape, or use a matching preset |
 | Desktop stops updating while the app is in the background | `ON_STOP` pauses framebuffer update requests while keeping the connection open | Return to the foreground; `ON_START` resumes updates automatically. Reconnect only if the connection was closed |
+| Initial desktop frame stays uniformly black for a long time | Slow guest X startup or a stale framebuffer before XFCE paints | Wait for the guest session to paint, restart the desktop, or reconnect; on one Ubuntu 22.04 device run the first inspected frame stayed uniformly black |
 | XFCE compositing is disabled on first launch | First-run `xfconf-query` guard creates `xfwm4` `use_compositing=false` only when the property does not exist | Set the property in the guest with `xfconf-query`; later launches never overwrite an existing value |
 | Pointer or keyboard input seems delayed | Input writes are serialized on one IO lane to preserve ordering; saturated decode/upload can still delay display | Check `VncRenderStats`, lower the scale or preset, and avoid heavy full-screen redraws |
 | WebView mode shows a blank page | Guest web server not listening on the expected loopback port | Check the guest command and the daemon log; WebView is pinned to the origin it opened |
@@ -95,9 +101,12 @@ current behavior.
 |---|---|---|
 | A database inspection shows the VNC password as ciphertext | Password is stored as an AES-GCM envelope | Expected; the repository decrypts on read. Do not add a plaintext fallback |
 | A restored install cannot start the desktop | Keystore key is device-bound and cannot decrypt the restored ciphertext | Set the VNC password again; the unreadable marker is intentional |
-| Shared storage is not visible | No shared-storage mount or folder grant | Enable Shared Storage in the workspace feature settings; SAF folder grants are records only and guest sync is not implemented yet |
+| Shared storage is not visible | No shared-storage mount or SAF folder grant | Enable Shared Storage in the workspace feature settings and/or grant a folder through the file manager's Android storage entry |
 | Backup does not restore workspaces or settings | Backup rules exclude the database, workspaces, logs, bootstrap, and settings | Expected; use a RootFS export for workspace content |
 | Guest root can write files the user cannot | Root-emulated processes run with `-0`; files created by them may be owned by the app but restricted by mode | Use `sudo`/Root Shell for those paths, or fix ownership inside the guest |
+| Microphone feature stays off or reports permission denied | `RECORD_AUDIO` is not granted, or the device has no microphone hardware | Enable the `mic` feature in Features and grant the runtime permission; recording starts only while a guest program reads the capture FIFO |
+| Microphone capture produces silence or stops | The guest reader closed the FIFO, or the runtime session stopped | Open a new guest reader; the bridge restarts the capture pump on demand and records nothing on the host |
+| `gpu` feature reports `UNAVAILABLE` | VirGL host binaries are not bundled with Linexa | Software rendering is used; there is nothing to enable until a bundled VirGL host is shipped |
 
 ---
 
@@ -120,7 +129,8 @@ current behavior.
   logs, and failure reasons.
 - Update checks show why an update was rejected (missing size or SHA-256,
   package name, signer, version or digest mismatch).
-- On Android 16 KB-page devices, updating `libtermux.so` is pending; see
+- All bundled arm64 ELF segments and `libtermux.so` are 16 KiB aligned; release
+  checks use `zipalign -P 16`. No physical 16 KiB-page device is recorded; see
   [`DEVICE_COMPATIBILITY.md`](./DEVICE_COMPATIBILITY.md).
 - If a workspace is marked `Broken` or isolated after an interrupted stop or
   process death, inspect the diagnostic reason and perform an explicit stop
@@ -132,8 +142,10 @@ current behavior.
   category is unavailable.
 - `VncRenderStats` exposes frame, upload, and dirty-region counters for
   desktop work. Smooth mode (100/75/67), RGB565, background pause and the
-  first-run XFCE compositor guard are source/JVM-verified; device performance
-  measurements remain pending.
+  first-run XFCE compositor guard are source/JVM-verified; the host-JVM VNC
+  harness numbers are recorded in [`PERFORMANCE.md`](./PERFORMANCE.md) and
+  device desktop validation is partial (see
+  [`DEVICE_COMPATIBILITY.md`](./DEVICE_COMPATIBILITY.md)).
 - Android `logcat` is still the source of truth for crashes, ANRs, and service
   lifecycle problems.
 

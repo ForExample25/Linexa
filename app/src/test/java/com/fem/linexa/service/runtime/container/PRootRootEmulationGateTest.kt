@@ -14,18 +14,18 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * operation-layer enforcement of the permission profile over
- * guest privilege emulation. UI visibility is never the access control.
+ * Root-first terminal policy: every interactive terminal starts as guest root
+ * (`-0`) in every profile, including the default Recommended profile, and the
+ * guest sudo mailbox follows the same root-emulation policy.
  *
- * Uses the real [PRootContainerRuntime] with the fake PRoot stand-in; the
- * profile comes from the workspace row the runtime actually reads.
+ * This remains guest UID 0 inside PRoot, not Android root; the profile still
+ * gates optional integrations.
  */
 class PRootRootEmulationGateTest {
 
@@ -57,10 +57,10 @@ class PRootRootEmulationGateTest {
         DebugCapture.resetForTesting()
     }
 
-    private fun addWorkspace(profile: WorkspaceAccessProfile) {
+    private fun addWorkspace(workspaceId: String, profile: WorkspaceAccessProfile) {
         harness.workspaceRepository.add(
             buildWorkspaceMetadata(
-                id = "ws",
+                id = workspaceId,
                 attributes = WorkspaceAccessPolicy.attributesFor(profile)
             )
         )
@@ -81,69 +81,63 @@ class PRootRootEmulationGateTest {
     }
 
     @Test
-    fun recommendedProfileRefusesARootTerminal() {
-        addWorkspace(WorkspaceAccessProfile.RECOMMENDED)
-        try {
+    fun everyProfileOpensTheDefaultRootTerminal() {
+        for (profile in WorkspaceAccessProfile.entries) {
+            val workspaceId = "ws-${profile.id}"
+            val rootfs = rootfs()
+            addWorkspace(workspaceId, profile)
             runBlocking {
                 harness.runtime.openTerminal(
-                    "ws",
-                    rootfs().absolutePath,
+                    workspaceId,
+                    rootfs.absolutePath,
+                    DEFAULT_TERMINAL_ID,
+                    asRoot = false
+                )
+            }
+            val call = harness.createCalls.last()
+            assertTrue("$profile default terminal must use PRoot -0", call.args.contains("-0"))
+            assertTrue("$profile default terminal must open in /root", call.env["HOME"] == "/root")
+        }
+    }
+
+    @Test
+    fun everyProfileAllowsAnExplicitRootTerminal() {
+        for (profile in WorkspaceAccessProfile.entries) {
+            val workspaceId = "ws-root-${profile.id}"
+            val rootfs = rootfs()
+            addWorkspace(workspaceId, profile)
+            runBlocking {
+                harness.runtime.openTerminal(
+                    workspaceId,
+                    rootfs.absolutePath,
                     DEFAULT_TERMINAL_ID,
                     asRoot = true
                 )
             }
-            fail("Recommended must not open a root-emulated terminal")
-        } catch (e: SecurityException) {
-            assertTrue(e.message!!.contains("permission profile"))
+            val call = harness.createCalls.last()
+            assertTrue(call.args.contains("-0"))
         }
     }
 
     @Test
-    fun restrictedProfileRefusesARootTerminal() {
-        addWorkspace(WorkspaceAccessProfile.RESTRICTED)
-        try {
-            runBlocking {
-                harness.runtime.openTerminal(
-                    "ws",
-                    rootfs().absolutePath,
-                    DEFAULT_TERMINAL_ID,
-                    asRoot = true
-                )
-            }
-            fail("Restricted must not open a root-emulated terminal")
-        } catch (e: SecurityException) {
-            assertTrue(e.message!!.contains("permission profile"))
-        }
-    }
-
-    @Test
-    fun extendedProfileAllowsARootTerminal() {
-        addWorkspace(WorkspaceAccessProfile.EXTENDED)
-        runBlocking {
-            harness.runtime.openTerminal(
-                "ws",
-                rootfs().absolutePath,
-                DEFAULT_TERMINAL_ID,
-                asRoot = true
-            )
-        }
-    }
-
-    @Test
-    fun aRecommendedWorkspaceDoesNotStartTheSudoMailbox() {
-        addWorkspace(WorkspaceAccessProfile.RECOMMENDED)
+    fun recommendedWorkspaceStartsTheSudoMailboxAlongsideTheRootTerminal() {
+        addWorkspace("ws-recommended", WorkspaceAccessProfile.RECOMMENDED)
         val root = rootfs()
         runBlocking {
             harness.runtime.openTerminal(
-                "ws",
+                "ws-recommended",
                 root.absolutePath,
                 DEFAULT_TERMINAL_ID,
                 asRoot = false
             )
         }
-        assertFalse(
-            "no bridge marker may exist for a workspace that disallows root emulation",
+        assertTrue(
+            "the sudo mailbox uses the same root-emulated context as the default terminal",
             File(root, "run/linexa-root/bridge").exists()
         )
+        // The terminal itself is root; sudo is no longer an elevation step.
+        val call = harness.createCalls.last()
+        assertTrue(call.args.contains("-0"))
+        assertFalse(call.args.any { it.startsWith("--change-id=") })
     }
 }

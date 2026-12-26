@@ -4,29 +4,31 @@ import com.fem.linexa.core.filesystem.AccountFileAccess
 import java.io.File
 
 /**
- * Issue #1 (2026-09-03): the resolved Linux account an interactive session
- * runs as — the thing `proot --change-id=<uid>:<gid>`, `USER`, `LOGNAME`,
- * `HOME`, `SHELL` and the shell prompt (`\u@\h:\w\$`) are all derived from.
+ * The resolved Linux account a session runs as — the thing
+ * `proot --change-id=<uid>:<gid>` / `proot -0`, `USER`, `LOGNAME`, `HOME`,
+ * `SHELL` and the shell prompt (`\u@\h:\w\$`) are all derived from.
  *
- * ## Why this exists as a model
+ * ## Root-first terminal policy (2026-12-23)
  *
- * The guest used to launch EVERYTHING through PRoot `-0` (emulated root),
- * with `USER=root`/`HOME=/root`, and only the working directory pretended a
- * user environment existed. The requirement is the opposite: normal
- * terminal/desktop usage must actually run as the `linexa` account —
- * `linexa@localhost:~$` — while root emulation (`-0`) stays reserved for
- * the operations that need it (rootfs initialization, package management,
- * system repair, app-initiated privileged operations).
+ * Every newly created interactive terminal launches as the PRoot guest root
+ * identity (`-0`, uid/gid 0, home `/root`). This is guest root inside PRoot,
+ * not Android root: the kernel still runs every process under the app's
+ * Android uid. See [TerminalIdentityPolicy].
+ *
+ * The `linexa` account remains provisioned and its data is preserved as the
+ * optional normal-user identity (`--change-id=<uid>:<gid>`). It is no longer
+ * the default for new interactive sessions; callers that explicitly select it
+ * still use the normal-account path below.
  *
  * `id -u` / `whoami` / the bash prompt all resolve through `/etc/passwd`,
- * so the account must really exist there with the uid the launcher fakes.
- * [GuestRootfsInitializer.ensureGuestUser] guarantees that (creating the
- * account when the rootfs lacks it); this class is the pure read/parse
- * side, JVM-testable, that resolves the account from the account files.
+ * so an account must really exist there with the uid the launcher fakes.
+ * [GuestRootfsInitializer.ensureGuestUser] guarantees the `linexa` account
+ * (creating it when the rootfs lacks it); this class is the pure read/parse
+ * side, JVM-testable, that resolves accounts from the account files.
  *
  * All parsing is deliberately tolerant: a malformed or missing account
- * database never blocks a launch — the caller falls back to the root
- * identity, which is the pre-change behavior.
+ * database never blocks a launch — the caller can fall back to the root
+ * identity.
  */
 data class GuestIdentity(
     /** Account name as it must appear in `USER`/`LOGNAME` and the prompt. */
@@ -47,22 +49,34 @@ data class GuestIdentity(
         get() = if (isRoot) listOf("-0") else listOf("--change-id=$uid:$gid")
 
     companion object {
+        /** Optional normal-user identity preserved for explicit normal-user paths. */
         const val DEFAULT_USER_NAME = "linexa"
         const val DEFAULT_USER_HOME = "/home/linexa"
         const val DEFAULT_USER_SHELL = "/bin/bash"
         const val DEFAULT_USER_GECOS = "Linexa User"
+
+        /** Root-first default terminal identity (guest root, PRoot `-0`). */
+        const val ROOT_NAME = "root"
         const val ROOT_HOME = "/root"
         const val ROOT_SHELL = "/bin/bash"
 
-        /** The emulated-root identity (pre-change launch behavior). */
+        /** The emulated-root identity used by the default terminal. */
         fun root(home: String = ROOT_HOME, shell: String = ROOT_SHELL) = GuestIdentity(
-            name = "root",
+            name = ROOT_NAME,
             uid = 0,
             gid = 0,
             home = home,
             shell = shell,
             isRoot = true
         )
+
+        /**
+         * Resolves the guest's real root passwd record (home/shell included)
+         * and falls back to [root] when the image has no usable root entry.
+         */
+        fun resolveRoot(rootfs: File?): GuestIdentity =
+            rootfs?.let { resolveNamedUser(it, ROOT_NAME)?.takeIf { resolved -> resolved.isRoot } }
+                ?: root()
 
         // ── /etc/passwd + /etc/group reading (host-side, JVM-pure) ────────
 

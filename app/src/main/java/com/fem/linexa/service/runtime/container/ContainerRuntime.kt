@@ -52,16 +52,15 @@ interface ContainerRuntime {
         rootfsPath: String,
         terminalId: String,
         /**
-         * Issue #1 (2026-09-03): launch the session as the emulated ROOT
-         * account instead of the workspace's normal user. `false` is the
-         * normal `linexa` user session; the explicit root terminal is the
-         * elevation surface for "a specific operation [that] explicitly
-         * requires root privileges" (metadata shortcuts declare it with
-         * `as_root: true`). Deliberately NO default value on the interface:
-         * every caller states which identity it wants (the same
-         * no-silent-default discipline the shell parameter ban enforces —
-         * and it keeps the `$default` bridge out of the API, which
-         * ContainerRuntimeShellOwnershipTest pins).
+         * Root-first (2026-12-23): every interactive terminal launch now uses
+         * the guest root identity (`-0`). The boolean is kept on the interface
+         * for API/source compatibility (callers and tests still declare the
+         * request) and both values resolve to root; the optional normal user
+         * (`linexa`) remains an explicit, non-default identity. Deliberately NO
+         * default value on the interface: every caller states its request —
+         * the same no-silent-default discipline the shell parameter ban
+         * enforces — and it keeps the `$default` bridge out of the API, which
+         * ContainerRuntimeShellOwnershipTest pins.
          */
         asRoot: Boolean
     ): PtySession
@@ -83,6 +82,31 @@ interface ContainerRuntime {
         asRoot: Boolean,
         persistenceRequest: Boolean
     ): PtySession = openTerminal(workspaceId, rootfsPath, terminalId, asRoot)
+
+    /**
+     * Root-first (2026-12-23): explicit OPTIONAL normal-user terminal path
+     * (`linexa` / `--change-id=<uid>:<gid>`). Default terminals never use
+     * this — they resolve to guest root through `openTerminal(..., asRoot)`.
+     * It keeps the existing normal account genuinely available without making
+     * it the default identity.
+     *
+     * The default body preserves test doubles/fakes by delegating to the
+     * existing method; [PRootContainerRuntime] overrides it with the explicit
+     * normal-user launch identity. No default value on [persistenceRequest] to
+     * match the interface's no-hidden-default convention.
+     */
+    suspend fun openNormalUserTerminal(
+        workspaceId: String,
+        rootfsPath: String,
+        terminalId: String,
+        persistenceRequest: Boolean
+    ): PtySession = openTerminal(
+        workspaceId = workspaceId,
+        rootfsPath = rootfsPath,
+        terminalId = terminalId,
+        asRoot = false,
+        persistenceRequest = persistenceRequest
+    )
 
     /** The current session for a workspace's terminal, if one is open. */
     fun getTerminal(workspaceId: String, terminalId: String = DEFAULT_TERMINAL_ID): PtySession?

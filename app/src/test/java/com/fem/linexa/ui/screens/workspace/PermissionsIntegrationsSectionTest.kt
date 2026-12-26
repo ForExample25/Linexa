@@ -298,9 +298,9 @@ class PermissionsIntegrationsSectionTest {
             resolution = resolution(WorkspaceAccessProfile.RECOMMENDED),
             onToggle = { id, enabled -> events += id to enabled }
         )
-        // Toggle-row order (Desktop is excluded): audio, clipboard, ssh,
-        // notifications, storage, gpu. Index 2 is ssh.
-        composeRule.onAllNodes(isToggleable())[2].performScrollTo().performClick()
+        // Toggle-row order (Desktop is excluded): audio, mic, clipboard, ssh,
+        // notifications, open-url, storage, gpu. Index 3 is ssh.
+        composeRule.onAllNodes(isToggleable())[3].performScrollTo().performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("ssh" to true), events)
     }

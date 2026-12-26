@@ -19,11 +19,11 @@ import org.mockito.Mockito
 /**
  * 2026-11-13 — the application-side authority for the Workspace home.
  *
- * The File Manager used to show `/root` because the tile was hardcoded, while
- * the terminal already ran with `HOME=/home/linexa`. [WorkspaceUserHome]
- * resolves the account from the installed image's own `/etc/passwd`, so the
- * UI follows the same facts as the session — and root workspaces follow
- * root's record instead.
+ * 2026-12-23 root-first: the File Manager still follows the identity resolved
+ * from the workspace's declared environment and real `/etc/passwd`. New
+ * root-declared workspaces resolve `/root`; workspaces whose metadata still
+ * declares `linexa` resolve `/home/linexa` (available as the explicit optional
+ * normal-user shell). The session launch itself is unconditionally root-first.
  */
 class WorkspaceUserHomeTest {
 
@@ -110,13 +110,14 @@ class WorkspaceUserHomeTest {
     }
 
     @Test
-    fun `missing metadata degrades to the documented defaults`() {
+    fun `missing metadata degrades to the root-first defaults`() {
         val rootfs = rootfs("root:x:0:0:root:/root:/bin/bash\n")
         val homes = service(null, rootfs).resolveBlocking("ws")
 
-        assertEquals("linexa", homes.userName)
-        assertEquals("/home/linexa", homes.userHome)
+        assertEquals("root", homes.userName)
+        assertEquals("/root", homes.userHome)
         assertEquals("/root", homes.rootHome)
+        assertTrue(homes.isRootIdentity)
     }
 
     @Test

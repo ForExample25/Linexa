@@ -237,13 +237,17 @@ class GuestRootfsInitializerUserTest {
     }
 
     @Test
-    fun `root preference keeps the root identity`() {
+    fun `root preference keeps the root identity and still provisions linexa`() {
         val rootfs = rootfs()
         val identity = initializer.ensureGuestUser(rootfs, "ws", "root", "/root")
         assertTrue(identity.isRoot)
         assertEquals(0, identity.uid)
-        // Nothing was appended.
-        assertEquals(1, File(rootfs, "etc/passwd").readText().lines().count { it.contains(":") && it.isNotBlank() } - 1 + 1)
+        val passwd = File(rootfs, "etc/passwd").readText()
+        assertTrue("root entry stays", passwd.contains("root:x:0:0:root:/root:/bin/bash"))
+        assertTrue(
+            "the optional linexa account is still provisioned",
+            passwd.contains("linexa:x:1000:1000:Linexa User:/home/linexa:/bin/bash")
+        )
     }
 
     @Test

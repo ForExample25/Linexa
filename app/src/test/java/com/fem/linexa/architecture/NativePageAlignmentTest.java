@@ -17,17 +17,17 @@ import org.junit.Test;
  * Every arm64 library in the source tree must load on a 16 KiB-page kernel
  * (LIN-AUD-005). 32-bit ABIs have no 16 KiB requirement.
  *
- * <p>{@code libtermux.so} is a known exception: it is upstream's 4 KiB-aligned
- * prebuilt and needs an NDK rebuild
- * ({@code terminal-emulator/scripts/rebuild-libtermux.sh}). The list is exact,
- * so this test also fails once it is rebuilt: remove the entry then.
+ * <p>Previously {@code libtermux.so} was excepted because the upstream prebuilt
+ * was 4 KiB-aligned; it is now rebuilt with 16 KiB alignment by
+ * {@code terminal-emulator/scripts/rebuild-libtermux.sh}, so no exceptions
+ * remain.
  */
 public class NativePageAlignmentTest {
 
-    private static final List<String> KNOWN_MISALIGNED = Collections.singletonList("libtermux.so");
+    private static final List<String> KNOWN_MISALIGNED = Collections.emptyList();
 
     @Test
-    public void everyArm64LibraryIs16KiBAlignedExceptTheRecordedOne() throws IOException {
+    public void everyArm64LibraryIs16KiBAligned() throws IOException {
         List<String> misaligned = new ArrayList<>();
         int checked = 0;
         for (String directory : new String[] {

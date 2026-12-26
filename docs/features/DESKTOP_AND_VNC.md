@@ -125,6 +125,30 @@ Both backends stop daemons by their own `(workspace, name)` key. No
 host-global `pkill` is used, because PRoot does not isolate PIDs between
 workspaces.
 
+### 4.3 Selection and fallback rules
+
+- **Run mode first.** `DesktopRunMode` (`vnc` default, `webview`) is chosen in
+  the Desktop settings. The backend selector only applies to the VNC run mode;
+  WebView mode has no X server and no desktop session.
+- **User-selectable backend.** The Desktop settings panel renders one chip per
+  `GuiBackend` entry (X11, VNC) and persists the choice in
+  `feature.desktop.backend`; unknown or absent values fail open to X11.
+- **Provider detection is feature-based, not device-based.** Inside the X11
+  backend, `X11Provider.TERMUX_X11` is selected only when both the external
+  `com.termux.x11` app has a launch intent **and** the guest helper probe
+  (`command -v termux-x11`) printed a non-empty path. Otherwise the Xvnc
+  provider is selected. The decision and display number are written to the
+  workspace trace. No code in the desktop stack branches on `Build.MODEL`,
+  manufacturer, SoC, or GPU name.
+- **Failure is explicit.** Any failed X11 start (helper, socket readiness,
+  session, or exception) sets `DesktopUiState.X11Failed` with a reason. The
+  Desktop screen offers a visible *Use VNC* fallback that calls
+  `startDesktop(workspaceId, GuiBackend.VNC)`; Linexa never switches backends
+  silently. Cleanup only stops daemons the failed attempt actually launched.
+- **VNC stays independent.** Choosing VNC, or accepting the fallback, runs the
+  direct `startVncDesktop` path (Xvnc daemon → RFB port poll → session). It
+  does not depend on the Termux:X11 app or helper.
+
 ---
 
 ## 5. Presets
@@ -202,6 +226,35 @@ uploading a superset of changed pixels is safe, uploading a subset is not.
 No cursor pseudo-encoding is negotiated. The remote cursor is part of the
 framebuffer, so cursor latency follows frame latency. A relative-cursor input
 mode exists for pointer capture in the viewer.
+
+### 6.1 Measured render-path evidence (host JVM, 2026-12-26)
+
+`VncPerformanceHarnessTest` measures the production pure-JVM client pieces
+(`VncPixels` Raw decode, `VncZrle` decode and zlib envelope, `VncDirtyRegion`,
+`VncRenderStats`) after a shared warm-up and writes
+`build/reports/vnc-performance-harness.txt`. Recorded on aarch64 Termux,
+OpenJDK 17.0.21.1, 4 CPUs (1280×720 frames unless stated):
+
+- Raw decode: 0.815 ms/frame (1131.29 Mpix/s, 3.69 MB wire).
+- ZRLE solid: 0.339 ms decode / 0.367 ms inflate+decode; ZRLE raw tiles:
+  2.151 ms decode / 5.477 ms inflate+decode — the raw-tile inflate cost is the
+  measured reason ZRLE stays opt-in.
+- Dirty regions at 1920×1080: acknowledging every 64×64 window uploads
+  0.198% of the frame on average (1.37 µs bookkeeping per update); a one-frame
+  lag averages 0.235% with max union 0.24%; a 10-update burst collapsed by a
+  late acknowledgement leaves pending=0 and the next publish is still a single
+  64×64 window.
+- `VncRenderStats` at a fake 60 Hz over 2 s: 60.000 updates/s, mean interval
+  16.667 ms, uploaded fraction 0.198%, full-frame rate 0.00, 115 released /
+  5 no-op acknowledgements.
+
+This is **host-JVM** evidence for decode/bookkeeping only. Bitmap upload, ART
+JIT, the guest Xvnc, and end-to-end device frame rate were **NOT TESTED**;
+the Lab-device runs exercised VNC connect/decode and a live guest Xvnc on
+Android 17, but recorded no end-to-end frame-rate measurement. See also
+[`../engineering/PERFORMANCE.md`](../engineering/PERFORMANCE.md) §8.1 and
+[`../engineering/DEVICE_COMPATIBILITY.md`](../engineering/DEVICE_COMPATIBILITY.md).
+The harness asserts correctness, never a timing threshold.
 
 ---
 
@@ -298,18 +351,33 @@ in section 6.
 - **WebView content is user-supplied.** The app restricts the origin and
   disables file access, but the guest web server's own authentication and
   behavior are outside Linexa's control.
-- **Device verification of XFCE/VNC teardown is pending.** The validation
-  device had no `Xvnc`, `xfce4-session`, `sshd` or `tmux` binary in any rootfs
-  and no network, so the `stopAllDaemons`/`killTmuxServer` path could not be
-  exercised. Close/Stop without a desktop was verified on device (zero owned
-  processes and zero zombies). To close this gap, install the desktop packages
-  in the target rootfs, start the desktop, stop the workspace, and check
-  `ps`/`/proc` for `Xvnc`/`xfce`/`sshd`.
-- **Desktop optimization behavior is JVM/source-verified only.** Smooth
+- **Device verification of XFCE/VNC is partial (2026-12-24–26).** On Xiaomi
+  `2412DPC0AG` (Android 17), with Xvnc + XFCE installed in disposable Ubuntu
+  22.04 workspaces, the production auth gate, start, VNC connect, host ↔ guest
+  clipboard (completed 2026-12-25), xterm keyboard input, reconnect, resume, a
+  second full start/VNC/stop cycle, and final daemon/port/display cleanup
+  passed across the runs. The 2026-12-26 run recorded auth-gate refusal in
+  946 ms, start in 1,178 ms (720p, port 5901, display `:1`), VNC connect in
+  53 ms, and a frame at generation 3 after 7,684 ms with
+  `painted_initially=false`, `distinct_sampled=2` and
+  `non_black_sampled=1/20035` (the harness threshold only; visible desktop
+  painting was not robustly demonstrated). It then reported
+  `desktop_clipboard_focus isForeground=false windowFocused=false` after
+  clipboard reconcile and did not complete the remaining clipboard/input/
+  reconnect/resume steps before the 600 s timeout; `desktop-stop` still passed
+  in 606 ms with clean port/display/X11 state. Remaining gaps and failures: the
+  2026-12-25 initial inspected frame stayed uniformly black
+  (`non_black_sampled=0/20035`), Ubuntu `xev` pointer press did not register on
+  2026-12-25 (pointer passed on an earlier workspace run), and loopback bind
+  proof stayed `Unverified` because Android 17 denies guest `ss` netlink and
+  `/proc/net/tcp` access (`raw_bytes=63` on 2026-12-26).
+- **Desktop optimization behavior is mostly JVM/source-verified.** Smooth
   scaling, RGB565, background pause/resume, the first-run XFCE compositor
   guard, lightweight APT preset installs, and the serialized writer lane have
-  JVM/source tests but no live-device XFCE/Xvnc/apt validation and no recorded
-  `VncRenderStats` or timing measurements.
+  JVM/source tests; the live Ubuntu+XFCE runs exercised real install/start/stop
+  and VNC, while device frame-rate/performance measurement and visual
+  smooth-scaling/RGB565 confirmation remain unmeasured (`VncRenderStats`
+  measurements are host-JVM only).
 - **Deferred desktop optimizations.** Removing `PROOT_NO_SECCOMP=1` for
   privileged launches requires on-device measurement and a reproducer;
   Baseline Profiles are blocked by dependency-verification metadata and the

@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0"><img src="https://img.shields.io/badge/release-0.3.0-2AD178?style=flat-square" alt="Release 0.3.0"></a>
   <img src="https://img.shields.io/badge/Android-9%2B-3DDC84?style=flat-square&logo=android&logoColor=white" alt="Android 9 or newer">
-  <img src="https://img.shields.io/badge/Kotlin-2.1.20-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.1.20">
+  <img src="https://img.shields.io/badge/Kotlin-2.2.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin 2.2.21">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue?style=flat-square" alt="GPL-3.0-only"></a>
 </p>
 
@@ -70,6 +70,22 @@ graphical desktop without root access or a separate Linux device.
   pause while the app is backgrounded, first-run XFCE starts disable
   compositing only when unset, and APT desktop presets install a lighter
   explicit package set. All defaults remain unchanged.
+- **Root-first terminal** — every new terminal, restored session, shortcut,
+  and app launch now starts as guest root inside PRoot (`proot -0`,
+  `HOME=/root`, cwd `/root`) with no manual Root Shell step. The preserved
+  `linexa` account stays available through the explicit **Normal user shell**
+  action in Recent Sessions.
+- **Microphone bridge (opt-in)** — a per-workspace `mic` feature with an
+  explicit Android `RECORD_AUDIO` permission flow captures on demand through a
+  guest FIFO only while a guest program is reading it, and records nothing on
+  the host.
+- **GPU capability bridge (gated)** — a per-workspace `gpu` feature is wired
+  through capability policy and reports `UNAVAILABLE` while VirGL host
+  binaries are not bundled, leaving guests on software rendering.
+- **Toolchain and 16 KiB native alignment** — Gradle 8.14.9, AGP 8.13.2,
+  Kotlin 2.2.21, compileSdk/targetSdk 36, build-tools 36.0.0 and NDK
+  28.2.13676358; all bundled arm64 ELF segments and `libtermux.so` are built
+  with 16 KiB alignment, and release checks use `zipalign -P 16`.
 
 ### Features
 
@@ -149,7 +165,8 @@ graphical desktop without root access or a separate Linux device.
 native binaries for `arm64-v8a` and `armeabi-v7a`; `arm64-v8a` is the tested and
 supported runtime architecture. `armeabi-v7a` binaries are included but remain
 unverified on hardware. x86_64 devices and emulators are not supported because
-no x86_64 PRoot binary is bundled. Plan for about 16 MB for the APK plus
+no x86_64 PRoot binary is bundled. All bundled arm64 ELF segments and
+`libtermux.so` are 16 KiB-page aligned. Plan for about 16 MB for the APK plus
 several gigabytes for workspaces, depending on the distribution.
 
 This build is signed with the same project key as `0.1.0-beta` and `0.2.0`.
@@ -172,25 +189,41 @@ the Android app itself runs with ordinary app permissions.
   deferred.
 - **Architecture scope.** Only `arm64-v8a` is tested; `armeabi-v7a` packaging is
   present but unverified. No x86_64 runtime exists.
-- **Native library alignment.** The bundled `libtermux.so` is not yet 16 KB
-  page-aligned; very recent devices that require 16 KB-aligned native
-  libraries may be affected. Rebuilding it is planned for 0.3.x.
+- **16 KiB coverage.** All bundled arm64 ELF segments and `libtermux.so` are
+  built with `p_align >= 0x4000` and release checks use `zipalign -P 16`, but no
+  physical 16 KiB-page device was available for runtime validation.
 - **Desktop support varies by guest.** VNC requires an X server and `Xvnc` in
   the guest; loopback-only binding and post-start verification depend on the
-  installed Xvnc version and guest networking tools.
-- **Desktop optimization validation.** Smooth mode, RGB565, background pause,
+  installed Xvnc version and guest networking tools. Many minimal guests lack
+  `ss`/`netstat`, so bind proof reports `Unverified` (fail-closed).
+- **Desktop validation is partial.** On the Android 17 test device, Ubuntu +
+  XFCE auth-gate, start, VNC connect/decode, clipboard (completed on
+  2026-12-25), keyboard input, reconnect, resume, a second cycle and cleanup
+  were exercised, but visible desktop painting was not robustly demonstrated
+  (the 2026-12-25 frame stayed uniformly black; the 2026-12-26 frame had one
+  non-black sample out of 20,035 with `painted_initially=false`), Ubuntu `xev`
+  pointer press did not register on 2026-12-25, and bind proof stayed
+  `Unverified`. The 2026-12-26 run lost foreground focus after clipboard
+  reconcile and did not complete the remaining clipboard/input/reconnect/resume
+  steps before timeout; `desktop-stop` still passed cleanly. Device frame-rate
+  measurements were not recorded. Smooth scaling, RGB565, background pause,
   the first-run XFCE compositor guard, lightweight APT presets and the
-  serialized VNC writer are source/JVM-verified only and need live XFCE/Xvnc/apt
-  checks; no new desktop performance measurements were recorded. Removing
+  serialized VNC writer are covered by source/JVM tests. Removing
   `PROOT_NO_SECCOMP=1`, Baseline Profiles, VirGL (required native libraries are
   not bundled) and `-rfbunixpath` are deferred to 0.3.x.
+- **GPU acceleration, audio playback and microphone.** VirGL acceleration is
+  not bundled (the optional `gpu` bridge reports `UNAVAILABLE` and real GPU
+  acceleration was not tested on device). Microphone capture is opt-in per
+  workspace, requires the Android `RECORD_AUDIO` grant, and records only while
+  a guest program reads the capture FIFO; on device, permission denial and
+  granted capture passed, and the debug audio harness confirmed the playback
+  sink, ALSA routing and guest FIFO write. Audible sound from the device
+  speaker was not acoustically verified, and the real Android permission
+  dialog, PulseAudio routing and other Android versions were not tested.
 - **Download verification gaps.** Some catalog entries still download without a
   pinned digest, and RootFS downloads from some upstream mirrors rely on the
   upstream transport/checksum source rather than an app-side pinned digest.
   The catalog install policy reports these findings.
-- **Package-manager partial upgrades.** Some provisioning flows still run
-  `pacman -Sy <package>` rather than a full system upgrade, which can leave
-  partially upgraded Arch guests.
 - **Translation review.** Arabic, German, French, Spanish, Portuguese and
   Japanese are machine-assisted drafts reviewed for terminology and format, not
   yet by native speakers. Persian, Chinese, Hindi and Russian had earlier
@@ -199,8 +232,16 @@ the Android app itself runs with ordinary app permissions.
 - **Shared-storage sync is not implemented.** SAF folder grant records exist,
   but guests do not yet receive a synchronized mirror of a selected folder.
 - **Device coverage is incomplete.** Release verification covers one arm64
-  Android 17 device (API 37) and JVM/CI tests; Android 9–16, 32-bit devices and
-  a full desktop/SSH teardown matrix still need device acceptance.
+  Android 17 device (API 37, 4 KiB pages) plus JVM/CI tests; Android 9–16,
+  32-bit `armeabi-v7a` hardware, real 16 KiB-page hardware, and a full
+  desktop/SSH teardown matrix still need device acceptance. Ten of thirteen WPL
+  lifecycle scenarios passed; the long-idle scenarios were contaminated by
+  device UI touches and OS background freezing and are recorded as blocked, not
+  passes. Two UI smoke tests (navigation and settings) fail on API 37 inside
+  `espresso-core 3.6.1` (`InputManager.getInstance` reflection), a
+  test-framework incompatibility rather than an app crash. The production
+  release APK was verified statically and was not installed over the existing
+  production package.
 
 See [`docs/engineering/TROUBLESHOOTING.md`](./docs/engineering/TROUBLESHOOTING.md),
 [`docs/engineering/DEVICE_COMPATIBILITY.md`](./docs/engineering/DEVICE_COMPATIBILITY.md),
@@ -209,8 +250,9 @@ for details and follow-up work.
 
 ### Build from source
 
-The Gradle wrapper is committed. You need JDK 17, Android SDK platform 34, and
-build-tools 34.0.0.
+The Gradle wrapper is committed. You need JDK 17, Android SDK platform 36,
+build-tools 36.0.0, and NDK 28.2.13676358. Offline hosts can add `--offline` to
+the Gradle commands.
 
 ```bash
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
@@ -314,6 +356,10 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
 - **یکپارچه‌سازی امن‌تر مهمان** — پل بررسی‌شده `open-url` (فقط http/https، صف محدود و محدودیت نرخ برای هر فضای کاری)، نمایه‌های اجرای هر برنامه با مقدارهای محیطی رمزگذاری‌شده و سیاست فرمان‌های نصب فهرست.
 - **بهبود پایداری و کار پس‌زمینه** — بررسی مطمئن‌تر به‌روزرسانی پیش از نصب، کاهش نوشتن و نمونه‌برداری پس‌زمینه، اصلاح تشخیص بسته‌های Alpine و سخت‌گیری بیشتر در پایان‌دادن فضای کاری و اعتبارسنجی آرشیو.
 - **حالت روان میزکار و بهبودهای VNC** — مقیاس یکنواخت میزکار VNC روی ۱۰۰٪، ۷۵٪ یا ۶۷٪ (با حفظ نسبت ابعاد و DPI) و امکان استفاده از فریم‌های ۱۶بیتی RGB565؛ نوشتن ورودی‌ها سریال‌شده، ارسال مستقیم فریم‌ها به سطح، بازاستفاده از بافرهای Raw، توقف درخواست‌های به‌روزرسانی در پس‌زمینه بدون قطع اتصال، غیرفعال‌سازی ترکیب‌گر XFCE فقط در اجرای اول در صورت نبود تنظیم کاربر و نصب سبک‌تر پیش‌تنظیم‌های APT با فهرست صریح بسته‌ها. پیش‌فرض‌ها تغییری نکرده‌اند.
+- **ترمینال با هویت ریشه پیش‌فرض** — هر ترمینال تازه، نشست بازیابی‌شده، میان‌بر و اجرای برنامه اکنون به‌صورت کاربر ریشه مهمان در PRoot (`proot -0`، `HOME=/root`، پوشه جاری `/root`) آغاز می‌شود و به گام دستی Root Shell نیاز ندارد. حساب حفظ‌شده `linexa` از مسیر صریح **Normal user shell** در نشست‌های اخیر در دسترس می‌ماند.
+- **پل میکروفون (اختیاری)** — قابلیت `mic` برای هر فضای کاری با جریان مجوز صریح `RECORD_AUDIO`؛ ضبط فقط بر اساس تقاضا و تا زمانی که برنامه مهمان در حال خواندن FIFO باشد انجام می‌شود و چیزی روی میزبان ذخیره نمی‌شود.
+- **پل قابلیت GPU (کنترل‌شده)** — قابلیت `gpu` برای هر فضای کاری از سیاست قابلیت‌ها عبور می‌کند و تا زمانی که کتابخانه‌های میزبان VirGL همراه نشده‌اند `UNAVAILABLE` گزارش می‌دهد؛ مهمان‌ها با رندر نرم‌افزاری کار می‌کنند.
+- **ابزار ساخت و هم‌ترازی ۱۶ کیلوبایتی بومی** — Gradle 8.14.9، AGP 8.13.2، Kotlin 2.2.21، compileSdk/targetSdk 36، build-tools 36.0.0 و NDK 28.2.13676358؛ همه بخش‌های ELF بومی arm64 و `libtermux.so` با هم‌ترازی ۱۶ کیلوبایت ساخته شده‌اند و بررسی انتشار از `zipalign -P 16` استفاده می‌کند.
 
 </div>
 
@@ -392,7 +438,7 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
 
 ۴. Linexa را اجرا کنید. در نصب تازه، معرفی نخستین اجرا راه‌اندازی راهنما یا ورود دستی RootFS را پیشنهاد می‌دهد؛ سپس **Add a Workspace** را بزنید.
 
-**پیش‌نیازها:** اندروید ۹ (API 28) یا جدیدتر. APK همگانی کتابخانه‌های بومی را برای `arm64-v8a` و `armeabi-v7a` دارد؛ `arm64-v8a` معماری آزموده‌شده و پشتیبانی‌شده است. کتابخانه‌های `armeabi-v7a` همراه بسته‌اند اما روی دستگاه واقعی تأیید نشده‌اند. دستگاه‌ها و شبیه‌سازهای x86_64 پشتیبانی نمی‌شوند چون PRoot برای x86_64 همراه نیست. حدود ۱۶ مگابایت برای APK و چند گیگابایت برای فضاهای کاری (بسته به توزیع) در نظر بگیرید.
+**پیش‌نیازها:** اندروید ۹ (API 28) یا جدیدتر. APK همگانی کتابخانه‌های بومی را برای `arm64-v8a` و `armeabi-v7a` دارد؛ `arm64-v8a` معماری آزموده‌شده و پشتیبانی‌شده است. کتابخانه‌های `armeabi-v7a` همراه بسته‌اند اما روی دستگاه واقعی تأیید نشده‌اند. دستگاه‌ها و شبیه‌سازهای x86_64 پشتیبانی نمی‌شوند چون PRoot برای x86_64 همراه نیست. همه بخش‌های ELF بومی arm64 و `libtermux.so` برای صفحه‌های ۱۶ کیلوبایتی هم‌تراز شده‌اند. حدود ۱۶ مگابایت برای APK و چند گیگابایت برای فضاهای کاری (بسته به توزیع) در نظر بگیرید.
 
 این نسخه با همان کلید پروژه برای `0.1.0-beta` و `0.2.0` امضا شده و `versionCode` آن (۱۰۰۳) از نسخه ۰.۲.۰ (۱۰۰۲) بزرگ‌تر است؛ بنابراین به‌صورت به‌روزرسانی درجا نصب می‌شود و فضاهای کاری موجود حفظ می‌شوند. پیش از به‌روزرسانی‌های مهم از داده‌های مهم فضای کاری نسخه پشتیبان بگیرید.
 
@@ -403,14 +449,14 @@ Linexa به روت نیاز ندارد. PRoot یک محیط مهمان در فض
 - **PRoot جعبه شنی نیست.** فرایندهای مهمان با UID برنامه اندروید اجرا می‌شوند و جداسازی آن‌ها ترجمه مسیر است، نه namespace یا cgroup کرنل.
 - **بازیابی پس از مرگ برنامه هنوز نیست.** فرایند تازه برنامه وضعیت حل‌نشده را فهرست و فضاهای علامت‌خورده را ایزوله می‌کند، اما به فرایندهای مهمان زنده سیگنال نمی‌دهد و دوباره متصل نمی‌شود. بازیابی مالکیت پایدار به نسخه ۰.۳.x موکول شده است.
 - **دامنه معماری.** فقط `arm64-v8a` آزموده شده است؛ بسته‌بندی `armeabi-v7a` وجود دارد اما تأیید نشده است و runtime برای x86_64 وجود ندارد.
-- **هم‌ترازی کتابخانه بومی.** `libtermux.so` همراه هنوز برای صفحه‌های ۱۶ کیلوبایتی هم‌تراز نشده است؛ دستگاه‌های بسیار جدیدی که کتابخانه‌های بومی ۱۶ کیلوبایتی را الزام می‌کنند ممکن است تحت تأثیر قرار بگیرند. بازسازی آن برای ۰.۳.x برنامه‌ریزی شده است.
-- **پشتیبانی میزکار به مهمان وابسته است.** VNC به سرور X و `Xvnc` در مهمان نیاز دارد؛ اتصال فقط به loopback و بررسی پس از شروع به نسخه Xvnc و ابزارهای شبکه مهمان وابسته است.
-- **اعتبارسنجی میزکار و بهینه‌سازی‌های موکول‌شده.** حالت روان، RGB565، توقف در پس‌زمینه، ترکیب‌گر XFCE، پیش‌تنظیم‌های سبک APT و نویسندهٔ سریال VNC فقط با بررسی کد/JVM تأیید شده‌اند و نیازمند آزمایش زنده روی دستگاه‌اند؛ اندازه‌گیری کارایی VNC ثبت نشده است. حذف `PROOT_NO_SECCOMP=1`، Baseline Profile، VirGL (کتابخانه‌های بومی لازم همراه نیستند) و `-rfbunixpath` به ۰.۳.x موکول شده‌اند.
+- **پوشش ۱۶ کیلوبایت.** همه بخش‌های ELF بومی arm64 و `libtermux.so` با `p_align >= 0x4000` ساخته شده‌اند و بررسی انتشار از `zipalign -P 16` استفاده می‌کند، اما هیچ دستگاه فیزیکی با صفحه‌های ۱۶ کیلوبایتی برای اعتبارسنجی زمان اجرا در دسترس نبود.
+- **پشتیبانی میزکار به مهمان وابسته است.** VNC به سرور X و `Xvnc` در مهمان نیاز دارد؛ اتصال فقط به loopback و بررسی پس از شروع به نسخه Xvnc و ابزارهای شبکه مهمان وابسته است. بسیاری از مهمان‌های کمینه `ss`/`netstat` ندارند و بررسی اتصال `Unverified` (fail-closed) گزارش می‌شود.
+- **اعتبارسنجی میزکار جزئی است.** روی دستگاه آزمایشی اندروید ۱۷، دروازهٔ احراز هویت Ubuntu + XFCE، شروع، اتصال/رمزگشایی VNC، کلیپ‌بورد (تکمیل‌شده در ۲۰۲۶-۱۲-۲۵)، ورودی صفحه‌کلید، اتصال مجدد، ادامه، چرخهٔ دوم و پاک‌سازی اجرا شد؛ اما نمایش بصری میزکار به‌طور مطمئن اثبات نشد (فریم ۲۰۲۶-۱۲-۲۵ یکنواخت سیاه ماند؛ فریم ۲۰۲۶-۱۲-۲۶ فقط یک نمونهٔ غیرسیاه از ۲۰٬۰۳۵ نمونه با `painted_initially=false` داشت)، رویداد اشاره‌گر `xev` در اوبونتو در ۲۰۲۶-۱۲-۲۵ ثبت نشد و بررسی اتصال `Unverified` ماند. اجرای ۲۰۲۶-۱۲-۲۶ پس از همگام‌سازی کلیپ‌بورد فوکوس پیش‌زمینه را از دست داد و گام‌های باقی‌ماندهٔ کلیپ‌بورد/ورودی/اتصال مجدد/ادامه پیش از timeout کامل نشدند؛ با این حال `desktop-stop` تمیز موفق شد. اندازه‌گیری نرخ فریم دستگاه ثبت نشد. حالت روان، RGB565، توقف در پس‌زمینه، ترکیب‌گر XFCE، پیش‌تنظیم‌های سبک APT و نویسندهٔ سریال VNC با آزمون‌های کد/JVM پوشش داده شده‌اند. حذف `PROOT_NO_SECCOMP=1`، Baseline Profile، VirGL (کتابخانه‌های بومی لازم همراه نیستند) و `-rfbunixpath` به ۰.۳.x موکول شده‌اند.
+- **شتاب GPU، پخش صدا و میکروفون.** شتاب VirGL همراه نیست (پل اختیاری `gpu` مقدار `UNAVAILABLE` می‌دهد و شتاب واقعی GPU روی دستگاه آزمایش نشد). ضبط میکروفون برای هر فضای کاری اختیاری است، به مجوز اندروید `RECORD_AUDIO` نیاز دارد و فقط زمانی که برنامه مهمان FIFO ضبط را می‌خواند انجام می‌شود؛ روی دستگاه، رد مجوز و ضبط با مجوز موفق بودند و harness صوتی اشکال‌زدایی، بازشدن sink پخش، مسیر ALSA و نوشتن FIFO توسط مهمان را تأیید کرد. شنیدن صدای واقعی از بلندگوی دستگاه به‌صورت آکوستیک بررسی نشد و دیالوگ واقعی مجوز اندروید، مسیر PulseAudio و سایر نسخه‌های اندروید آزمایش نشدند.
 - **شکاف‌های بررسی دانلود.** برخی ورودی‌های فهرست هنوز بدون digest ثابت دانلود می‌شوند و دانلود RootFS از برخی آینه‌های بالادستی به انتقال/منبع checksum بالادست تکیه دارد. سیاست نصب فهرست این موارد را گزارش می‌کند.
-- **به‌روزرسانی ناقص بسته‌ها.** برخی جریان‌های آماده‌سازی هنوز `pacman -Sy <package>` اجرا می‌کنند نه به‌روزرسانی کامل سیستم؛ این می‌تواند مهمان Arch را نیمه‌به‌روز بگذارد.
 - **بازبینی ترجمه‌ها.** عربی، آلمانی، فرانسوی، اسپانیایی، پرتغالی و ژاپنی پیش‌نویس‌های ماشینی بازبینی‌شده از نظر اصطلاحات و قالب هستند، نه بازبینی گویشور بومی؛ فارسی، چینی، هندی و روسی بازبینی پیشین داشته‌اند اما بازبینی کامل بومی و بررسی نمایش روی دستگاه هنوز مانده است.
 - **همگام‌سازی حافظه مشترک پیاده‌سازی نشده است.** رکوردهای مجوز پوشه SAF وجود دارند اما مهمان‌ها هنوز نسخه همگام‌شده‌ای از پوشه انتخاب‌شده دریافت نمی‌کنند.
-- **پوشش دستگاه ناقص است.** تأیید نسخه شامل یک دستگاه arm64 با اندروید ۱۷ (API 37) و آزمون‌های JVM/CI است؛ اندروید ۹ تا ۱۶، دستگاه‌های ۳۲بیتی و ماتریس کامل پایان‌دادن میزکار/SSH هنوز به تأیید دستگاهی نیاز دارند.
+- **پوشش دستگاه ناقص است.** تأیید نسخه شامل یک دستگاه arm64 با اندروید ۱۷ (API 37، صفحه‌های ۴ کیلوبایتی) و آزمون‌های JVM/CI است؛ اندروید ۹ تا ۱۶، دستگاه ۳۲بیتی `armeabi-v7a`، سخت‌افزار واقعی ۱۶ کیلوبایتی و ماتریس کامل پایان‌دادن میزکار/SSH هنوز به تأیید دستگاهی نیاز دارند. ده از سیزده سناریوی چرخهٔ عمر WPL موفق شدند؛ سناریوهای طولانی idle به‌دلیل لمس‌های رابط کاربری دستگاه و freeze شدن برنامه در پس‌زمینه آلوده شدند و به‌عنوان مسدود ثبت شدند، نه موفق. آزمون‌های `RuntimeDeviceTest`، `InstallProbeThrottleAuditTest` و `TerminalLatencyAuditTest` پس از اصلاح‌های فقط-آزمونی harness موفق شدند. دو آزمون smoke رابط کاربری (ناوبری و تنظیمات) روی API 37 در `espresso-core 3.6.1` (`InputManager.getInstance`) شکست می‌خورند که ناسازگاری چارچوب آزمون است، نه کرش برنامه. APK انتشار تولیدی به‌صورت ایستا بررسی شد و روی بسته تولیدی موجود نصب نشد.
 
 جزئیات و کارهای بعدی در
 [`docs/engineering/TROUBLESHOOTING.md`](./docs/engineering/TROUBLESHOOTING.md)،
@@ -420,8 +466,9 @@ Linexa به روت نیاز ندارد. PRoot یک محیط مهمان در فض
 
 ### ساخت از کد منبع
 
-Gradle Wrapper در مخزن قرار دارد. به JDK 17، Android SDK platform 34 و
-build-tools 34.0.0 نیاز دارید.
+Gradle Wrapper در مخزن قرار دارد. به JDK 17، Android SDK platform 36،
+build-tools 36.0.0 و NDK 28.2.13676358 نیاز دارید. میزبان‌های آفلاین می‌توانند
+به فرمان‌های Gradle گزینه `--offline` را اضافه کنند.
 
 ```bash
 printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties

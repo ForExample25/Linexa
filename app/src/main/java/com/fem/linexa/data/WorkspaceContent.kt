@@ -32,6 +32,8 @@ object WorkspaceContent {
      * | Feature | Honored by |
      * |---|---|
      * | `audio` | `WorkspaceAudioSupervisor` |
+     * | `mic` | `WorkspaceMicSupervisor` (Android `AudioRecord` → guest FIFO;
+     *   opt-in off by default, requires `RECORD_AUDIO`) |
      * | `clipboard` | `WorkspaceClipboardSupervisor` |
      * | `ssh` | `WorkspaceFeatureSupervisor.reconcileSsh` |
      * | `notifications` | `WorkspaceNotificationSupervisor` |
@@ -48,11 +50,15 @@ object WorkspaceContent {
      * no desktop environment exists. The card owns both the run-mode choice
      * and each mode's parameters.
      *
-     * `mic`, `gpu`, `usb`, `camera`, and `location` were removed from the v1 UI
-     * per 's own recommendation: they rendered as ordinary working switches
-     * that persisted a Room row **no code ever read**, so flipping one implied
-     * a capability that did not exist. They stay out of this list until a real
-     * mechanism ships; keeps them out of v1 scope. Their drawables are
+     * `gpu`, `usb`, `camera`, and `location` were removed from the v1 UI:
+     * they rendered as ordinary working switches that persisted a Room row
+     * **no code ever read**, so flipping one implied a capability that did not
+     * exist. `gpu` returned once `WorkspaceGpuSupervisor`/VirglHostServer
+     * shipped; `mic` returned once `WorkspaceMicSupervisor` shipped (default
+     * **off**, explicit Android `RECORD_AUDIO` permission and recording only
+     * while a guest reads). `usb`, `camera`, and `location` stay out of this
+     * list until a real mechanism ships; they remain out of v1 scope. Their
+     * drawables are
      * deliberately retained for that future reintroduction.
      *
      * Adding a feature here without a consumer reintroduces exactly the
@@ -68,6 +74,16 @@ object WorkspaceContent {
             descriptionRes = R.string.feature_audio_desc,
             iconRes = R.drawable.ic_haven_audio,
             enabledByDefault = true
+        ),
+        Feature(
+            // Microphone capture (Android AudioRecord → guest FIFO). Off by
+            // default in every profile and requires the runtime RECORD_AUDIO
+            // grant before any guest bridge is installed.
+            id = "mic",
+            titleRes = R.string.feature_mic_title,
+            descriptionRes = R.string.feature_mic_desc,
+            iconRes = R.drawable.ic_custom_microphone,
+            enabledByDefault = false
         ),
         Feature(
             id = "clipboard",

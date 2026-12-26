@@ -57,12 +57,13 @@ object XvncProvisioner {
      * given package-manager [key] (see [packageManagerKey]), or null for an
      * unsupported key. Includes the package manager's index refresh where
      * required (apt/pacman), so a fresh workspace with stale package lists
-     * still resolves the package.
+     * still resolves the package. Pacman uses `-Syu` rather than `-Sy` so
+     * provisioning never creates an unsupported partial upgrade.
      */
     fun installCommand(packageManagerKey: String): String? = when (packageManagerKey) {
         KEY_APT -> "apt-get update && apt-get install -y tigervnc-standalone-server"
         KEY_APK -> "apk add --no-cache tigervnc-server"
-        KEY_PACMAN -> "pacman -Sy --noconfirm tigervnc"
+        KEY_PACMAN -> "pacman -Syu --noconfirm tigervnc"
         KEY_DNF -> "dnf install -y tigervnc-server"
         KEY_ZYPPER -> "zypper --non-interactive install -y tigervnc"
         else -> null

@@ -2,7 +2,8 @@
 
 Linexa builds with the committed Gradle wrapper and a standard Android
 toolchain. Public contributors should use Android Studio or a command-line
-Android SDK with JDK 17, Android SDK platform 34, and build-tools 34.0.0.
+Android SDK with JDK 17, Android SDK platform 36, build-tools 36.0.0, and
+NDK 28.2.13676358.
 
 - Keep the Gradle wrapper and all AGP/Kotlin/SDK version settings unchanged
   for feature work.

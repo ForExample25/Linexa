@@ -69,7 +69,7 @@ boundary. The app does not claim otherwise.
 | SAF folder grants | Records only | Typed grants, persisted read+write permission, ancestry/overlap checks and grant lifecycle exist; no mirror, sync, PRoot bind or picker UI is wired yet |
 | Guest network exposure | Advisory | Host network stack; no guest firewall by default |
 | Workspace-to-workspace isolation | Advisory | PRoot path translation, same UID |
-| Root-emulated commands | Profile-gated (workspace trust) | `WorkspaceAccessPolicy.rootEmulationAllowed`; separate `-0` PRoot process, no host privilege |
+| Root-emulated sessions | Workspace trust (default terminal in every profile) | `WorkspaceAccessPolicy.rootEmulationAllowed`; separate `-0` PRoot process, no host privilege. Profiles still gate integrations and custom bind mounts |
 | Custom launch mounts (`config.yaml` binds) | Enforced in argv (not a kernel boundary) | `WorkspaceLaunchPolicy` + `BindPathPolicy`: canonical allowlist, denied roots, symlink escape, typed diagnostic |
 | Catalog install commands | Advisory (warning) / enforced in strict validation | `InstallCommandPolicy`: pipe-to-interpreter requires a pinned URL + digest; strict mode skips/rejects the offending catalog entry |
 | SELinux execution of bundled binaries | Enforced | `nativeLibraryDir` is executable under the app's SELinux label |
@@ -84,10 +84,18 @@ silently migrated.
 
 | Profile | Starting defaults |
 |---|---|
-| `Restricted` | All toggle-backed integrations off; root emulation and custom bind mounts denied |
-| `Recommended` (default for new installs) | Clipboard, notifications, audio, shared storage and `open-url` on; SSH and GPU off; root emulation and custom bind mounts denied |
-| `Extended` | Same toggle defaults as Recommended; root-emulated sessions and custom bind mounts allowed (paths still validated) |
-| `Legacy` | Pre-profile workspaces keep their historical feature defaults, root emulation and custom bind mounts; never assigned to a new workspace |
+| `Restricted` | All toggle-backed integrations off; custom bind mounts denied |
+| `Recommended` (default for new installs) | Clipboard, notifications, audio, shared storage and `open-url` on; SSH, GPU and microphone off; custom bind mounts denied |
+| `Extended` | Same toggle defaults as Recommended; custom bind mounts allowed (paths still validated) |
+| `Legacy` | Pre-profile workspaces keep their historical feature defaults and custom bind mounts; never assigned to a new workspace |
+
+Root-first terminal policy (2026-12-23): every newly created interactive
+terminal launches as guest root inside PRoot (`proot -0`, `HOME=/root`, cwd
+`/root`) in **every** profile. This is emulated guest UID 0, not Android root:
+it adds no host privilege or Android permission. The `linexa` normal-user
+account remains available only through the explicit Normal user shell action.
+Profiles still gate the optional integrations, custom bind mounts and the
+remaining capabilities listed below.
 
 The profile is a default layer. For toggle-backed capabilities the explicit
 per-workspace `featureToggles` value is the user's decision and wins over the
@@ -115,22 +123,28 @@ Declared in `AndroidManifest.xml`:
 | `FOREGROUND_SERVICE_SPECIAL_USE` | `RuntimeService` (`workspace-runtime`) and `ImportService` (`rootfs-import`) |
 | `FOREGROUND_SERVICE_DATA_SYNC` | `DownloadService` and download work |
 | `POST_NOTIFICATIONS` | Runtime and download notifications (runtime permission on Android 13+) |
+| `RECORD_AUDIO` | Workspace microphone bridge — requested only when the user enables the opt-in `mic` feature; capture runs only while a guest reader has the FIFO open |
 | `MANAGE_EXTERNAL_STORAGE` | Opt-in all-files access for the file manager on Android 11+ |
 | `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` | Opt-in request to keep long sessions alive |
 | `WAKE_LOCK` | Opt-in partial wake lock with a time limit |
 | `REQUEST_INSTALL_PACKAGES` | In-app update installation through Android's PackageInstaller confirmation |
 
-The app does not request root. `MANAGE_EXTERNAL_STORAGE` is not required for
-normal operation; the SAF file manager works with a user-selected tree. The
+The app does not request Android root. `MANAGE_EXTERNAL_STORAGE` is not required
+for normal operation; the SAF file manager works with a user-selected tree. The
 SAF `DocumentsProvider` is exported with the platform
 `android.permission.MANAGE_DOCUMENTS` permission, so only the system document
-picker can bind to it.
+picker can bind to it. The optional, non-required
+`android.hardware.microphone` feature is also declared so devices without a
+microphone report microphone support as unavailable instead of blocking
+installation.
 
 ### 4.1 Per-capability permission state
 
 **Permissions & Integrations** (inside a workspace's Features tab) distinguishes
-the profile decision from the Android grant. Only `POST_NOTIFICATIONS` has a
-real Android runtime gate:
+the profile decision from the Android grant. Two capabilities have a real
+runtime gate: `POST_NOTIFICATIONS` and `AUDIO_INPUT` (`RECORD_AUDIO`).
+
+For notifications:
 
 - the current state is read with `ContextCompat.checkSelfPermission`; below
   API 33 it is reported as "not required", not as "granted";
@@ -145,9 +159,31 @@ real Android runtime gate:
 - returning from the dialog or from system settings re-resolves the access
   state; no workspace is restarted.
 
-Bluetooth, location, camera, USB and microphone remain `Planned`/`Unsupported`
-rows with no switch and no permission request. Launch diagnostics render
-localized explanations per stable code without exposing raw host paths.
+For the microphone (`mic`, added 2026-12-25):
+
+- the feature is off by default in every profile; the manifest declares
+  `RECORD_AUDIO` and an optional, non-required `android.hardware.microphone`
+  feature (devices without a microphone report the capability as unsupported);
+- `RECORD_AUDIO` is requested only from the explicit mic enable/allow action in
+  the Features tab; entering the workspace or opening the tab never asks;
+- the toggle is persisted only after the grant; the UI distinguishes not
+  granted, denied and permanently denied (settings action) states;
+- `WorkspaceMicSupervisor.reconcileMic` checks availability before any guest
+  change: without the grant it reports `PermissionDenied` and runs **no** guest
+  commands and opens **no** `AudioRecord`;
+- recording is on-demand: the host capture pump opens the FIFO writer first,
+  and `AudioRecord` starts only when a guest program opens the FIFO reader; it
+  stops and is released when that reader closes, the toggle is turned off, or
+  the session stops. Nothing is recorded or persisted on the host;
+- revoking the grant while running is handled gracefully (state flips to
+  permission denied / capture fails and the guest sees EOF instead of hanging).
+
+No other manifest permission was added for the microphone work. Bluetooth,
+location, camera and USB remain `Planned`/`Unsupported` rows with no switch
+and no permission request. Launch diagnostics render localized explanations per
+stable code without exposing raw host paths. See
+[`AUDIO_AND_MICROPHONE.md`](./AUDIO_AND_MICROPHONE.md) for the full capture
+lifecycle.
 
 ### 4.2 URL opening bridge (`open-url`)
 
@@ -267,7 +303,9 @@ launcher's control.
 - **asRoot is additive.** A profile can request emulated root
   (`openRootTerminal`, the same `-0` PRoot launch as the guest `sudo` bridge),
   but it cannot turn off a catalog entry's `launchAsRoot`. Emulated root grants
-  no Android privileges and remains subject to the workspace profile gate.
+  no Android privileges. Root-first policy makes guest root the default
+  terminal identity in every profile; the profile gate still governs the other
+  capabilities and custom bind mounts.
 - **mode is TERMINAL-only.** `LaunchMode` has one implemented value; an unknown
   stored token falls back to TERMINAL rather than inventing a destination.
 - **Unreadable secret = omitted.** If the Keystore cannot decrypt an env value,
@@ -434,8 +472,10 @@ tracked for 0.3.x (see [`../../CHANGELOG.md`](../../CHANGELOG.md)).
 The guest `sudo` is not a setuid binary. PRoot rejects `setuid(0)` from an
 emulated non-root identity, so `/usr/local/bin/sudo` asks the app through a
 workspace-local mailbox, and `RootExecBridge` runs the command in a separate
-`-0` PRoot one-shot process. The interactive counterpart is **Root shell**
-in the terminal's Recent Sessions menu, a real `-0` PTY.
+`-0` PRoot one-shot process. Under the root-first terminal policy every newly
+created interactive terminal is already guest root; **Root shell** remains an
+explicit `-0` PTY action in Recent Sessions, and **Normal user shell (linexa)**
+explicitly selects the preserved UID-1000 account.
 
 Properties:
 
@@ -446,14 +486,15 @@ Properties:
 - No host privilege, setuid bit, or Android permission is added.
 - A missing bridge or dead heartbeat fails explicitly with exit code 125; there
   is no silent fallback to running the command as the caller.
-- The workspace profile gates both surfaces: `Restricted` and `Recommended`
-  refuse Root Shell launches and do not start the sudo bridge; `Extended` and
-  `Legacy` allow them. A live terminal keeps its launch-time profile until it
-  is closed or the workspace restarts.
+- Under root-first, `WorkspaceAccessPolicy.rootEmulationAllowed` allows guest
+  root in every profile, so the default terminal, Root Shell and the sudo
+  bridge are available in all profiles. This is guest UID 0 inside PRoot only;
+  the profile decision is still enforced at the operation layer and remains
+  independent of Android permissions.
 
 Important caveat: a guest can still attempt a distribution-provided setuid
 `su`/`sudo` binary through PRoot. Guest UID 0 remains an emulated identity with
-no Android host privilege, and the profile gate is not a kernel boundary; see
+no Android host privilege, and PRoot is not a kernel boundary; see
 [`features/ROOT_SHELL_AND_SUDO.md`](./ROOT_SHELL_AND_SUDO.md).
 Fake-root launches continue to carry `PROOT_NO_SECCOMP=1`; removing or
 narrowing that workaround is deferred pending on-device measurement and a
@@ -481,8 +522,9 @@ reproducer.
 - **Profile enforcement is argv-level, not kernel-level.** A `Restricted`
   workspace has no Shared Storage mount and no custom bind in its PRoot
   arguments, but a guest process still runs as the app's Android UID and can
-  reach whatever that UID can reach. Root emulation and custom binds are also
-  profile-gated as described above; neither is an OS sandbox.
+  reach whatever that UID can reach. Guest root is the default terminal
+  identity in every profile under the root-first policy; custom binds remain
+  profile-gated. Neither is an OS sandbox.
 - **Custom-bind allowlist is one directory.** Only canonical paths under
   `{externalFilesDir}/shared` are accepted. A bind to a user-selected SAF tree
   is never made. A path outside the allowlist is dropped with a typed
@@ -512,11 +554,19 @@ reproducer.
   The SSH feature starts `sshd` inside the workspace without Linexa-managed
   network restriction; treat it like any other LAN-exposed service and use
   key authentication.
-- **CI supply chain and native-library alignment.** CI actions are pinned to
-  tags rather than verified commit SHAs, no SBOM or signature verification of
-  build dependencies is performed, and the bundled `libtermux.so` is not yet
-  16 KB-page aligned; see [`../engineering/BUILD_AND_DEVELOPMENT.md`](../engineering/BUILD_AND_DEVELOPMENT.md)
+- **Supply chain and release signing.** CI actions are pinned to commit SHAs
+  and all bundled arm64 ELF segments plus `libtermux.so` are 16 KiB aligned,
+  but no SBOM or signature verification of build dependencies is produced,
+  and the publication workflow requires repository signing secrets that are
+  not committed. See [`../engineering/BUILD_AND_DEVELOPMENT.md`](../engineering/BUILD_AND_DEVELOPMENT.md)
   and [`../engineering/DEVICE_COMPATIBILITY.md`](../engineering/DEVICE_COMPATIBILITY.md).
+- **GPU acceleration is not bundled.** The optional `gpu` bridge reports
+  `UNAVAILABLE` because the VirGL host binaries are not shipped; guests use
+  software rendering. See [`GPU_ACCELERATION.md`](./GPU_ACCELERATION.md).
+- **Microphone capture.** Recording starts only when the guest opens the
+  capture FIFO; audio output and microphone use default Android media/mic
+  routes without audio-focus management. See
+  [`AUDIO_AND_MICROPHONE.md`](./AUDIO_AND_MICROPHONE.md).
 
 ---
 

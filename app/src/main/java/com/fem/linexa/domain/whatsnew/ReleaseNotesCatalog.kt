@@ -172,11 +172,12 @@ object ReleaseNotesCatalog {
         ReleaseNotes(
             versionCode = 1003,
             versionName = "0.3.0",
-            releaseDate = "2026-12-23",
+            releaseDate = "2026-12-26",
             isBeta = false,
             summary = "The first stable release: a redesigned RootFS and app " +
                 "launcher, two complete design styles, eleven interface " +
-                "languages, and the guided first-run introduction.",
+                "languages, the guided first-run introduction, a root-first " +
+                "terminal, opt-in microphone capture, and a gated GPU bridge.",
             changes = listOf(
                 ReleaseChange(
                     ChangeCategory.NEW,
@@ -222,6 +223,26 @@ object ReleaseNotesCatalog {
                     "A safer guest URL bridge: http(s) links opened by workspaces " +
                         "are validated by the host before the default browser is " +
                         "launched, with a bounded queue and per-workspace rate limit."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Root-first terminal: new, restored and shortcut-launched " +
+                        "terminals start as guest root inside PRoot (HOME=/root), " +
+                        "while the preserved normal-user account stays available " +
+                        "through an explicit action in Recent Sessions."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Opt-in microphone bridge: a per-workspace mic feature, off in " +
+                        "every access profile, requests RECORD_AUDIO only when " +
+                        "enabled and captures on demand through a guest FIFO only " +
+                        "while a guest program is reading it."
+                ),
+                ReleaseChange(
+                    ChangeCategory.NEW,
+                    "Gated GPU capability bridge: a per-workspace gpu feature is " +
+                        "wired through capability policy and reports UNAVAILABLE " +
+                        "while VirGL host binaries are not bundled."
                 ),
                 ReleaseChange(
                     ChangeCategory.NEW,
@@ -276,6 +297,21 @@ object ReleaseNotesCatalog {
                 ),
                 ReleaseChange(
                     ChangeCategory.IMPROVED,
+                    "Toolchain and native alignment: Gradle 8.14.9, AGP 8.13.2, " +
+                        "Kotlin 2.2.21, KSP 2.2.21-2.0.5, Hilt 2.57.2, targetSdk 36, " +
+                        "NDK 28.2.13676358, and 16 KiB-page alignment for both " +
+                        "libtermux.so binaries and bundled arm64-v8a ELF segments."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
+                    "Monotonic runtime deadlines for process-tree termination, " +
+                        "rootfs extraction, VNC port readiness and X11 socket " +
+                        "readiness; Arch provisioning uses full pacman -Syu " +
+                        "upgrades; and download timeouts preserve resumable files " +
+                        "within Android 15+ foreground-service limits."
+                ),
+                ReleaseChange(
+                    ChangeCategory.IMPROVED,
                     "The file manager asks about replacing files only when an import " +
                         "would actually collide, and the install wizard header shows " +
                         "the current step and failure state clearly."
@@ -309,6 +345,13 @@ object ReleaseNotesCatalog {
                     "Hardened runtime teardown, rootfs writes, archive validation " +
                         "and temporary-file cleanup so failures are reported " +
                         "instead of being treated as success."
+                ),
+                ReleaseChange(
+                    ChangeCategory.FIXED,
+                    "Audio and microphone unload commands now clean up the FIFO " +
+                        "and /etc/asound.conf when pactl is absent and unload only " +
+                        "Linexa's own PulseAudio modules, without disturbing " +
+                        "user-loaded modules."
                 )
             )
         )

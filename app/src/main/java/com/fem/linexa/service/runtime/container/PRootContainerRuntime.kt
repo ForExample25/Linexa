@@ -849,10 +849,10 @@ class PRootContainerRuntime @Inject constructor(
     }
 
     /**
-     * the profile gate must check the RESOLVED identity, not only
-     * the caller's `asRoot` flag. A normal terminal whose guest account cannot
-     * be resolved falls back to `GuestIdentity.root()`; without this check a
-     * Restricted/Recommended workspace could open `-0` silently.
+     * Root-first: every interactive terminal resolves to guest root, and
+     * [WorkspaceAccessPolicy.rootEmulationAllowed] allows that baseline in every
+     * profile. Keep this gate as the single operation-layer seam so a future
+     * policy change is still enforced before launch.
      */
     private suspend fun enforceRootEmulation(
         workspaceId: String,
@@ -860,13 +860,8 @@ class PRootContainerRuntime @Inject constructor(
         identity: com.fem.linexa.service.runtime.container.GuestIdentity
     ) {
         if ((asRoot || identity.isRoot) && !rootEmulationAllowed(workspaceId)) {
-            val reason = if (asRoot) {
-                "Root emulation is disabled for workspace $workspaceId by its permission profile; " +
-                    "the Extended profile is required"
-            } else {
-                "Guest account could not be resolved; refusing fallback to emulated root " +
-                    "under the workspace permission profile"
-            }
+            val reason =
+                "Root emulation is disabled for workspace $workspaceId by its permission profile"
             Logger.w(TAG, reason)
             runtimeTrace.record(workspaceId, reason)
             throw SecurityException(reason)
@@ -875,9 +870,8 @@ class PRootContainerRuntime @Inject constructor(
 
     /**
      * Reads the workspace's current permission profile at the moment of use.
-     * A row that has no access attributes is pre-profile LEGACY, which keeps
-     * its historic root-emulation trust; every workspace installed through
-     * the current flow carries an explicit profile.
+     * Root-first terminal policy makes guest root available in every profile;
+     * this remains the one runtime lookup for the operation-layer gate.
      */
     private suspend fun rootEmulationAllowed(workspaceId: String): Boolean {
         val attributes = workspaceRepository.getById(workspaceId)?.attributes.orEmpty()
@@ -900,13 +894,13 @@ class PRootContainerRuntime @Inject constructor(
      */
     private suspend fun ensureRootExecBridge(workspaceId: String, rootfsPath: String) {
         try {
-            // the mailbox executes guest commands with emulated
-            // uid 0. Starting it for Restricted/Recommended workspaces would
-            // let any guest process elevate without the user's consent, so
-            // the profile is checked in the operation layer, not only in UI.
+            // Root-first: the guest sudo mailbox uses the same root-emulated
+            // execution context as the default terminal, which every profile
+            // allows. Keep the operation-layer check so the policy remains the
+            // single authority.
             if (!rootEmulationAllowed(workspaceId)) {
                 rootExecBridges.remove(workspaceId)?.stop()
-                Logger.i(TAG, "root-exec bridge withheld: profile requires Extended for $workspaceId")
+                Logger.i(TAG, "root-exec bridge withheld: root emulation disallowed for $workspaceId")
                 runtimeTrace.record(
                     workspaceId,
                     "root-exec bridge withheld: permission profile does not allow root emulation"
@@ -1477,25 +1471,48 @@ class PRootContainerRuntime @Inject constructor(
         guestEnv: GuestEnvironmentResolver.GuestEnvironment,
         asRoot: Boolean
     ): Triple<GuestIdentity, String, String> {
-        val identity = if (asRoot) {
-            // Root Shell is its OWN context: root's passwd record decides,
-            // never the declared normal-user home.
-            GuestIdentity.resolveNamedUser(rootfs, "root")
-                ?.takeIf { it.isRoot }
-                ?: GuestIdentity.root()
-        } else {
-            GuestIdentity.resolveNamedUser(rootfs, guestEnv.user)
-                ?: GuestIdentity.root(guestEnv.home)
-        }
-        // The passwd facts win only when the identity was really resolved.
-        // The fallback keeps the declared values, exactly as the launch path
-        // did before this was extracted.
-        val resolved = asRoot || !identity.isRoot
-        return Triple(
-            identity,
-            if (resolved) identity.home else guestEnv.home,
-            if (resolved) identity.name else guestEnv.user
+        // Root-first terminal policy (2026-12-23): EVERY newly created
+        // interactive terminal launches as guest root (`-0`, /root). The
+        // `asRoot`/`guestEnv` inputs stay in the signature for the existing
+        // call/trace contract and optional normal-user account provisioning,
+        // but neither can silently select the UID-1000 account for a default
+        // session. `GuestIdentity.root()` still carries `-0`; the normal-user
+        // identity (`--change-id`) remains available to explicit callers.
+        @Suppress("UNUSED_VARIABLE")
+        val requestedAsRoot = asRoot
+        @Suppress("UNUSED_VARIABLE")
+        val declaredNormalUser = guestEnv.user
+        val identity = TerminalIdentityPolicy.defaultTerminalIdentity(rootfs)
+        return Triple(identity, identity.home, identity.name)
+    }
+
+    /**
+     * Root-first (2026-12-23): every newly created interactive terminal — the
+     * historical `asRoot = false` default, Root Shell, shortcuts, app
+     * launchers and restored/restarted sessions — resolves to guest root
+     * (`-0`, `/root`). The optional normal-user identity is only reachable
+     * through [openNormalUserTerminal], never implicitly.
+     */
+    private enum class TerminalIdentityMode {
+        ROOT_DEFAULT,
+        OPTIONAL_NORMAL_USER
+    }
+
+    /**
+     * Resolves the OPTIONAL normal-user (`linexa` / `--change-id`) identity.
+     * Only [TerminalIdentityMode.OPTIONAL_NORMAL_USER] calls this; default
+     * terminals use [resolveLaunchIdentity] (root).
+     */
+    private fun resolveNormalUserLaunchIdentity(
+        rootfs: File,
+        guestEnv: GuestEnvironmentResolver.GuestEnvironment
+    ): Triple<GuestIdentity, String, String> {
+        val identity = TerminalIdentityPolicy.optionalNormalUserIdentity(
+            rootfs = rootfs,
+            declaredUser = guestEnv.user,
+            declaredHome = guestEnv.home
         )
+        return Triple(identity, identity.home, identity.name)
     }
 
     /**
@@ -1552,7 +1569,39 @@ class PRootContainerRuntime @Inject constructor(
         check(workspaceId !in stoppingWorkspaces) {
             "Workspace $workspaceId is stopping; refusing to open a new terminal"
         }
-        return openTerminalLocked(workspaceId, rootfsPath, terminalId, asRoot, persistenceRequest)
+        return openTerminalLocked(
+            workspaceId,
+            rootfsPath,
+            terminalId,
+            asRoot,
+            persistenceRequest,
+            identityMode = TerminalIdentityMode.ROOT_DEFAULT
+        )
+    }
+
+    /**
+     * Explicit OPTIONAL normal-user (`linexa`) terminal path. See
+     * [ContainerRuntime.openNormalUserTerminal]; default sessions never call
+     * this. The same shutdown gate/lock/repair path runs, only the launch
+     * identity mode differs (`--change-id` instead of `-0`).
+     */
+    override suspend fun openNormalUserTerminal(
+        workspaceId: String,
+        rootfsPath: String,
+        terminalId: String,
+        persistenceRequest: Boolean
+    ): PtySession {
+        check(workspaceId !in stoppingWorkspaces) {
+            "Workspace $workspaceId is stopping; refusing to open a new terminal"
+        }
+        return openTerminalLocked(
+            workspaceId,
+            rootfsPath,
+            terminalId,
+            asRoot = false,
+            persistenceRequest = persistenceRequest,
+            identityMode = TerminalIdentityMode.OPTIONAL_NORMAL_USER
+        )
     }
 
     private suspend fun openTerminalLocked(
@@ -1560,7 +1609,8 @@ class PRootContainerRuntime @Inject constructor(
         rootfsPath: String,
         terminalId: String,
         asRoot: Boolean,
-        persistenceRequest: Boolean
+        persistenceRequest: Boolean,
+        identityMode: TerminalIdentityMode
     ): PtySession = workspaceRuntimeLock(workspaceId).withLock {
         // Shutdown gate: a stop that has already committed must never be raced
         // by a new pty. Checked under the per-workspace lock, i.e. before any
@@ -1570,14 +1620,12 @@ class PRootContainerRuntime @Inject constructor(
         check(workspaceId !in stoppingWorkspaces) {
             "Workspace $workspaceId is stopping; refusing to open a new terminal"
         }
-        // a root terminal is guest privilege emulation. The
-        // permission profile is the authority, re-read at launch time, so a
-        // Restricted/Recommended workspace cannot open one through any entry
-        // point (Root Shell menu, as_root shortcut, or launcher profile).
+        // Root-first: guest root emulation is allowed in every permission
+        // profile because it is the default terminal identity. The
+        // operation-layer check remains as the single policy gate.
         if (asRoot && !rootEmulationAllowed(workspaceId)) {
             val reason =
-                "Root emulation is disabled for workspace $workspaceId by its permission profile; " +
-                    "the Extended profile is required"
+                "Root emulation is disabled for workspace $workspaceId by its permission profile"
             Logger.w(TAG, reason)
             runtimeTrace.record(workspaceId, reason)
             throw SecurityException(reason)
@@ -1681,23 +1729,15 @@ class PRootContainerRuntime @Inject constructor(
         // by the launch-spec build at the end — the spec and the ensures must
         // never disagree about where the terminal opens.
         var resolvedStartupDirectory = guestEnv.startupDirectory
-        // Issue #1 (2026-09-03): the interactive session runs as the REAL
-        // normal-user account — `ensureGuestUser` guarantees the passwd entry
-        // (creating `linexa` host-side when missing) and returns the identity
-        // the launch spec fakes via --change-id. Resolved inside the repair
-        // section so the account exists before any launch decision is made.
-        // Placeholder replaced by the repair section below once
-        // ensureGuestUser has guaranteed the account; defaulting to root
-        // keeps a hypothetical skip-of-repair path on the historical
-        // (root-emulated) behavior instead of a half-resolved identity.
-        var guestIdentity = GuestIdentity.root(guestEnv.home)
-        // 2026-11-13 unified home architecture: the declared metadata picks the
-        // account NAME, but the passwd record owns the actual home and uid/gid.
-        // These mutable values start from the declaration and are replaced with
-        // the resolved account's facts below, so a custom/imported home can
-        // never disagree with `$HOME` and the terminal's `-w`.
-        var resolvedGuestHome = guestEnv.home
-        var resolvedGuestUser = guestEnv.user
+        // Root-first: start from the guest root identity; the repair section
+        // below resolves the real root passwd record and optional normal-user
+        // account before the launch spec is built.
+        var guestIdentity = GuestIdentity.root()
+        // 2026-12-23 unified root-first architecture: an older workspace's
+        // persisted declaration still identifies the optional normal account,
+        // while every interactive terminal resolves to guest root below.
+        var resolvedGuestHome = GuestIdentity.ROOT_HOME
+        var resolvedGuestUser = GuestIdentity.ROOT_NAME
         var repairSkipped = false
         // Phase M0-A: this block contains suspend calls, so it is an ASYNC
         // trace section (a synchronous section would cross dispatcher hops).
@@ -1820,25 +1860,29 @@ class PRootContainerRuntime @Inject constructor(
                 }
                 runtimeTrace.record(workspaceId, "ensureGuestGroups EXIT")
 
-                // Issue #1 (2026-09-03): the normal-user account. Creates
-                // `linexa` in passwd/group/shadow (+ home seeded from
-                // /etc/skel, the ~/linexa project dir, sudo-group membership
-                // and the privilege bridge) when missing; resolves the
-                // existing account otherwise. The launch below runs
-                // --change-id with THIS identity, so `id`/`whoami`/the bash
-                // prompt are genuinely the user's, not a prompt-string edit.
-                runtimeTrace.record(workspaceId, "ensureGuestUser ENTER user=${guestEnv.user}")
+                // Root-first (2026-12-23): every interactive terminal opens
+                // as guest root (-0, /root) regardless of the caller flag.
+                // Keep the optional normal-user account (and its data/home)
+                // provisioned; existing workspaces declare `linexa`, while
+                // newer root-declared profiles fall back to `linexa` there.
+                runtimeTrace.record(workspaceId, "ensureGuestUser ENTER optionalUser=${guestEnv.user}")
                 PerfCounters.repairOperation()
-                // The account is ensured regardless of which identity launches
-                // (an existing workspace must always have its normal user);
-                // only the LAUNCH identity follows [asRoot].
+                val optionalNormalUser = TerminalIdentityPolicy.optionalNormalUserIdentity(
+                    rootfs = rootfs,
+                    declaredUser = guestEnv.user,
+                    declaredHome = guestEnv.home
+                )
                 guestRootfsInitializer.ensureGuestUser(
                     rootfs,
                     workspaceId,
-                    preferredUser = guestEnv.user,
-                    preferredHome = guestEnv.home
+                    preferredUser = optionalNormalUser.name,
+                    preferredHome = optionalNormalUser.home
                 )
-                val launchIdentity = resolveLaunchIdentity(rootfs, guestEnv, asRoot)
+                val launchIdentity = if (identityMode == TerminalIdentityMode.OPTIONAL_NORMAL_USER) {
+                    resolveNormalUserLaunchIdentity(rootfs, guestEnv)
+                } else {
+                    resolveLaunchIdentity(rootfs, guestEnv, asRoot)
+                }
                 enforceRootEmulation(workspaceId, asRoot, launchIdentity.first)
                 guestIdentity = launchIdentity.first
                 resolvedGuestHome = launchIdentity.second
@@ -1846,7 +1890,8 @@ class PRootContainerRuntime @Inject constructor(
                 runtimeTrace.record(
                     workspaceId,
                     "ensureGuestUser EXIT user=${guestIdentity.name} uid=${guestIdentity.uid} " +
-                        "gid=${guestIdentity.gid} home=$resolvedGuestHome root=${guestIdentity.isRoot}"
+                        "gid=${guestIdentity.gid} home=$resolvedGuestHome root=${guestIdentity.isRoot} " +
+                        "optionalUser=${optionalNormalUser.name} mode=$identityMode"
                 )
                 // The startup directory is ALWAYS the resolved home. The
                 // declared `linexa.workspace.directory` has been ignored since
@@ -1874,15 +1919,10 @@ class PRootContainerRuntime @Inject constructor(
                 }
                 runtimeTrace.record(workspaceId, "ensureGuestTerminalColors EXIT")
 
-                // Issue #4 (2026-09-03) + #2 (2026-09-04): make the startup
-                // directory real before anything can `-w` into it. Since #2
-                // the startup directory is ALWAYS the home (the resolver
-                // ignores the declared workspace directory), so this ensures
-                // `/home/linexa` and self-heals the guest at every launch.
-                // Fail-open with a home fallback: a launch must never be
-                // refused over a mkdir when a usable directory exists — if
-                // the workspace cannot be created the terminal still opens,
-                // in the home directory instead.
+                // Root-first: make the startup directory real before anything
+                // can `-w` into it. The resolved home is `/root` for the
+                // default root terminal; the optional linexa home was already
+                // ensured alongside the account above.
                 runtimeTrace.record(workspaceId, "ensureGuestWorkspace ENTER dir=$resolvedStartupDirectory")
                 PerfCounters.repairOperation()
                 guestRootfsInitializer.ensureGuestWorkspace(rootfs, workspaceId, resolvedStartupDirectory)?.let { message ->
@@ -1971,8 +2011,16 @@ class PRootContainerRuntime @Inject constructor(
             // first is live inherited the placeholder `GuestIdentity.root()` and
             // launched with `-0` (a root-owned shell in the user's home). This
             // runs inside the IO context because it reads the guest's passwd.
+            // Root-first (2026-12-23): root may request the optional
+            // normal-user linexa account; ensureGuestUser(root) creates it and
+            // returns the root identity. This keeps linexa/data intact on all
+            // fresh workspaces without making it the terminal default.
             if (repairSkipped) {
-                val launchIdentity = resolveLaunchIdentity(rootfs, guestEnv, asRoot)
+                val launchIdentity = if (identityMode == TerminalIdentityMode.OPTIONAL_NORMAL_USER) {
+                    resolveNormalUserLaunchIdentity(rootfs, guestEnv)
+                } else {
+                    resolveLaunchIdentity(rootfs, guestEnv, asRoot)
+                }
                 enforceRootEmulation(workspaceId, asRoot, launchIdentity.first)
                 guestIdentity = launchIdentity.first
                 resolvedGuestHome = launchIdentity.second
@@ -2193,12 +2241,12 @@ class PRootContainerRuntime @Inject constructor(
                         userName = resolvedGuestUser,
                         prootTmpDir = tmp.absolutePath,
                         launchPolicy = policy,
-                        // Issue #1 (2026-09-03): the interactive session's real
-                        // emulated account — `-0` becomes `--change-id=uid:gid`
-                        // for the linexa user (root stays `-0`), so `id`,
-                        // `whoami`, `$SHELL` and the `\u` prompt component all
-                        // resolve through /etc/passwd to the account that
-                        // ensureGuestUser guaranteed above.
+                        // Root-first: the interactive session's real emulated
+                        // identity is guest root (`-0`) for every terminal,
+                        // so `id`, `whoami`, `$HOME`, `$SHELL` and the `\u`
+                        // prompt all resolve to root@...:/root (~). The
+                        // linexa account remains available to explicit normal
+                        // user identity paths.
                         identity = guestIdentity,
                         shellPathForEnv = resolvedShell
                     ),

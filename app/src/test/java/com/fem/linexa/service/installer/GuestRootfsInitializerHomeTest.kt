@@ -283,21 +283,27 @@ class GuestRootfsInitializerHomeTest {
     }
 
     @Test
-    fun `an explicit root workspace stays entirely on root`() {
+    fun `root preference returns root, keeps root data, and provisions the optional linexa account`() {
         val rootfs = rootfs()
         File(rootfs, "root").mkdirs()
         File(rootfs, "root/keep.txt").writeText("root\n")
-        val passwdBefore = File(rootfs, "etc/passwd").readText()
+        val rootEntriesBefore = File(rootfs, "root").list()!!.toSet()
 
         val identity = initializer.ensureGuestUser(rootfs, "ws", "root", "/root")
 
         assertTrue(identity.isRoot)
         assertEquals(0, identity.uid)
         assertEquals("/root", identity.home)
-        assertEquals("root's account file must not be modified", passwdBefore, File(rootfs, "etc/passwd").readText())
-        assertFalse("a root workspace creates no normal user home", File(rootfs, "home/linexa").exists())
+        val passwd = File(rootfs, "etc/passwd").readText()
+        assertTrue("root's passwd record is untouched", passwd.contains("root:x:0:0:root:/root:/bin/bash"))
+        assertTrue(
+            "root-first still keeps the optional linexa account",
+            passwd.contains("linexa:x:1000:1000:Linexa User:/home/linexa:/bin/bash")
+        )
+        assertTrue("the optional linexa home exists", File(rootfs, "home/linexa").isDirectory)
         assertFalse("no XDG provisioning for root", File(rootfs, "root/.config/user-dirs.dirs").exists())
         assertFalse(File(rootfs, "root/Desktop").exists())
+        assertEquals(rootEntriesBefore, File(rootfs, "root").list()!!.toSet())
         assertEquals("root\n", File(rootfs, "root/keep.txt").readText())
     }
 
@@ -435,6 +441,10 @@ class GuestRootfsInitializerHomeTest {
         assertTrue("the workspace README must exist", readme.isFile)
         assertTrue(colors.readText().isNotEmpty())
         assertTrue(aptLockWait.readText().isNotEmpty())
+        assertTrue(
+            "the apt drop-in must disable the _apt sandbox user under PRoot root-first",
+            aptLockWait.readText().contains("APT::Sandbox::User \"root\";")
+        )
         assertTrue(readme.readText().isNotEmpty())
         val colorsBefore = colors.readText()
         val aptBefore = aptLockWait.readText()

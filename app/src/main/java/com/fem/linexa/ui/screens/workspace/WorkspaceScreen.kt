@@ -533,6 +533,8 @@ fun WorkspaceScreen(
                 val rootLauncher = launcherViewModel ?: hiltViewModel<AppLauncherViewModel>()
                 val rootShellState by rootLauncher.rootShellState.collectAsState()
                 val rootShellTitle = stringResource(R.string.haven_root_shell)
+                val normalShellState by rootLauncher.normalShellState.collectAsState()
+                val normalShellTitle = stringResource(R.string.haven_normal_user_shell)
                 LaunchedEffect(rootShellState) {
                     val launched = rootShellState as? AppLaunchState.Launched
                         ?: return@LaunchedEffect
@@ -544,6 +546,20 @@ fun WorkspaceScreen(
                         onActiveTerminalIdChange(launched.terminalId)
                         rootLauncher.consumeLaunchedTerminal()
                         rootLauncher.consumeRootShellState()
+                        onShowOverviewChange(false)
+                    }
+                }
+                LaunchedEffect(normalShellState) {
+                    val launched = normalShellState as? AppLaunchState.Launched
+                        ?: return@LaunchedEffect
+                    if (terminalsViewModel.requestActiveTerminal(
+                            launched.terminalId,
+                            TerminalSelectionSource.NormalUserShellLaunch
+                        )
+                    ) {
+                        onActiveTerminalIdChange(launched.terminalId)
+                        rootLauncher.consumeLaunchedTerminal()
+                        rootLauncher.consumeNormalShellState()
                         onShowOverviewChange(false)
                     }
                 }
@@ -565,6 +581,9 @@ fun WorkspaceScreen(
                     onRootShell = { rootLauncher.launchRootShell(rootShellTitle) },
                     rootShellError = (rootShellState as? AppLaunchState.Failed)?.reason,
                     onDismissRootShellError = rootLauncher::dismissRootShellError,
+                    onNormalUserShell = { rootLauncher.launchNormalUserShell(normalShellTitle) },
+                    normalUserShellError = (normalShellState as? AppLaunchState.Failed)?.reason,
+                    onDismissNormalUserShellError = rootLauncher::dismissNormalShellError,
                     modifier = Modifier.fillMaxSize(),
                     // Finding 011: the terminal error card's Diagnostics
                     // action shows the workspace trace, scoped by the

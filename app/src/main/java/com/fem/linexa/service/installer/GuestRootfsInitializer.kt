@@ -1287,37 +1287,36 @@ class GuestRootfsInitializer @Inject constructor(
     // ── Issue #1 (2026-09-03): the real `linexa` account ─────────────────
 
     /**
-     * Guarantees the workspace's normal-user account exists and returns the
-     * [GuestIdentity] interactive sessions launch with.
+     * Guarantees the workspace's optional normal-user account exists and
+     * returns the requested [GuestIdentity].
      *
-     * ## Why this exists
+     * ## Root-first terminal behavior (2026-12-23)
      *
-     * The requirement is `linexa@localhost:~$` as the REAL terminal
-     * behavior: `id -u` answering 1000, `whoami` answering `linexa`, `~`
-     * resolving to `/home/linexa`, and the bash prompt's `\u` resolving
-     * through `/etc/passwd`. PRoot can fake the identity
-     * (`--change-id=1000:1000`) but cannot invent the passwd entry —
-     * without `linexa:x:1000:1000:...:/home/linexa:/bin/bash` in
-     * `/etc/passwd`, `whoami` would print "I have no name!" and the
-     * prompt would degrade. THIS function is what makes the account real,
-     * host-side, with the same file discipline as every other repair
-     * (atomic tmp+rename, no guest exec needed, idempotent).
+     * Interactive terminals now default to guest root (`-0`, `/root`) through
+     * [TerminalIdentityPolicy]; `root` requested here still guarantees the
+     * optional `linexa` account exists with its home intact, then returns the
+     * root identity. Existing normal-user callers keep resolving/creating
+     * their named account through `--change-id` when explicitly selected.
+     *
+     * ## Why the normal account exists
+     *
+     * The account is the optional normal-user identity:
+     * `linexa:x:<uid>:<gid>:...:/home/linexa:/bin/bash` in `/etc/passwd`,
+     * with home + `/etc/skel` seeds, `sudo` group membership when present,
+     * and the privilege-bridge provisioning. A fresh rootfs still gets the
+     * account without making it the default terminal identity.
      *
      * ## Resolution order
      *
-     *  1. `root` requested → the root identity (`-0`), unchanged behavior.
-     *  2. No `/etc/passwd` → not a recognizable Debian-family layout →
-     *     root identity (fail-open; a launch must never fail here).
+     *  1. `root` requested → ensure optional `linexa` account, return root.
+     *  2. No `/etc/passwd` → root identity (fail-open; launch must not fail).
      *  3. [preferredUser] present in passwd → its OWN record wins
-     *     (uid/gid/home/shell) — metadata picks the name, the account
-     *     database owns the details. Home-directory/`~`-project ensures
-     *     still run so the home is usable.
+     *     (uid/gid/home/shell).
      *  4. Otherwise the account is CREATED: first free uid/gid ≥ 1000
      *     (imported Ubuntu images ship a stock `ubuntu` user at 1000 —
      *     Linexa never collides, it takes the next pair), passwd/group/
-     *     shadow entries, home + `/etc/skel` seeds, `sudo` group
-     *     membership when that group exists, and the privilege-bridge
-     *     provisioning from [ensureGuestPrivilegeBridge].
+     *     shadow entries, home + `/etc/skel` seeds, `sudo` group membership,
+     *     and the privilege-bridge provisioning.
      *
      * Failure policy: throws nothing — any account-file failure logs and
      * degrades to the root identity (a root shell beats no shell), except
@@ -1329,7 +1328,16 @@ class GuestRootfsInitializer @Inject constructor(
         preferredUser: String,
         preferredHome: String?
     ): GuestIdentity {
-        if (preferredUser == "root") return GuestIdentity.root()
+        if (preferredUser == GuestIdentity.ROOT_NAME) {
+            // Root-first: keep the optional normal-user account/data intact.
+            ensureGuestUser(
+                rootfs,
+                workspaceId,
+                preferredUser = GuestIdentity.DEFAULT_USER_NAME,
+                preferredHome = GuestIdentity.DEFAULT_USER_HOME
+            )
+            return GuestIdentity.root()
+        }
 
         // Arch/Fedora archives restore `/` as 0555. Repair it here as well as
         // in ensureGuestTmp so the install-time account fixup and the legacy
@@ -1340,7 +1348,7 @@ class GuestRootfsInitializer @Inject constructor(
 
         val passwd = File(File(rootfs, "etc"), PASSWD_FILE_NAME)
         if (!AccountFileAccess.exists(rootfs, passwd)) {
-            logDebugEvent(workspaceId, "no /etc/passwd in rootfs — guest user provisioning skipped, launching as root")
+            logDebugEvent(workspaceId, "no /etc/passwd in rootfs — normal-user account provisioning skipped; root identity remains available")
             return GuestIdentity.root()
         }
 
@@ -1792,8 +1800,8 @@ class GuestRootfsInitializer @Inject constructor(
      * Creates the account home (idempotent) and seeds it from `/etc/skel` on
      * first creation. Issue #2 (2026-09-04): the `~/linexa` project
      * directory is NO LONGER created — the terminal and the desktop open in
-     * the home itself (`linexa@localhost:~$` → `/home/linexa`), and a
-     * "linexa" folder inside the linexa home was exactly what the requirement
+     * the home itself (root-first default: `/root`), and a
+     * "linexa" folder inside a home was exactly what an earlier requirement
      * forbade. A leftover folder from a workspace provisioned by an older
      * build is cleaned up by [removeStaleProjectDirectory]. Kernel
      * ownership is the app uid (it owns every rootfs file); the guest's
@@ -3436,10 +3444,19 @@ until you edit it). Your HOME (`~`) still points at the account home.
          * (Debian 11+/Ubuntu 20.04+ — older apt ignores the keys harmlessly
          * and keeps the pre-existing fail-fast behavior). 300 s covers a
          * large `apt upgrade` finishing without an unbounded hang.
+         *
+         * Root-first (2026-12-23): PRoot's fake guest root cannot drop real
+         * kernel privileges to `_apt`, so apt's default method sandbox fails
+         * with `setresuid (1: Operation not permitted)`. Setting the sandbox
+         * user to root keeps `apt update` / `apt install` working in the
+         * default root terminal and the package queue without adding host
+         * privilege (the whole guest is still the Android app UID).
          */
         private val APT_LOCK_WAIT_CONF_BYTES: ByteArray = (
             "// Installed by Linexa: queue apt/dpkg behind an already-running " +
                 "transaction instead of failing with 'could not get lock'.\n" +
+                "// Root-first: PRoot cannot drop real kernel privileges to _apt.\n" +
+                "APT::Sandbox::User \"root\";\n" +
                 "APT::Lock::Timeout \"300\";\n" +
                 "DPkg::Lock::Timeout \"300\";\n"
             ).toByteArray(Charsets.UTF_8)

@@ -105,14 +105,18 @@ import com.fem.linexa.service.runtime.RuntimeTrace
 import com.fem.linexa.service.runtime.WorkspaceHealthRegistry
 import com.fem.linexa.service.runtime.container.ContainerRuntime
 import com.fem.linexa.service.runtime.container.PRootContainerRuntime
+import com.fem.linexa.service.runtime.features.AndroidAudioCapture
 import com.fem.linexa.service.runtime.features.AndroidAudioSink
 import com.fem.linexa.service.runtime.features.AndroidGuestNotificationBridge
 import com.fem.linexa.service.runtime.features.AndroidHostClipboard
 import com.fem.linexa.service.runtime.features.AndroidUrlOpener
 import com.fem.linexa.service.runtime.features.AudioBridgeProvisioner
+import com.fem.linexa.service.runtime.features.AudioCapture
 import com.fem.linexa.service.runtime.features.AudioSink
 import com.fem.linexa.service.runtime.features.ClipboardBridgeProvisioner
 import com.fem.linexa.service.runtime.features.FifoAudioSource
+import com.fem.linexa.service.runtime.features.FifoMicSink
+import com.fem.linexa.service.runtime.features.MicBridgeProvisioner
 import com.fem.linexa.service.runtime.features.GuestFeatureHost
 import com.fem.linexa.service.runtime.features.GuestNotificationBridge
 import com.fem.linexa.service.runtime.features.HostClipboard
@@ -122,6 +126,7 @@ import com.fem.linexa.service.runtime.features.SpoolWatcher
 import com.fem.linexa.service.runtime.features.UrlOpener
 import com.fem.linexa.service.runtime.features.WorkspaceClipboardSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceAudioSupervisor
+import com.fem.linexa.service.runtime.features.WorkspaceMicSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceNotificationSupervisor
 import com.fem.linexa.service.runtime.features.WorkspaceXdgOpenSupervisor
 import com.fem.linexa.service.runtime.features.XdgOpenProvisioner
@@ -428,6 +433,12 @@ abstract class AppModule {
     @Binds
     @Singleton
     abstract fun bindAudioSink(impl: AndroidAudioSink): AudioSink
+
+    // Microphone capture (AudioRecord). A separate seam from AudioSink so the
+    // two features stay independent and each direction is JVM-testable.
+    @Binds
+    @Singleton
+    abstract fun bindAudioCapture(impl: AndroidAudioCapture): AudioCapture
 
     // the Open URL feature's Android half. Behind an interface so the
     // spool → validate → open chain is JVM-testable against a fake opener.
@@ -834,7 +845,34 @@ abstract class AppModule {
             }
         )
         /**
-         * the Workspace-runtime wake lock ((5)).
+         * Microphone capture bridge: a singleton with its own long-lived IO
+         * scope, exactly like [provideWorkspaceAudioSupervisor]. The pump blocks
+         * opening the capture FIFO for writing until a guest reader appears, so
+         * it must never share the ViewModel scope (a closed Features tab would
+         * otherwise tear down a running capture path).
+         */
+        @Provides
+        @Singleton
+        fun provideWorkspaceMicSupervisor(
+            guestFeatureHost: GuestFeatureHost,
+            audioCapture: AudioCapture,
+            fileManager: WorkspaceFileManager
+        ): WorkspaceMicSupervisor = WorkspaceMicSupervisor(
+            host = guestFeatureHost,
+            capture = audioCapture,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            sinkFor = { workspaceId ->
+                FifoMicSink(
+                    java.io.File(
+                        fileManager.getRootfsPath(workspaceId),
+                        MicBridgeProvisioner.SOURCE_RELATIVE_PATH
+                    )
+                )
+            }
+        )
+
+        /**
+         * the Workspace-runtime wake lock.
          *
          * A provider for the same two reasons as –'s supervisors: it
          * needs **its own long-lived scope** and it needs an injected clock.

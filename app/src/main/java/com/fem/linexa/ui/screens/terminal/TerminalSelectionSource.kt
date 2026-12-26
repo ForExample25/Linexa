@@ -25,6 +25,7 @@ package com.fem.linexa.ui.screens.terminal
  */
 enum class TerminalSelectionSource {
     RootShellLaunch,
+    NormalUserShellLaunch,
     ExternalOpenRequest,
     WindowRestore,
     DesktopActiveWindowUpdate,

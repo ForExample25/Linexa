@@ -166,7 +166,7 @@ class RootFsMetadataHierarchyTest {
     }
 
     @Test
-    fun `the bundled debian catalog parses end to end with the linexa user`() {
+    fun `the bundled debian catalog parses end to end with the root-first policy`() {
         // The real asset: the exact file the Debian install profile ships.
         // Same access convention as BundledRootfsMetadataProviderVersionTest:
         // unit tests read the working-tree asset files directly.
@@ -174,9 +174,9 @@ class RootFsMetadataHierarchyTest {
         val result = inspector.inspect(bytes)
         assertTrue("bundled debian profile must be valid: $result", result is RootFsInspector.Result.Success)
         val metadata = (result as RootFsInspector.Result.Success).descriptor.metadata!!
-        assertEquals("linexa", metadata.environment?.user)
-        assertEquals("/home/linexa", metadata.environment?.home)
-        assertEquals("/home/linexa", metadata.workspace?.directory)
+        assertEquals("root", metadata.environment?.user)
+        assertEquals("/root", metadata.environment?.home)
+        assertEquals("/root", metadata.workspace?.directory)
         val shortcuts = metadata.shortcuts!!
         assertTrue("a real catalog must exist", shortcuts.size >= 40)
         assertTrue("software management must be a category", shortcuts.any { it.label.startsWith("Software Management > ") })
@@ -192,7 +192,7 @@ class RootFsMetadataHierarchyTest {
         val result = inspector.inspect(bytes)
         assertTrue("bundled ubuntu profile must be valid: $result", result is RootFsInspector.Result.Success)
         val metadata = (result as RootFsInspector.Result.Success).descriptor.metadata!!
-        assertEquals("linexa", metadata.environment?.user)
+        assertEquals("root", metadata.environment?.user)
         // Ubuntu-specific: no chromium (snap-stub on jammy); firefox via PPA.
         val labels = metadata.shortcuts!!.map { it.label }
         assertTrue(labels.any { it.contains("Firefox ESR") })

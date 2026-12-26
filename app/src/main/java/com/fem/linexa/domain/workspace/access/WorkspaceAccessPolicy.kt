@@ -31,6 +31,7 @@ object WorkspaceAccessPolicy {
      */
     private val recommendedDefaults: Map<String, Boolean> = linkedMapOf(
         "audio" to true,
+        "mic" to false,
         "clipboard" to true,
         "notifications" to true,
         "open-url" to true,
@@ -412,12 +413,14 @@ object WorkspaceAccessPolicy {
         WorkspaceCapability.CUSTOM_BIND_MOUNTS ->
             profile != WorkspaceAccessProfile.RESTRICTED
         WorkspaceCapability.ROOT_EMULATION ->
-            // Only the explicit full-workspace profile (and pre-profile
-            // LEGACY workspaces, which keep their historic trust) may open a
-            // root-emulated session or start the sudo mailbox. Restricted and
-            // Recommended never gain UID 0 guest operations implicitly.
-            profile == WorkspaceAccessProfile.EXTENDED ||
-                profile == WorkspaceAccessProfile.LEGACY
+            // Root-first terminal policy (2026-12-23): every newly created
+            // interactive terminal starts as guest root (`proot -0`), so
+            // guest root emulation is available in every profile. This is
+            // guest UID 0 inside PRoot, not Android root; it grants no host
+            // privilege and does not change Android app sandboxing. The
+            // profile still gates integrations (audio, clipboard, SSH, binds,
+            // GPU, etc.) below.
+            true
         else -> false
     }
 
