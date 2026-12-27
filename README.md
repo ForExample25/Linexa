@@ -1,12 +1,14 @@
 <p align="center">
-  <img src="docs/icon.png" alt="Linexa app icon" width="120" height="120">
+  <a href="https://forexample25.github.io/Linexa/">
+    <img src="docs/hero.webp" alt="Linexa — Linux workspaces on Android. Stable release 0.3.0, with Workspaces, Terminal and Desktop over VNC screens and highlights: no root required, real PTY terminal, 11 languages and local-first." width="100%">
+  </a>
 </p>
 
-<h1 align="center">Linexa</h1>
+<h1 align="center"><img src="docs/icon.png" alt="Linexa icon" width="32" height="32"> Linexa</h1>
 
 <p align="center">
   <strong>Linux workspaces on Android. No root required.</strong><br>
-  <em>Create, install, and manage Linux environments directly on your device.</em>
+  <em>Install a Linux root filesystem, run a real terminal, manage files, packages and catalog apps, and open a graphical desktop — without root, an account, or a cloud service.</em>
 </p>
 
 <p align="center">
@@ -19,6 +21,7 @@
 <p align="center">
   <a href="#english">English</a> ·
   <a href="#فارسی">فارسی</a> ·
+  <a href="https://forexample25.github.io/Linexa/">Website</a> ·
   <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">Download</a> ·
   <a href="./docs/README.md">Documentation</a>
 </p>
@@ -29,7 +32,7 @@
 
 Linexa brings Linux environments to Android. It creates isolated Linux
 workspaces on top of PRoot, so you can install a root filesystem, open a real
-terminal, manage files and packages, run catalog applications, and run a
+terminal, manage files and packages, run catalog applications, and connect to a
 graphical desktop without root access or a separate Linux device.
 
 ### What's new in 0.3.0
@@ -53,9 +56,11 @@ graphical desktop without root access or a separate Linux device.
 - **Guided first-run introduction** — an onboarding flow that offers guided
   setup or manual RootFS import, shown on first launch and skippable.
 - **Workspace access profiles and Permissions & Integrations** — choose
-  Restricted, Recommended or Extended defaults and review optional capabilities
-  such as shared storage, clipboard, URL opening, notifications and network
-  exposure.
+  Restricted, Recommended, or Extended defaults when installing a workspace,
+  then review per-workspace toggles for shared storage, clipboard, audio
+  output, notifications, URL opening and host system information. Profiles set
+  defaults, explicit toggles override them, and profiles do not restrict
+  networking.
 - **Safer guest integration** — a validated `open-url` bridge (http/https only,
   bounded queue, per-workspace rate limit), per-app launch profiles with
   encrypted environment values, and a catalog install-command policy.
@@ -103,52 +108,84 @@ graphical desktop without root access or a separate Linux device.
 
 | 🔐 **Access profiles** | 🌐 **Workspace networking** | 🔒 **Local-first and transparent** |
 |:---|:---|:---|
-| Choose a Restricted, Recommended, or Extended access profile per workspace and manage Permissions & Integrations from the Features tab. | Configure per-workspace DNS, `/etc/hosts`, package mirrors, and a RootFS download mirror. Checksums still come from the official source. | Workspace metadata lives in Room on your device. No account, no cloud dependency, and no root. Bundled third-party programs stay under their own licenses in **Settings → About**. |
+| Choose a Restricted, Recommended, or Extended default layer at install and manage Permissions & Integrations from the Features tab. Profiles do not restrict networking. | Configure per-workspace DNS, `/etc/hosts`, package mirrors, and a RootFS download mirror. Checksums still come from the official source. | Workspace metadata lives in Room on your device. No account, no cloud dependency, and no root. Bundled third-party programs stay under their own licenses in **Settings → About**. |
 
 | 🧭 **Sessions and tasks** | 🔄 **In-app updates** | 🛡️ **Verified APKs** |
 |:---|:---|:---|
-| Manage multiple terminal sessions per workspace, keep long-running work in the background, and inspect or stop workspace processes with the task manager. | Check GitHub releases from Global Settings, read the notes, and install an update without leaving the app. | Every downloaded update must publish a file size and SHA-256; Linexa also verifies package, signing certificate, version, size, and hash before Android's installer sees it. |
+| Manage multiple terminal sessions per workspace, keep long-running work in the background, and inspect or stop workspace processes with the task manager. | Check GitHub releases from Global Settings, read the notes, and install an update without leaving the app. Checks and downloads are user-initiated; no background update checks are performed. | Every downloaded update must publish a file size and SHA-256; Linexa also verifies package, signing certificate, version, size, and hash before Android's installer sees it. |
+
+### Android integration and system bridges
+
+Access profiles are chosen when a workspace is installed. Explicit workspace
+toggles override profile defaults, Android permissions are app-wide and can
+only subtract access, and profiles are not a jail or a kernel sandbox.
+Profiles do not restrict networking: every workspace shares the host network
+stack. A profile-switching UI for existing workspaces is not implemented yet.
+
+| Integration | What works in 0.3.0 | Default |
+|:---|:---|:---|
+| **Notifications** | Guest `notify-send` posts real Android notifications. On Android 13+, notification permission is requested only from the explicit allow action. | On in Recommended and Extended |
+| **Clipboard and audio output** | File-based bridges inside the workspace rootfs connect the guest clipboard and ALSA/PulseAudio playback to Android's clipboard and `AudioTrack`. | On in Recommended and Extended |
+| **Open URL** | Guest `xdg-open` requests are validated host-side: HTTP/HTTPS only, bounded records and URLs, one-shot nonces, per-workspace rate limit, opened by the default browser. | On in Recommended and Extended |
+| **Shared storage** | The app-owned folder is mounted at `/mnt/shared`. SAF folder grant records exist, but guest mirroring and sync are not implemented. | On in Recommended and Extended |
+| **Host system info** | Device & System Information reads Android host facts. Guests receive selected facts through `LINEXA_HOST_*` variables, read-only `/proc` overlays, `/run/linexa/hostinfo.conf` and the read-only `linexa-hostinfo` helper. | Minimal facts by default; extra keys opt-in |
+| **Microphone** | Off in every profile. Enabling requests Android's `RECORD_AUDIO` grant; capture runs only while a guest program reads the FIFO, and nothing is stored on the host. | Opt-in, off by default |
+| **SSH and desktop** | Workspace services. VNC mode needs an X server and `Xvnc` in the guest; WebView mode is pinned to a guest-supplied loopback origin. | SSH off by default; desktop depends on the guest |
+| **GPU acceleration** | The gated GPU capability exists but reports `UNAVAILABLE` because VirGL host binaries are not bundled. Guests use Mesa software rendering. | Off; no acceleration |
+| **Bluetooth, location, camera, USB** | No capability bridge, working switch or permission request is available. | Not implemented |
+
+See [`docs/features/SECURITY_AND_PERMISSIONS.md`](./docs/features/SECURITY_AND_PERMISSIONS.md),
+[`docs/features/HOST_SYSTEM_INFO.md`](./docs/features/HOST_SYSTEM_INFO.md), and
+[`docs/features/AUDIO_AND_MICROPHONE.md`](./docs/features/AUDIO_AND_MICROPHONE.md)
+for details.
 
 ### Screenshots
+
+Real captures from Linexa on Android, shown unmodified.
 
 <table width="100%">
   <tr>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" width="100%" alt="Linexa home screen with workspace cards"></a><br>
-      <sub><b>Home</b><br>Workspaces and quick actions at a glance.</sub>
+      <a href="docs/screenshots/workspaces.webp"><img src="docs/screenshots/workspaces.webp" width="100%" alt="Linexa Workspaces screen listing Alpine and Debian workspaces with Ready status"></a><br>
+      <sub><b>Workspaces</b><br>Installed environments with type, size and status at a glance.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/activity.png"><img src="docs/screenshots/activity.png" width="100%" alt="Linexa activity and resource overview"></a><br>
-      <sub><b>Activity</b><br>Runtime activity and resource overview.</sub>
+      <a href="docs/screenshots/rootfs-catalog.webp"><img src="docs/screenshots/rootfs-catalog.webp" width="100%" alt="Linexa RootFS catalog showing Debian releases, Alpine Linux, Ubuntu and Arch Linux ARM"></a><br>
+      <sub><b>RootFS catalog</b><br>Pick a distribution, release and architecture before installing.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/workspace.png"><img src="docs/screenshots/workspace.png" width="100%" alt="Linexa workspace overview"></a><br>
-      <sub><b>Workspace</b><br>Terminal, desktop, and sessions in one place.</sub>
+      <a href="docs/screenshots/access-profiles.webp"><img src="docs/screenshots/access-profiles.webp" width="100%" alt="Linexa install review screen with access profiles and Permissions and Integrations status"></a><br>
+      <sub><b>Access profiles</b><br>Set integration defaults and review permissions before install.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/sessions.png"><img src="docs/screenshots/sessions.png" width="100%" alt="Linexa terminal sessions"></a><br>
-      <sub><b>Sessions</b><br>Open and ended sessions with search and filters.</sub>
+      <a href="docs/screenshots/workspace-apps.webp"><img src="docs/screenshots/workspace-apps.webp" width="100%" alt="Linexa workspace apps tab showing LibreOffice, GIMP, Krita, Visual Studio Code, VLC and other catalog apps"></a><br>
+      <sub><b>Workspace apps</b><br>Browse, install and manage catalog applications per workspace.</sub>
     </td>
   </tr>
   <tr>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/terminal.png"><img src="docs/screenshots/terminal.png" width="100%" alt="Linexa terminal"></a><br>
-      <sub><b>Terminal</b><br>A full PTY terminal with extra keys.</sub>
+      <a href="docs/screenshots/terminal.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="Linexa terminal running fastfetch in a Debian 13 workspace as guest root with extra keys at the bottom"></a><br>
+      <sub><b>Terminal</b><br>Guest-root shell with a real PTY, tabs and extra keys.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/recent-sessions.png"><img src="docs/screenshots/recent-sessions.png" width="100%" alt="Linexa recent sessions"></a><br>
-      <sub><b>Recent sessions</b><br>Jump back into recent terminal sessions.</sub>
+      <a href="docs/screenshots/package-manager.webp"><img src="docs/screenshots/package-manager.webp" width="100%" alt="Linexa Package Manager showing installed apt packages with delete and upgrade controls"></a><br>
+      <sub><b>Package manager</b><br>Installed packages, updates and removals across supported package managers.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/package-manager.png"><img src="docs/screenshots/package-manager.png" width="100%" alt="Linexa package manager"></a><br>
-      <sub><b>Package manager</b><br>Search and install packages from distro repositories.</sub>
+      <a href="docs/screenshots/files.webp"><img src="docs/screenshots/files.webp" width="100%" alt="Linexa Files screen showing Linux filesystem, Android storage and folder shortcuts"></a><br>
+      <sub><b>Files</b><br>Browse the Linux filesystem, shortcuts and Android storage.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/file-manager.png"><img src="docs/screenshots/file-manager.png" width="100%" alt="Linexa file manager"></a><br>
-      <sub><b>File manager</b><br>Browse and edit workspace files.</sub>
+      <a href="docs/screenshots/settings.webp"><img src="docs/screenshots/settings.webp" width="100%" alt="Linexa Settings screen showing theme, accent color and design style controls"></a><br>
+      <sub><b>Settings</b><br>Theme, accent color, design style and language.</sub>
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <a href="docs/screenshots/desktop-vnc.webp"><img src="docs/screenshots/desktop-vnc.webp" width="100%" alt="Linexa embedded VNC viewer showing an XFCE desktop with a terminal window"></a><br>
+  <sub><b>Desktop over VNC</b><br>A live XFCE session viewed through Linexa's built-in VNC client. Guest desktop support and device validation are partial — see <a href="#known-limitations">Known limitations</a>.</sub>
+</p>
 
 ### Installation and upgrade
 
@@ -169,15 +206,41 @@ no x86_64 PRoot binary is bundled. All bundled arm64 ELF segments and
 `libtermux.so` are 16 KiB-page aligned. Plan for about 16 MB for the APK plus
 several gigabytes for workspaces, depending on the distribution.
 
-This build is signed with the same project key as `0.1.0-beta` and `0.2.0`.
-Its `versionCode` (`1003`) is greater than `0.2.0`'s (`1002`), so it installs as
-an in-place upgrade and keeps existing workspaces. Back up important workspace
-data before major upgrades. Settings, workspaces, and the new design-style
-preference survive the upgrade; an existing installation is shown the
-introduction once because it has not recorded that it was viewed.
+This build is signed with the same project key as earlier beta releases, so
+existing beta installations upgrade in place; its `versionCode` (`1003`) is
+greater than `0.2.0`'s (`1002`) and keeps existing workspaces. Back up important
+workspace data before major upgrades. Settings, workspaces, and the new
+design-style preference survive the upgrade; an existing installation is shown
+the introduction once because it has not recorded that it was viewed.
 
 Linexa does not require root. PRoot provides a user-space guest environment;
 the Android app itself runs with ordinary app permissions.
+
+### Verify the download
+
+The v0.3.0 release publishes `app-release.apk` and `SHA256SUMS`. It is the only
+release currently available for download; older releases and AAB bundles have
+been removed. The signed APK is 15,834,811 bytes (15.1 MiB).
+
+```text
+APK SHA-256:                 682d71c4061d1fbc3b02264e8970b8711e29477c7339d7de2dd9004fe3351637
+Certificate SHA-256 digest:  AA:AB:44:EC:CF:4D:B1:5C:88:16:BD:34:F6:08:64:D7:70:54:32:BF:4F:60:5D:52:0C:00:D5:73:EE:63:C5:20
+```
+
+```bash
+sha256sum app-release.apk
+apksigner verify --print-certs app-release.apk
+```
+
+`apksigner` prints the same certificate digest in lowercase without colons.
+Never install a build with a different signing certificate over this one.
+Future updates must use the same project key.
+
+Linexa's in-app updater checks GitHub Releases from Global Settings only when
+you ask it to. It validates package name, signing certificate, version, size
+and SHA-256 before handing an update to Android's installer; every downloaded
+update must publish a file size and SHA-256. Checks and downloads are
+user-initiated, and no background update checks are performed.
 
 ### Known limitations
 
@@ -231,6 +294,10 @@ the Android app itself runs with ordinary app permissions.
   pending.
 - **Shared-storage sync is not implemented.** SAF folder grant records exist,
   but guests do not yet receive a synchronized mirror of a selected folder.
+- **No profile-switching UI yet.** Access profiles are chosen at install and
+  only set integration defaults; existing workspaces use `Legacy`, and there is
+  not yet a UI to change profiles. Profiles do not restrict networking and are
+  not a kernel security boundary.
 - **Device coverage is incomplete.** Release verification covers one arm64
   Android 17 device (API 37, 4 KiB pages) plus JVM/CI tests; Android 9–16,
   32-bit `armeabi-v7a` hardware, real 16 KiB-page hardware, and a full
@@ -311,6 +378,7 @@ state `GPL-3.0-only` for Linexa's own source.
 ### Documentation and links
 
 - [GitHub repository](https://github.com/ForExample25/Linexa)
+- [Project website](https://forexample25.github.io/Linexa/)
 - [Releases](https://github.com/ForExample25/Linexa/releases)
 - [Release changelog](./CHANGELOG.md)
 - [Issue tracker](https://github.com/ForExample25/Linexa/issues)
@@ -340,7 +408,7 @@ schema JSON.
 ## فارسی
 
 <p dir="rtl" align="right">
-Linexa محیط‌های لینوکس را به اندروید می‌آورد. این برنامه با استفاده از PRoot محیط‌های کاری لینوکس را به‌صورت ایزوله روی دستگاه شما ایجاد می‌کند؛ بنابراین می‌توانید بدون دسترسی روت یا نیاز به یک دستگاه لینوکس جداگانه، یک سیستم‌فایل ریشه نصب کنید، ترمینال واقعی باز کنید، فایل‌ها و بسته‌ها را مدیریت کنید، برنامه‌های فهرست را اجرا کنید و یک میزکار گرافیکی داشته باشید.
+Linexa محیط‌های لینوکس را به اندروید می‌آورد. این برنامه با استفاده از PRoot محیط‌های کاری لینوکس را به‌صورت ایزوله روی دستگاه شما ایجاد می‌کند؛ بنابراین می‌توانید بدون دسترسی روت یا نیاز به یک دستگاه لینوکس جداگانه، یک سیستم‌فایل ریشه نصب کنید، ترمینال واقعی باز کنید، فایل‌ها، بسته‌ها و برنامه‌های فهرست را مدیریت و اجرا کنید و به یک میزکار گرافیکی متصل شوید.
 </p>
 
 ### چه چیزی در ۰.۳.۰ تازه است
@@ -352,7 +420,7 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
 - **دو سبک طراحی** — Prompt Native (پیش‌فرض جدید: تک‌فاصله، گوشه‌های مستطیلی، خط‌چین‌ها و ناوبری نوار فرمان) و Haven Evolved (ظاهر گرد پیشین)، قابل تغییر مستقل از حالت روشن/تاریک و رنگ تأکید.
 - **یازده زبان رابط** — انگلیسی، فارسی، چینی ساده‌شده، هندی، روسی، عربی، آلمانی، فرانسوی، اسپانیایی، پرتغالی و ژاپنی، با انتخاب زبان مستقل برای برنامه. فارسی و عربی راست‌به‌چپ هستند؛ ترمینال، کد، مسیرها و میزکارهای راه‌دور چپ‌به‌راست می‌مانند.
 - **معرفی راهنمای نخستین اجرا** — جریان آشنایی که راه‌اندازی راهنما یا ورود دستی RootFS را پیشنهاد می‌دهد و در اجرای اول نمایش داده می‌شود و قابل ردشدن است.
-- **نمایه‌های دسترسی فضای کاری و مجوزها و یکپارچه‌سازی‌ها** — انتخاب نمایه محدود، پیشنهادی یا گسترده و بررسی قابلیت‌های اختیاری مانند حافظه مشترک، کلیپ‌بورد، بازکردن نشانی، اعلان‌ها و دسترسی شبکه.
+- **نمایه‌های دسترسی فضای کاری و مجوزها و یکپارچه‌سازی‌ها** — هنگام نصب فضا، نمایهٔ پیش‌فرض محدود، پیشنهادی یا گسترده را انتخاب کنید و سپس کلیدهای هر فضا را برای حافظه مشترک، کلیپ‌بورد، خروجی صدا، اعلان‌ها، بازکردن نشانی و اطلاعات سیستم میزبان بررسی کنید. نمایه‌ها فقط لایهٔ پیش‌فرض‌اند، کلیدهای صریح بر آن‌ها اولویت دارند و شبکه را محدود نمی‌کنند.
 - **یکپارچه‌سازی امن‌تر مهمان** — پل بررسی‌شده `open-url` (فقط http/https، صف محدود و محدودیت نرخ برای هر فضای کاری)، نمایه‌های اجرای هر برنامه با مقدارهای محیطی رمزگذاری‌شده و سیاست فرمان‌های نصب فهرست.
 - **بهبود پایداری و کار پس‌زمینه** — بررسی مطمئن‌تر به‌روزرسانی پیش از نصب، کاهش نوشتن و نمونه‌برداری پس‌زمینه، اصلاح تشخیص بسته‌های Alpine و سخت‌گیری بیشتر در پایان‌دادن فضای کاری و اعتبارسنجی آرشیو.
 - **حالت روان میزکار و بهبودهای VNC** — مقیاس یکنواخت میزکار VNC روی ۱۰۰٪، ۷۵٪ یا ۶۷٪ (با حفظ نسبت ابعاد و DPI) و امکان استفاده از فریم‌های ۱۶بیتی RGB565؛ نوشتن ورودی‌ها سریال‌شده، ارسال مستقیم فریم‌ها به سطح، بازاستفاده از بافرهای Raw، توقف درخواست‌های به‌روزرسانی در پس‌زمینه بدون قطع اتصال، غیرفعال‌سازی ترکیب‌گر XFCE فقط در اجرای اول در صورت نبود تنظیم کاربر و نصب سبک‌تر پیش‌تنظیم‌های APT با فهرست صریح بسته‌ها. پیش‌فرض‌ها تغییری نکرده‌اند.
@@ -379,52 +447,81 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
 
 | 🔐 **نمایه‌های دسترسی** | 🌐 **شبکه فضای کاری** | 🔒 **محلی و شفاف** |
 |:---|:---|:---|
-| نمایه دسترسی محدود، پیشنهادی یا گسترده را برای هر فضا انتخاب کنید و مجوزها و یکپارچه‌سازی‌ها را از زبانه امکانات مدیریت کنید. | DNS، فایل `/etc/hosts`، آینه‌های بسته و آینه دانلود RootFS را برای هر فضا تنظیم کنید. checksum همچنان از منبع رسمی گرفته می‌شود. | فراداده فضاها در Room روی دستگاه شما ذخیره می‌شود. بدون حساب کاربری، بدون وابستگی ابری و بدون روت. برنامه‌های شخص ثالث تحت پروانه‌های خودشان در **Settings → About** فهرست شده‌اند. |
+| هنگام نصب، لایهٔ پیش‌فرض محدود، پیشنهادی یا گسترده را انتخاب کنید و مجوزها و یکپارچه‌سازی‌ها را از زبانه امکانات مدیریت کنید. نمایه‌ها شبکه را محدود نمی‌کنند. | DNS، فایل `/etc/hosts`، آینه‌های بسته و آینه دانلود RootFS را برای هر فضا تنظیم کنید. checksum همچنان از منبع رسمی گرفته می‌شود. | فراداده فضاها در Room روی دستگاه شما ذخیره می‌شود. بدون حساب کاربری، بدون وابستگی ابری و بدون روت. برنامه‌های شخص ثالث تحت پروانه‌های خودشان در **Settings → About** فهرست شده‌اند. |
 
 | 🧭 **نشست‌ها و فرایندها** | 🔄 **به‌روزرسانی درون‌برنامه‌ای** | 🛡️ **APK تأییدشده** |
 |:---|:---|:---|
-| چند نشست ترمینال برای هر فضا مدیریت کنید، کارهای طولانی را در پس‌زمینه نگه دارید و فرایندهای فضا را با مدیر وظایف بررسی یا متوقف کنید. | انتشارهای GitHub را از تنظیمات کلی بررسی کنید، یادداشت‌ها را بخوانید و بدون خروج از برنامه به‌روزرسانی را نصب کنید. | هر به‌روزرسانی دانلودشده باید حجم و SHA-256 منتشرشده داشته باشد؛ Linexa بسته، گواهی امضا، نسخه، حجم و هش را پیش از رسیدن به نصب‌کننده اندروید بررسی می‌کند. |
+| چند نشست ترمینال برای هر فضا مدیریت کنید، کارهای طولانی را در پس‌زمینه نگه دارید و فرایندهای فضا را با مدیر وظایف بررسی یا متوقف کنید. | انتشارهای GitHub را از تنظیمات کلی بررسی کنید، یادداشت‌ها را بخوانید و بدون خروج از برنامه به‌روزرسانی را نصب کنید. بررسی و دانلود به‌درخواست شماست و بررسی پس‌زمینه انجام نمی‌شود. | هر به‌روزرسانی دانلودشده باید حجم و SHA-256 منتشرشده داشته باشد؛ Linexa بسته، گواهی امضا، نسخه، حجم و هش را پیش از رسیدن به نصب‌کننده اندروید بررسی می‌کند. |
+
+### یکپارچگی اندروید و پل‌های سیستمی
+
+نمایه‌های دسترسی هنگام نصب فضای کاری انتخاب می‌شوند. کلیدهای صریح هر فضا بر پیش‌فرض نمایه اولویت دارند، مجوزهای اندروید سراسری‌اند و فقط می‌توانند دسترسی را کم کنند، و نمایه‌ها زندان یا مرز امنیتی کرنل نیستند. نمایه‌ها شبکه را محدود نمی‌کنند: همهٔ فضاهای کاری پشتهٔ شبکهٔ میزبان را به اشتراک می‌گذارند. رابط تغییر نمایه برای فضاهای موجود هنوز پیاده‌سازی نشده است.
+
+| یکپارچه‌سازی | آنچه در ۰.۳.۰ کار می‌کند | پیش‌فرض |
+|:---|:---|:---|
+| **اعلان‌ها** | `notify-send` مهمان اعلان‌های واقعی اندروید را نمایش می‌دهد. در اندروید ۱۳+ مجوز اعلان فقط با اقدام صریح «اجازه» درخواست می‌شود. | در پیشنهادی و گسترده روشن |
+| **کلیپ‌بورد و خروجی صدا** | پل‌های فایل‌محور داخل RootFS فضای کاری، کلیپ‌بورد مهمان و پخش ALSA/PulseAudio را به کلیپ‌بورد اندروید و `AudioTrack` متصل می‌کنند. | در پیشنهادی و گسترده روشن |
+| **بازکردن نشانی** | درخواست‌های `xdg-open` مهمان در میزبان بررسی می‌شوند: فقط HTTP/HTTPS، رکوردها و نشانی‌های کران‌دار، nonce یک‌بارمصرف، محدودیت نرخ برای هر فضای کاری و بازشدن با مرورگر پیش‌فرض. | در پیشنهادی و گسترده روشن |
+| **حافظهٔ مشترک** | پوشهٔ متعلق به برنامه در `/mnt/shared` سوار می‌شود. رکوردهای مجوز پوشهٔ SAF وجود دارند اما آینه‌سازی و همگام‌سازی برای مهمان پیاده‌سازی نشده است. | در پیشنهادی و گسترده روشن |
+| **اطلاعات سیستم میزبان** | Device & System Information حقایق میزبان اندروید را می‌خواند. مهمان‌ها موارد انتخابی را از طریق متغیرهای `LINEXA_HOST_*`، لایه‌های فقط‌خواندنی `/proc`، فایل `/run/linexa/hostinfo.conf` و ابزار فقط‌خواندنی `linexa-hostinfo` دریافت می‌کنند. | حداقل حقایق به‌صورت پیش‌فرض؛ کلیدهای بیشتر اختیاری |
+| **میکروفون** | در همهٔ نمایه‌ها خاموش است. فعال‌سازی، مجوز `RECORD_AUDIO` اندروید را درخواست می‌کند و ضبط فقط تا زمانی که برنامهٔ مهمان FIFO را می‌خواند انجام می‌شود؛ چیزی روی میزبان ذخیره نمی‌شود. | اختیاری؛ پیش‌فرض خاموش |
+| **SSH و میزکار** | سرویس‌های فضای کاری. حالت VNC به سرور X و `Xvnc` در مهمان نیاز دارد؛ حالت WebView فقط به نشانی loopback ارائه‌شده توسط مهمان محدود است. | SSH پیش‌فرض خاموش؛ میزکار وابسته به مهمان |
+| **شتاب GPU** | قابلیت کنترل‌شدهٔ GPU وجود دارد اما چون کتابخانه‌های میزبان VirGL همراه نیستند `UNAVAILABLE` گزارش می‌دهد. مهمان‌ها از رندر نرم‌افزاری Mesa استفاده می‌کنند. | خاموش؛ بدون شتاب |
+| **بلوتوث، موقعیت مکانی، دوربین، USB** | در ۰.۳.۰ پل قابلیت، کلید عملیاتی یا درخواست مجوزی موجود نیست. | پیاده‌سازی نشده |
+
+جزئیات در
+[`docs/features/SECURITY_AND_PERMISSIONS.md`](./docs/features/SECURITY_AND_PERMISSIONS.md)،
+[`docs/features/HOST_SYSTEM_INFO.md`](./docs/features/HOST_SYSTEM_INFO.md)
+و [`docs/features/AUDIO_AND_MICROPHONE.md`](./docs/features/AUDIO_AND_MICROPHONE.md)
+آمده است.
 
 ### تصاویر برنامه
+
+تصاویر واقعی از Linexa روی اندروید، بدون تغییر.
 
 <table width="100%">
   <tr>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/home.png"><img src="docs/screenshots/home.png" width="100%" alt="صفحه خانه Linexa"></a><br>
-      <sub><b>خانه</b><br>فضاهای کاری و دسترسی‌های سریع در یک نگاه.</sub>
+      <a href="docs/screenshots/workspaces.webp"><img src="docs/screenshots/workspaces.webp" width="100%" alt="صفحه فضاهای کاری Linexa با فهرست فضاهای Alpine و Debian و وضعیت آماده"></a><br>
+      <sub><b>فضاهای کاری</b><br>محیط‌های نصب‌شده با نوع، اندازه و وضعیت در یک نگاه.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/activity.png"><img src="docs/screenshots/activity.png" width="100%" alt="نمای فعالیت Linexa"></a><br>
-      <sub><b>فعالیت</b><br>نمای کلی فعالیت و منابع فضای کاری.</sub>
+      <a href="docs/screenshots/rootfs-catalog.webp"><img src="docs/screenshots/rootfs-catalog.webp" width="100%" alt="فهرست RootFS Linexa با انتشارهای Debian، Alpine Linux، Ubuntu و Arch Linux ARM"></a><br>
+      <sub><b>فهرست RootFS</b><br>انتخاب توزیع، انتشار و معماری پیش از نصب.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/workspace.png"><img src="docs/screenshots/workspace.png" width="100%" alt="نمای فضای کاری Linexa"></a><br>
-      <sub><b>فضای کاری</b><br>ترمینال، میزکار و نشست‌ها در یک صفحه.</sub>
+      <a href="docs/screenshots/access-profiles.webp"><img src="docs/screenshots/access-profiles.webp" width="100%" alt="صفحه بازبینی نصب Linexa با نمایه‌های دسترسی و وضعیت مجوزها و یکپارچه‌سازی‌ها"></a><br>
+      <sub><b>نمایه‌های دسترسی</b><br>تنظیم پیش‌فرض‌های یکپارچه‌سازی و بررسی مجوزها پیش از نصب.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/sessions.png"><img src="docs/screenshots/sessions.png" width="100%" alt="نشست‌های ترمینال Linexa"></a><br>
-      <sub><b>نشست‌ها</b><br>نشست‌های باز و پایان‌یافته با جست‌وجو و فیلتر.</sub>
+      <a href="docs/screenshots/workspace-apps.webp"><img src="docs/screenshots/workspace-apps.webp" width="100%" alt="زبانه برنامه‌های فضای کاری Linexa با LibreOffice، GIMP، Krita، Visual Studio Code، VLC و برنامه‌های دیگر فهرست"></a><br>
+      <sub><b>برنامه‌های فضای کاری</b><br>مرور، نصب و مدیریت برنامه‌های فهرست برای هر فضا.</sub>
     </td>
   </tr>
   <tr>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/terminal.png"><img src="docs/screenshots/terminal.png" width="100%" alt="ترمینال Linexa"></a><br>
-      <sub><b>ترمینال</b><br>ترمینال PTY کامل با کلیدهای اضافی.</sub>
+      <a href="docs/screenshots/terminal.webp"><img src="docs/screenshots/terminal.webp" width="100%" alt="ترمینال Linexa در حال اجرای fastfetch در فضای کاری Debian 13 با هویت ریشه مهمان و کلیدهای اضافی"></a><br>
+      <sub><b>ترمینال</b><br>پوستهٔ ریشهٔ مهمان با PTY واقعی، زبانه‌ها و کلیدهای اضافی.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/recent-sessions.png"><img src="docs/screenshots/recent-sessions.png" width="100%" alt="نشست‌های اخیر Linexa"></a><br>
-      <sub><b>نشست‌های اخیر</b><br>بازگشت سریع به نشست‌های ترمینال اخیر.</sub>
+      <a href="docs/screenshots/package-manager.webp"><img src="docs/screenshots/package-manager.webp" width="100%" alt="مدیر بسته Linexa با نمایش بسته‌های نصب‌شده apt و کنترل‌های حذف و به‌روزرسانی"></a><br>
+      <sub><b>مدیر بسته</b><br>بسته‌های نصب‌شده، به‌روزرسانی‌ها و حذف در مدیرهای بستهٔ پشتیبانی‌شده.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/package-manager.png"><img src="docs/screenshots/package-manager.png" width="100%" alt="مدیر بسته Linexa"></a><br>
-      <sub><b>مدیر بسته</b><br>جست‌وجو و نصب بسته از مخازن توزیع.</sub>
+      <a href="docs/screenshots/files.webp"><img src="docs/screenshots/files.webp" width="100%" alt="صفحه فایل‌های Linexa با نمایش سیستم‌فایل لینوکس، حافظه اندروید و میان‌برهای پوشه"></a><br>
+      <sub><b>فایل‌ها</b><br>مرور سیستم‌فایل لینوکس، میان‌برها و حافظهٔ اندروید.</sub>
     </td>
     <td width="25%" align="center" valign="top">
-      <a href="docs/screenshots/file-manager.png"><img src="docs/screenshots/file-manager.png" width="100%" alt="مدیر فایل Linexa"></a><br>
-      <sub><b>مدیر فایل</b><br>مرور و ویرایش فایل‌های فضای کاری.</sub>
+      <a href="docs/screenshots/settings.webp"><img src="docs/screenshots/settings.webp" width="100%" alt="صفحه تنظیمات Linexa با کنترل‌های پوسته، رنگ تأکید و سبک طراحی"></a><br>
+      <sub><b>تنظیمات</b><br>پوسته، رنگ تأکید، سبک طراحی و زبان.</sub>
     </td>
   </tr>
 </table>
+
+<p align="center">
+  <a href="docs/screenshots/desktop-vnc.webp"><img src="docs/screenshots/desktop-vnc.webp" width="100%" alt="نمایشگر VNC داخلی Linexa با میزکار XFCE و پنجره ترمینال"></a><br>
+  <sub><b>میزکار روی VNC</b><br>نشست زندهٔ XFCE در کلاینت VNC داخلی Linexa. پشتیبانی میزکار مهمان و اعتبارسنجی دستگاه جزئی است — بخش محدودیت‌های شناخته‌شده را ببینید.</sub>
+</p>
 
 ### نصب و به‌روزرسانی
 
@@ -440,9 +537,27 @@ Linexa محیط‌های لینوکس را به اندروید می‌آورد. 
 
 **پیش‌نیازها:** اندروید ۹ (API 28) یا جدیدتر. APK همگانی کتابخانه‌های بومی را برای `arm64-v8a` و `armeabi-v7a` دارد؛ `arm64-v8a` معماری آزموده‌شده و پشتیبانی‌شده است. کتابخانه‌های `armeabi-v7a` همراه بسته‌اند اما روی دستگاه واقعی تأیید نشده‌اند. دستگاه‌ها و شبیه‌سازهای x86_64 پشتیبانی نمی‌شوند چون PRoot برای x86_64 همراه نیست. همه بخش‌های ELF بومی arm64 و `libtermux.so` برای صفحه‌های ۱۶ کیلوبایتی هم‌تراز شده‌اند. حدود ۱۶ مگابایت برای APK و چند گیگابایت برای فضاهای کاری (بسته به توزیع) در نظر بگیرید.
 
-این نسخه با همان کلید پروژه برای `0.1.0-beta` و `0.2.0` امضا شده و `versionCode` آن (۱۰۰۳) از نسخه ۰.۲.۰ (۱۰۰۲) بزرگ‌تر است؛ بنابراین به‌صورت به‌روزرسانی درجا نصب می‌شود و فضاهای کاری موجود حفظ می‌شوند. پیش از به‌روزرسانی‌های مهم از داده‌های مهم فضای کاری نسخه پشتیبان بگیرید.
+این نسخه با همان کلید پروژهٔ نسخه‌های بتای قبلی امضا شده است؛ بنابراین نصب‌های بتای موجود به‌صورت درجا به‌روزرسانی می‌شوند. `versionCode` آن (۱۰۰۳) از نسخه ۰.۲.۰ (۱۰۰۲) بزرگ‌تر است و فضاهای کاری موجود را حفظ می‌کند. پیش از به‌روزرسانی‌های مهم از داده‌های مهم فضای کاری نسخه پشتیبان بگیرید. تنظیمات، فضاهای کاری و ترجیح جدید سبک طراحی پس از به‌روزرسانی حفظ می‌شوند؛ نصب موجود یک‌بار معرفی را می‌بیند زیرا هنوز مشاهدهٔ آن ثبت نشده است.
 
 Linexa به روت نیاز ندارد. PRoot یک محیط مهمان در فضای کاربر فراهم می‌کند و خود برنامه اندروید با مجوزهای معمول برنامه اجرا می‌شود.
+
+### بررسی دانلود
+
+نسخهٔ ۰.۳.۰ فایل‌های `app-release.apk` و `SHA256SUMS` را منتشر می‌کند. این تنها نسخهٔ در دسترس برای دانلود است؛ نسخه‌های قدیمی و بسته‌های AAB حذف شده‌اند. اندازهٔ APK امضاشده ۱۵٬۸۳۴٬۸۱۱ بایت (حدود ۱۵.۱ مگابایت) است.
+
+```text
+APK SHA-256:                 682d71c4061d1fbc3b02264e8970b8711e29477c7339d7de2dd9004fe3351637
+Certificate SHA-256 digest:  AA:AB:44:EC:CF:4D:B1:5C:88:16:BD:34:F6:08:64:D7:70:54:32:BF:4F:60:5D:52:0C:00:D5:73:EE:63:C5:20
+```
+
+```bash
+sha256sum app-release.apk
+apksigner verify --print-certs app-release.apk
+```
+
+`apksigner` همان اثر انگشت گواهی را با حروف کوچک و بدون دونقطه چاپ می‌کند. هرگز نسخه‌ای با گواهی امضای متفاوت را روی این نسخه نصب نکنید؛ به‌روزرسانی‌های بعدی باید از همان کلید پروژه استفاده کنند.
+
+به‌روزرسان درون‌برنامه‌ای Linexa فقط زمانی که از تنظیمات کلی درخواست کنید GitHub Releases را بررسی می‌کند. پیش از تحویل به نصب‌کنندهٔ اندروید، نام بسته، گواهی امضا، نسخه، اندازه و SHA-256 را بررسی می‌کند؛ هر به‌روزرسانی دانلودشده باید اندازهٔ فایل و SHA-256 منتشرشده داشته باشد. بررسی و دانلود به‌درخواست شماست و بررسی پس‌زمینه انجام نمی‌شود.
 
 ### محدودیت‌های شناخته‌شده
 
@@ -456,6 +571,7 @@ Linexa به روت نیاز ندارد. PRoot یک محیط مهمان در فض
 - **شکاف‌های بررسی دانلود.** برخی ورودی‌های فهرست هنوز بدون digest ثابت دانلود می‌شوند و دانلود RootFS از برخی آینه‌های بالادستی به انتقال/منبع checksum بالادست تکیه دارد. سیاست نصب فهرست این موارد را گزارش می‌کند.
 - **بازبینی ترجمه‌ها.** عربی، آلمانی، فرانسوی، اسپانیایی، پرتغالی و ژاپنی پیش‌نویس‌های ماشینی بازبینی‌شده از نظر اصطلاحات و قالب هستند، نه بازبینی گویشور بومی؛ فارسی، چینی، هندی و روسی بازبینی پیشین داشته‌اند اما بازبینی کامل بومی و بررسی نمایش روی دستگاه هنوز مانده است.
 - **همگام‌سازی حافظه مشترک پیاده‌سازی نشده است.** رکوردهای مجوز پوشه SAF وجود دارند اما مهمان‌ها هنوز نسخه همگام‌شده‌ای از پوشه انتخاب‌شده دریافت نمی‌کنند.
+- **رابط تغییر نمایه هنوز وجود ندارد.** نمایه‌های دسترسی هنگام نصب انتخاب می‌شوند و فقط پیش‌فرض‌های یکپارچه‌سازی را تعیین می‌کنند؛ فضاهای موجود `Legacy` هستند و هنوز رابطی برای تغییر نمایه نیست. نمایه‌ها شبکه را محدود نمی‌کنند و مرز امنیتی کرنل نیستند.
 - **پوشش دستگاه ناقص است.** تأیید نسخه شامل یک دستگاه arm64 با اندروید ۱۷ (API 37، صفحه‌های ۴ کیلوبایتی) و آزمون‌های JVM/CI است؛ اندروید ۹ تا ۱۶، دستگاه ۳۲بیتی `armeabi-v7a`، سخت‌افزار واقعی ۱۶ کیلوبایتی و ماتریس کامل پایان‌دادن میزکار/SSH هنوز به تأیید دستگاهی نیاز دارند. ده از سیزده سناریوی چرخهٔ عمر WPL موفق شدند؛ سناریوهای طولانی idle به‌دلیل لمس‌های رابط کاربری دستگاه و freeze شدن برنامه در پس‌زمینه آلوده شدند و به‌عنوان مسدود ثبت شدند، نه موفق. آزمون‌های `RuntimeDeviceTest`، `InstallProbeThrottleAuditTest` و `TerminalLatencyAuditTest` پس از اصلاح‌های فقط-آزمونی harness موفق شدند. دو آزمون smoke رابط کاربری (ناوبری و تنظیمات) روی API 37 در `espresso-core 3.6.1` (`InputManager.getInstance`) شکست می‌خورند که ناسازگاری چارچوب آزمون است، نه کرش برنامه. APK انتشار تولیدی به‌صورت ایستا بررسی شد و روی بسته تولیدی موجود نصب نشد.
 
 جزئیات و کارهای بعدی در
@@ -526,6 +642,7 @@ Linexa نرم‌افزار آزاد است: می‌توانید آن را تحت
 ### مستندات و پیوندها
 
 - [مخزن GitHub](https://github.com/ForExample25/Linexa)
+- [وب‌سایت پروژه](https://forexample25.github.io/Linexa/)
 - [انتشارها](https://github.com/ForExample25/Linexa/releases)
 - [تغییرات نسخه](./CHANGELOG.md)
 - [پیگیری مشکلات](https://github.com/ForExample25/Linexa/issues)
