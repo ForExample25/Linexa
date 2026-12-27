@@ -339,7 +339,7 @@
         <ol class="steps">
           <li><strong>Download</strong> the signed APK from the <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">v0.3.0 release</a>. The release page also publishes <code>SHA256SUMS</code> and the signing certificate fingerprint.</li>
           <li><strong>Allow</strong> installs from your browser or file manager when Android asks. This is the normal sideload prompt.</li>
-          <li><strong>Open</strong> the APK and install it. Builds from 0.1.0-beta and 0.2.0 upgrade in place and keep existing workspaces, settings and language. Back up important workspace data first.</li>
+          <li><strong>Open</strong> the APK and install it. Existing beta installations upgrade in place and keep existing workspaces, settings and language. Back up important workspace data first.</li>
           <li><strong>Launch</strong> Linexa. On a fresh install the introduction offers guided setup or manual RootFS import; then choose <em>Add a Workspace</em> and select its access profile.</li>
         </ol>
         <aside class="release-card" aria-label="0.3.0 release details">
@@ -351,7 +351,7 @@
             <div><dt>Version code</dt><dd>1003</dd></div>
             <div><dt>Android</dt><dd>9+ · minSdk 28 · targetSdk 36</dd></div>
             <div><dt>Architectures</dt><dd>arm64-v8a (tested) · armeabi-v7a (packaged, unverified)</dd></div>
-            <div><dt>Signing</dt><dd>Same project key as 0.1.0-beta and 0.2.0</dd></div>
+            <div><dt>Signing</dt><dd>Same project key as earlier beta builds</dd></div>
             <div><dt>License</dt><dd>GPL-3.0-only</dd></div>
             <div><dt>Released</dt><dd>26 Dec 2026</dd></div>
           </dl>
@@ -380,7 +380,7 @@
       <div class="section-head">
         <p class="kicker">Verify</p>
         <h2>Check what you downloaded.</h2>
-        <p>Every release publishes SHA-256 checksums and the signing certificate fingerprint. Future updates must use the same certificate.</p>
+        <p>The current release publishes the APK SHA-256 checksum and signing certificate fingerprint. Future updates must use the same certificate.</p>
       </div>
       <div class="verify-grid">
         <div class="code-card">
@@ -404,7 +404,7 @@
 <span class="prompt">$</span> apksigner verify --print-certs app-release.apk
 Verified using v2 scheme: true
 Certificate SHA-256 digest: aaab44eccf4db15c8816bd34f60864d7705432bf4f605d520c00d573ee63c520</code></pre>
-      <p class="micro">Release assets: <code>app-release.apk</code>, <code>app-release.aab</code> and <code>SHA256SUMS</code>. Do not install a build with a different certificate over this one. The <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">v0.3.0 release page</a> carries the release notes and checksum asset.</p>
+      <p class="micro">Release assets: <code>app-release.apk</code> and <code>SHA256SUMS</code>. Older releases and AAB bundles are not distributed. Do not install a build with a different certificate over this one. The <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">v0.3.0 release page</a> carries the release notes and checksum file.</p>
     </section>
 
     <section id="compatibility" class="band">
@@ -465,13 +465,13 @@ Certificate SHA-256 digest: aaab44eccf4db15c8816bd34f60864d7705432bf4f605d520c00
         <div class="section-head">
           <p class="kicker">Distribution</p>
           <h2>Where to get Linexa.</h2>
-          <p>GitHub Releases is the only currently published channel. Store listings are not claimed here until a storefront listing is confirmed.</p>
+          <p>GitHub Releases is the only currently published channel and keeps only the latest APK available. Store listings are not claimed here until a storefront listing is confirmed.</p>
         </div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Channel</th><th>Status</th><th>Notes</th></tr></thead>
             <tbody>
-              <tr><td><strong>GitHub Releases</strong></td><td data-label="Status"><span class="pill live">Available</span></td><td data-label="Notes">Signed APK, AAB, <code>SHA256SUMS</code>, release notes and source tag.</td></tr>
+              <tr><td><strong>GitHub Releases</strong></td><td data-label="Status"><span class="pill live">Available</span></td><td data-label="Notes">Latest signed APK, <code>SHA256SUMS</code>, release notes and source tag; older releases are removed.</td></tr>
               <tr><td>Google Play</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">No confirmed Play Console listing.</td></tr>
               <tr><td>Samsung · Xiaomi · Huawei</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">No confirmed storefront listing or developer account.</td></tr>
               <tr><td>Amazon · Aptoide · Uptodown · APKPure</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">No confirmed third-party storefront listings.</td></tr>
