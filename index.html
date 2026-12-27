@@ -4,21 +4,26 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Linexa — Linux workspaces on Android, without root</title>
-  <meta name="description" content="Linexa runs isolated Linux workspaces on Android with a real terminal, file manager, package manager, and optional VNC desktop. No root. GPL-3.0. Direct signed APK.">
-  <meta name="theme-color" content="#0A0E0F">
+  <meta name="description" content="Linexa runs isolated Linux workspaces on Android with a real PTY terminal, app launcher, package manager, file manager, Android bridges and an optional VNC desktop. Stable 0.3.0, signed APK, no root, GPL-3.0-only.">
+  <meta name="theme-color" content="#07100c">
+  <link rel="canonical" href="https://forexample25.github.io/Linexa/">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Linexa — Linux workspaces on Android">
-  <meta property="og:description" content="Run isolated Linux workspaces on Android with a terminal, files, packages, and an optional desktop. No root. No account. No analytics.">
+  <meta property="og:description" content="Install a Linux root filesystem, run a real terminal, manage files and packages, and connect to a graphical desktop — without root, an account, or a cloud service.">
   <meta property="og:url" content="https://forexample25.github.io/Linexa/">
   <meta property="og:image" content="https://forexample25.github.io/Linexa/assets/feature-graphic.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Linexa — Linux workspaces on Android. Stable release 0.3.0.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Linexa — Linux workspaces on Android">
-  <meta name="twitter:description" content="Run isolated Linux workspaces on Android with a terminal, files, packages, and an optional desktop. No root.">
+  <meta name="twitter:description" content="Real Linux workspaces, terminal, files, packages and desktop access on Android. No root, no account.">
   <meta name="twitter:image" content="https://forexample25.github.io/Linexa/assets/feature-graphic.png">
   <link rel="icon" href="assets/favicon.png" type="image/png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <link rel="stylesheet" href="styles.css">
   <link rel="alternate" type="application/json" href="release.json" title="Linexa release metadata">
+  <link rel="preload" as="image" href="assets/screenshots/terminal.webp" type="image/webp">
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -26,9 +31,9 @@
     "name": "Linexa",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Android 9+",
-    "softwareVersion": "0.1.0-beta",
-    "fileSize": "57257408",
-    "downloadUrl": "https://github.com/ForExample25/Linexa/releases/download/v0.1.0-beta/app-release.apk",
+    "softwareVersion": "0.3.0",
+    "fileSize": "15834811",
+    "downloadUrl": "https://github.com/ForExample25/Linexa/releases/download/v0.3.0/app-release.apk",
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "author": { "@type": "Organization", "name": "Linexa project", "url": "https://github.com/ForExample25/Linexa" }
@@ -38,14 +43,35 @@
 <body>
   <a class="skip" href="#main">Skip to content</a>
 
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-layers" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></g></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M12 15V3m9 12v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></g></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="M12 19h8M4 17l6-6-6-6"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594zM20 2v4m2-2h-4"/><circle cx="4" cy="20" r="2"/></g></symbol>
+    <symbol id="i-smartphone" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></g></symbol>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8m-4-4v4"/></g></symbol>
+    <symbol id="i-package" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73zm1 .27V12"/><path d="M3.29 7 12 12l8.71-5M7.5 4.27l9 5.15"/></g></symbol>
+    <symbol id="i-languages" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1m14 20-5-10-5 10m2-4h6"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5m5 4a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></g></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></g></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></g></symbol>
+    <symbol id="i-download-simple" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M12 3v12m-5-5 5 5 5-5M5 21h14"/></g></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9" d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></g></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5M10 9H8m8 4H8m8 4H8"/></g></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  </svg>
+
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="/Linexa/" aria-label="Linexa home">
-        <img src="assets/icon.png" width="36" height="36" alt="">
+      <a class="brand" href="./" aria-label="Linexa home">
+        <img src="assets/icon.png" width="34" height="34" alt="">
         <span>Linexa</span>
       </a>
       <nav aria-label="Primary">
         <a href="#features">Features</a>
+        <a href="#android">Android integration</a>
         <a href="#screenshots">Screenshots</a>
         <a href="#install">Install</a>
         <a href="#verify">Verify</a>
@@ -56,29 +82,55 @@
   </header>
 
   <main id="main">
-    <section class="hero wrap">
-      <div class="hero-copy">
-        <p class="eyebrow"><span class="dot"></span> Android 9+ · arm64-v8a / armeabi-v7a</p>
-        <h1>Linux workspaces<br><span>on Android.</span></h1>
-        <p class="lede">Create isolated Linux environments, open a real PTY terminal, manage files and packages, and connect to an optional VNC desktop — without root, an account, or a cloud service.</p>
-        <div class="actions">
-          <a class="button primary" href="https://github.com/ForExample25/Linexa/releases/download/v0.1.0-beta/app-release.apk">Download signed APK</a>
-          <a class="button ghost" href="https://github.com/ForExample25/Linexa">View source</a>
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="dot"></span> Stable release 0.3.0 · Android 9+</p>
+          <h1>Linux workspaces<br><span>on Android.</span></h1>
+          <p class="lede">Install a Linux root filesystem, run a real terminal, manage files and packages, and open a graphical desktop — without root, an account, or a cloud service.</p>
+          <div class="actions">
+            <a class="button primary" href="https://github.com/ForExample25/Linexa/releases/download/v0.3.0/app-release.apk">
+              <svg class="icon" aria-hidden="true"><use href="#i-download-simple"></use></svg>
+              Download signed APK
+            </a>
+            <a class="button ghost" href="https://github.com/ForExample25/Linexa">
+              <svg class="icon" aria-hidden="true"><use href="#i-code"></use></svg>
+              View source
+            </a>
+          </div>
+          <ul class="hero-highlights" aria-label="Highlights">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> No root required</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> Real PTY terminal</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> Android-aware bridges</li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg> 11 languages</li>
+          </ul>
+          <p class="micro hero-meta">Stable 0.3.0 · 15,834,811 B (15.1 MiB) · GPL-3.0-only · <a href="#verify">verify the checksum</a></p>
         </div>
-        <p class="micro">Beta software · 54.6 MiB · GPL-3.0-only · <a href="#verify">verify the checksum</a></p>
-      </div>
-      <div class="hero-device">
-        <img src="assets/screenshots/01-home.png" width="1080" height="1920" alt="Linexa home screen showing Linux workspace cards">
+
+        <div class="hero-visual" aria-label="Linexa app screens: Workspaces, terminal and desktop">
+          <div class="hero-stage">
+            <div class="hero-blob" aria-hidden="true"></div>
+            <div class="device device-back">
+              <img src="assets/screenshots/workspaces.webp" width="610" height="1356" alt="Linexa Workspaces screen listing Alpine and Debian Linux workspaces">
+            </div>
+            <div class="device device-front">
+              <img src="assets/screenshots/terminal.webp" width="610" height="1356" fetchpriority="high" alt="Linexa terminal running fastfetch in a Debian 13 workspace as guest root">
+            </div>
+            <div class="device device-desktop">
+              <img src="assets/screenshots/desktop-vnc.webp" width="1356" height="610" alt="Linexa embedded VNC desktop showing an XFCE session and terminal window">
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
-    <section class="strip">
+    <section class="strip" aria-label="Release overview">
       <div class="wrap strip-inner">
-        <div><strong>0.1.0-beta</strong><span>Current release</span></div>
-        <div><strong>57,257,408 B</strong><span>Signed APK</span></div>
-        <div><strong>API 28–34</strong><span>Android 9+</span></div>
+        <div><strong>0.3.0</strong><span>Stable release</span></div>
+        <div><strong>15.1 MiB</strong><span>Signed APK</span></div>
         <div><strong>No root</strong><span>PRoot runtime</span></div>
-        <div><strong>No account</strong><span>Local-first</span></div>
+        <div><strong>Android 9+</strong><span>minSdk 28 · targetSdk 36</span></div>
+        <div><strong>GPL-3.0-only</strong><span>Free software</span></div>
       </div>
     </section>
 
@@ -86,78 +138,240 @@
       <div class="section-head">
         <p class="kicker">What it does</p>
         <h2>A Linux environment that fits in your pocket.</h2>
-        <p>Linexa is a workspace manager, not an emulator. Each workspace has its own root filesystem, sessions, packages, and settings.</p>
+        <p>Linexa is a workspace manager, not an emulator. Each workspace has its own root filesystem, sessions, apps and settings, with Android integration you opt into.</p>
       </div>
-      <div class="grid features">
+      <div class="feature-grid">
         <article class="card">
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg></div>
           <h3>Isolated workspaces</h3>
-          <p>Run multiple Linux environments and switch between them. Each keeps its own files and configuration.</p>
+          <p>Run multiple Linux environments side by side. Each workspace keeps its own root filesystem, sessions, packages and settings.</p>
         </article>
         <article class="card">
-          <h3>RootFS installer</h3>
-          <p>Import a <code>.tar.gz</code>, <code>.tar.xz</code>, or <code>.tar.zst</code> archive, or download Alpine, Ubuntu, Arch Linux ARM, Debian, or Fedora.</p>
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg></div>
+          <h3>Redesigned RootFS setup</h3>
+          <p>Browse a refreshed remote distribution catalog, choose guided or manual install, and pick a release and architecture with fail-closed compatibility checks.</p>
         </article>
         <article class="card">
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg></div>
           <h3>Real PTY terminal</h3>
-          <p>ANSI/cursor rendering, scrollback, selection, copy/paste, pinch-to-zoom, and an extra-keys row.</p>
+          <p>Persistent terminals with ANSI and cursor rendering, scrollback, selection, copy and paste, pinch-to-zoom, tabs and an extra-keys row. New sessions start as guest root inside PRoot.</p>
         </article>
         <article class="card">
-          <h3>Package manager</h3>
-          <p>Search, install, update, and remove packages through apt, pacman, apk, dnf, or zypper.</p>
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-sparkles"></use></svg></div>
+          <h3>App launcher</h3>
+          <p>Install catalog applications and inspect metadata, prerequisites, logs and installed versions. Set per-app launch options and recover interrupted operations.</p>
         </article>
         <article class="card">
-          <h3>Files and SAF</h3>
-          <p>Browse, edit, import, and export files. The Storage Access Framework provider works without all-files access.</p>
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-smartphone"></use></svg></div>
+          <h3>Android integration</h3>
+          <p>Choose a workspace access profile and control guest–host bridges for notifications, clipboard, audio output, URL opening, microphone and host system facts.</p>
         </article>
         <article class="card">
-          <h3>Optional desktop</h3>
-          <p>Connect through the built-in VNC client or a local WebView. VNC mode needs Xvnc inside the guest.</p>
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-monitor"></use></svg></div>
+          <h3>Desktop access</h3>
+          <p>Open a graphical session through the built-in VNC viewer or a loopback-only WebView. VNC smooth scaling supports 100%, 75% and 67% with optional 16-bit frames.</p>
         </article>
+        <article class="card">
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-package"></use></svg></div>
+          <h3>Packages and files</h3>
+          <p>Manage packages through apt, pacman, apk, dnf or zypper with a per-workspace queue. Browse and edit workspace files, or share a root through the Storage Access Framework provider.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-languages"></use></svg></div>
+          <h3>Design styles and languages</h3>
+          <p>Switch between Prompt Native and Haven Evolved, light or dark mode and four accent palettes, in eleven interface languages including right-to-left Persian and Arabic.</p>
+        </article>
+        <article class="card">
+          <div class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg></div>
+          <h3>Verified in-app updates</h3>
+          <p>Check GitHub Releases from Settings and install an update without leaving the app. Published size and SHA-256, package, signing certificate, version and hash are checked before Android's installer sees the APK.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="android" class="band">
+      <div class="wrap section">
+        <div class="section-head">
+          <p class="kicker">Android integration</p>
+          <h2>Linux guests that work with the system — on your terms.</h2>
+          <p>Workspace access profiles set integration defaults. Per-workspace toggles remain explicit overrides, and Android permissions are requested only when you enable a capability that needs them.</p>
+        </div>
+
+        <div class="profile-grid">
+          <article class="profile-card">
+            <h3>Restricted</h3>
+            <p>All toggle-backed integrations start off. Custom bind mounts are denied.</p>
+          </article>
+          <article class="profile-card default">
+            <div class="profile-top"><h3>Recommended</h3><span class="pill live">Default</span></div>
+            <p>Clipboard, notifications, audio output, shared storage and open-url start on. Microphone, SSH and GPU start off; custom bind mounts are denied.</p>
+          </article>
+          <article class="profile-card">
+            <h3>Extended</h3>
+            <p>Same starting defaults as Recommended, with validated custom bind mounts allowed.</p>
+          </article>
+          <article class="profile-card">
+            <h3>Legacy</h3>
+            <p>Existing workspaces keep their previous defaults. Legacy is never assigned to new installs.</p>
+          </article>
+        </div>
+        <p class="section-note"><strong>How profiles work:</strong> a profile is a default layer, not a jail or a security boundary. Explicit feature toggles win over profile defaults, Android authorization can only subtract access, and the desktop follows the guest RootFS probe. Network access is not restricted by profiles — every workspace shares the host network stack. A profile-switching UI for existing workspaces is not implemented yet.</p>
+
+        <div class="table-wrap bridge-table">
+          <table>
+            <thead>
+              <tr><th>Integration</th><th>What works in 0.3.0</th><th>Default / state</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Notifications</strong></td>
+                <td data-label="What works in 0.3.0">Guest <code>notify-send</code> posts real Android notifications. On Android 13+, notification permission is requested only from the explicit allow action.</td>
+                <td data-label="Default / state"><span class="pill live">Implemented</span><br>On in Recommended &amp; Extended</td>
+              </tr>
+              <tr>
+                <td><strong>Clipboard &amp; audio output</strong></td>
+                <td data-label="What works in 0.3.0">File-based bridges inside the workspace rootfs connect the guest clipboard and ALSA/PulseAudio playback to Android's clipboard and <code>AudioTrack</code>.</td>
+                <td data-label="Default / state"><span class="pill live">Implemented</span><br>On in Recommended &amp; Extended</td>
+              </tr>
+              <tr>
+                <td><strong>Open URL</strong></td>
+                <td data-label="What works in 0.3.0">Guest <code>xdg-open</code> requests are validated host-side: HTTP/HTTPS only, bounded records and URLs, one-shot nonces, per-workspace rate limit, opened by the default browser.</td>
+                <td data-label="Default / state"><span class="pill live">Implemented</span><br>On in Recommended &amp; Extended</td>
+              </tr>
+              <tr>
+                <td><strong>Shared storage</strong></td>
+                <td data-label="What works in 0.3.0">The app-owned shared folder is mounted at <code>/mnt/shared</code> when enabled. SAF folder grant records exist, but guest mirroring and sync are not implemented.</td>
+                <td data-label="Default / state"><span class="pill live">App folder</span><br>On in Recommended &amp; Extended</td>
+              </tr>
+              <tr>
+                <td><strong>Host system info</strong></td>
+                <td data-label="What works in 0.3.0">The Device &amp; System Information screen reads Android host facts through platform APIs. Guests receive selected facts through <code>LINEXA_HOST_*</code> variables, read-only <code>/proc</code> overlays, <code>/run/linexa/hostinfo.conf</code> and the read-only <code>linexa-hostinfo</code> helper.</td>
+                <td data-label="Default / state"><span class="pill live">Implemented</span><br>Minimal facts by default; extra keys opt-in</td>
+              </tr>
+              <tr>
+                <td><strong>Microphone</strong></td>
+                <td data-label="What works in 0.3.0">Off in every profile. Enabling requests Android's <code>RECORD_AUDIO</code> grant, and capture runs only while a guest program reads the workspace FIFO. Nothing is stored on the host.</td>
+                <td data-label="Default / state"><span class="pill optin">Opt-in</span><br>Explicitly off by default</td>
+              </tr>
+              <tr>
+                <td><strong>SSH &amp; desktop</strong></td>
+                <td data-label="What works in 0.3.0">SSH and the desktop run as workspace services. VNC mode requires an X server and <code>Xvnc</code> inside the guest; WebView mode is pinned to a loopback origin supplied by the guest.</td>
+                <td data-label="Default / state"><span class="pill service">Workspace service</span><br>SSH off by default; desktop depends on the guest</td>
+              </tr>
+              <tr>
+                <td><strong>GPU acceleration</strong></td>
+                <td data-label="What works in 0.3.0">The gated GPU capability exists, but reports <code>UNAVAILABLE</code> because VirGL host binaries are not bundled. Guests use Mesa software rendering.</td>
+                <td data-label="Default / state"><span class="pill unavailable">Not bundled</span><br>Off; no acceleration</td>
+              </tr>
+              <tr>
+                <td><strong>Bluetooth, location, camera, USB</strong></td>
+                <td data-label="What works in 0.3.0">No capability bridge, working switch or permission request is available in 0.3.0.</td>
+                <td data-label="Default / state"><span class="pill unavailable">Not implemented</span><br>Unavailable</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="micro table-note">Details: <a href="https://github.com/ForExample25/Linexa/blob/main/docs/features/SECURITY_AND_PERMISSIONS.md">Security and permissions</a> · <a href="https://github.com/ForExample25/Linexa/blob/main/docs/features/HOST_SYSTEM_INFO.md">Host system information</a> · <a href="https://github.com/ForExample25/Linexa/blob/main/docs/features/AUDIO_AND_MICROPHONE.md">Audio and microphone</a>.</p>
       </div>
     </section>
 
     <section id="screenshots" class="wrap section">
       <div class="section-head">
         <p class="kicker">Screenshots</p>
-        <h2>Real screens from the beta.</h2>
-        <p>These are unmodified app captures, padded to a 9:16 canvas. No mockups, invented features, or fake ratings.</p>
+        <h2>Real app screens, not mockups.</h2>
+        <p>Captures from Linexa on Android, shown unmodified. No invented features, simulated data or fake ratings.</p>
       </div>
-      <div class="shots">
-        <figure><img src="assets/screenshots/01-home.png" width="1080" height="1920" loading="lazy" alt="Workspaces home"><figcaption>Workspaces</figcaption></figure>
-        <figure><img src="assets/screenshots/02-activity.png" width="1080" height="1920" loading="lazy" alt="Activity and resource monitor"><figcaption>Activity</figcaption></figure>
-        <figure><img src="assets/screenshots/03-workspace.png" width="1080" height="1920" loading="lazy" alt="Workspace apps and tools"><figcaption>Workspace</figcaption></figure>
-        <figure><img src="assets/screenshots/04-sessions.png" width="1080" height="1920" loading="lazy" alt="Terminal sessions and processes"><figcaption>Sessions</figcaption></figure>
-        <figure><img src="assets/screenshots/05-terminal.png" width="1080" height="1920" loading="lazy" alt="PTY terminal with extra keys"><figcaption>Terminal</figcaption></figure>
-        <figure><img src="assets/screenshots/06-recent-sessions.png" width="1080" height="1920" loading="lazy" alt="Recent terminal sessions"><figcaption>Recent sessions</figcaption></figure>
-        <figure><img src="assets/screenshots/07-package-manager.png" width="1080" height="1920" loading="lazy" alt="Package manager"><figcaption>Packages</figcaption></figure>
-        <figure><img src="assets/screenshots/08-file-manager.png" width="1080" height="1920" loading="lazy" alt="File manager"><figcaption>Files</figcaption></figure>
+      <div class="gallery">
+        <figure class="shot-card">
+          <img src="assets/screenshots/workspaces.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa Workspaces screen listing Alpine and Debian workspaces with Ready status">
+          <figcaption><strong>Workspaces</strong><span>Installed environments with type, size and status at a glance.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/rootfs-catalog.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa RootFS catalog showing Debian releases, Alpine Linux, Ubuntu and Arch Linux ARM">
+          <figcaption><strong>RootFS catalog</strong><span>Pick a distribution, release and architecture before installing.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/access-profiles.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa install review screen with access profiles and Permissions and Integrations status">
+          <figcaption><strong>Access profiles</strong><span>Set integration defaults and review permissions before install.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/workspace-apps.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa workspace apps tab showing LibreOffice, GIMP, Krita, Visual Studio Code, VLC and other catalog apps">
+          <figcaption><strong>Workspace apps</strong><span>Browse, install and manage catalog applications per workspace.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/terminal.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa terminal running fastfetch in a Debian 13 workspace as guest root with extra keys at the bottom">
+          <figcaption><strong>Terminal</strong><span>Guest-root shell with a real PTY, tabs and extra keys.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/recent-sessions.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa Recent Sessions screen with a terminal session card and New Session action">
+          <figcaption><strong>Recent sessions</strong><span>Resume an active terminal or open a new session.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/package-manager.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa Package Manager showing installed apt packages with delete and upgrade controls">
+          <figcaption><strong>Package manager</strong><span>Installed packages, updates and removals with apt, pacman, apk, dnf or zypper.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/files.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa Files screen showing Linux filesystem, Android storage and folder shortcuts">
+          <figcaption><strong>Files</strong><span>Browse the Linux filesystem, shortcuts and Android storage.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/activity.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa Activity screen showing device, app and workspace CPU and memory usage">
+          <figcaption><strong>Activity</strong><span>Device, app and workspace CPU and memory overview.</span></figcaption>
+        </figure>
+        <figure class="shot-card">
+          <img src="assets/screenshots/settings.webp" width="610" height="1356" loading="lazy" decoding="async" alt="Linexa Settings screen showing theme, accent color and design style controls">
+          <figcaption><strong>Settings</strong><span>Theme, accent color, design style and language.</span></figcaption>
+        </figure>
+        <figure class="shot-card shot-wide">
+          <img src="assets/screenshots/desktop-vnc.webp" width="1356" height="610" loading="lazy" decoding="async" alt="Linexa embedded VNC viewer showing a landscape XFCE desktop with a terminal window">
+          <figcaption><strong>Desktop over VNC</strong><span>A live XFCE session viewed through Linexa's built-in VNC client. Guest desktop support and device validation are partial — see compatibility below.</span></figcaption>
+        </figure>
       </div>
     </section>
 
     <section id="install" class="wrap section">
+      <div class="section-head">
+        <p class="kicker">Install</p>
+        <h2>Direct download, four steps.</h2>
+        <p>Linexa is distributed as a signed APK from GitHub Releases. No account, no ads and no store lock-in.</p>
+      </div>
       <div class="split">
-        <div class="section-head">
-          <p class="kicker">Install</p>
-          <h2>Direct download, four steps.</h2>
-          <p>Linexa is distributed as a signed APK from GitHub Releases. There is no account and no in-app updater.</p>
-        </div>
         <ol class="steps">
-          <li><strong>Download</strong> the APK from the release page.</li>
-          <li><strong>Allow</strong> installs from your browser or file manager when Android asks. This is the normal sideload warning.</li>
-          <li><strong>Open</strong> the APK and install it.</li>
-          <li><strong>Launch</strong> Linexa, choose <em>Add a workspace</em>, then import a RootFS archive or download a distribution.</li>
+          <li><strong>Download</strong> the signed APK from the <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">v0.3.0 release</a>. The release page also publishes <code>SHA256SUMS</code> and the signing certificate fingerprint.</li>
+          <li><strong>Allow</strong> installs from your browser or file manager when Android asks. This is the normal sideload prompt.</li>
+          <li><strong>Open</strong> the APK and install it. Builds from 0.1.0-beta and 0.2.0 upgrade in place and keep existing workspaces, settings and language. Back up important workspace data first.</li>
+          <li><strong>Launch</strong> Linexa. On a fresh install the introduction offers guided setup or manual RootFS import; then choose <em>Add a Workspace</em> and select its access profile.</li>
         </ol>
+        <aside class="release-card" aria-label="0.3.0 release details">
+          <div class="release-head"><span class="pill live">Stable</span><span class="release-tag">v0.3.0</span></div>
+          <h3>Linexa 0.3.0</h3>
+          <dl>
+            <div><dt>APK</dt><dd><code>app-release.apk</code></dd></div>
+            <div><dt>Size</dt><dd>15,834,811 bytes · 15.1 MiB</dd></div>
+            <div><dt>Version code</dt><dd>1003</dd></div>
+            <div><dt>Android</dt><dd>9+ · minSdk 28 · targetSdk 36</dd></div>
+            <div><dt>Architectures</dt><dd>arm64-v8a (tested) · armeabi-v7a (packaged, unverified)</dd></div>
+            <div><dt>Signing</dt><dd>Same project key as 0.1.0-beta and 0.2.0</dd></div>
+            <div><dt>License</dt><dd>GPL-3.0-only</dd></div>
+            <div><dt>Released</dt><dd>26 Dec 2026</dd></div>
+          </dl>
+          <div class="release-actions">
+            <a class="button primary full" href="https://github.com/ForExample25/Linexa/releases/download/v0.3.0/app-release.apk">
+              <svg class="icon" aria-hidden="true"><use href="#i-download-simple"></use></svg>
+              Download APK
+            </a>
+            <a class="button ghost full" href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">Release notes &amp; checksums</a>
+          </div>
+          <p class="micro">x86_64 devices and emulators are not supported because no x86_64 PRoot runtime is bundled. Plan for about 16 MB for the APK plus several GB for workspaces.</p>
+        </aside>
       </div>
-      <div class="notice">
-        <strong>Beta notice.</strong> Interfaces, supported guests, and device behaviour may change. Back up important workspace data before upgrading. Linexa does not require root; PRoot provides a user-space guest environment. The app itself runs with ordinary Android permissions.
-      </div>
-      <div class="notice">
-        <strong>Automatic update checks (optional).</strong> Add
-        <a href="https://github.com/ForExample25/Linexa">github.com/ForExample25/Linexa</a>
-        to <a href="https://github.com/ImranR98/Obtainium">Obtainium</a> to be
-        notified when a new GitHub release is published. Obtainium is a
-        separate open-source app; Linexa itself still has no account, no
-        telemetry, and no built-in updater.
+      <div class="notice-grid">
+        <div class="notice">
+          <strong>Stable release scope.</strong> Device validation covered one arm64 Android 17 (API 37) device plus JVM and CI tests. Android 9–16, armeabi-v7a hardware and physical 16 KiB-page devices remain untested. Interfaces and supported guests can still change; back up important workspace data before upgrading.
+        </div>
+        <div class="notice info">
+          <strong>In-app updates.</strong> Global Settings can check GitHub Releases, show release notes, download an update and hand a verified APK to Android's installer. Checks and downloads are user-initiated, and every downloaded update must publish a file size and SHA-256. No background update checks are performed.
+        </div>
       </div>
     </section>
 
@@ -165,25 +379,68 @@
       <div class="section-head">
         <p class="kicker">Verify</p>
         <h2>Check what you downloaded.</h2>
-        <p>Every release publishes the SHA-256 and the signing certificate fingerprint. Future updates must use the same certificate.</p>
+        <p>Every release publishes SHA-256 checksums and the signing certificate fingerprint. Future updates must use the same certificate.</p>
       </div>
       <div class="verify-grid">
         <div class="code-card">
-          <div class="code-head"><span>SHA-256</span><button data-copy="6ce2d01922ff9a73dea0b37787e5f5e4e83f1b7c52157d3670510ab510293680" type="button">Copy</button></div>
-          <code class="hash">6ce2d01922ff9a73dea0b37787e5f5e4e83f1b7c52157d3670510ab510293680</code>
+          <div class="code-head">
+            <span>APK SHA-256</span>
+            <button data-copy="682d71c4061d1fbc3b02264e8970b8711e29477c7339d7de2dd9004fe3351637" type="button">Copy</button>
+          </div>
+          <code class="hash">682d71c4061d1fbc3b02264e8970b8711e29477c7339d7de2dd9004fe3351637</code>
         </div>
         <div class="code-card">
-          <div class="code-head"><span>Certificate SHA-256</span><button data-copy="AA:AB:44:EC:CF:4D:B1:5C:88:16:BD:34:F6:08:64:D7:70:54:32:BF:4F:60:5D:52:0C:00:D5:73:EE:63:C5:20" type="button">Copy</button></div>
+          <div class="code-head">
+            <span>Certificate SHA-256</span>
+            <button data-copy="AA:AB:44:EC:CF:4D:B1:5C:88:16:BD:34:F6:08:64:D7:70:54:32:BF:4F:60:5D:52:0C:00:D5:73:EE:63:C5:20" type="button">Copy</button>
+          </div>
           <code class="hash">AA:AB:44:EC:CF:4D:B1:5C:88:16:BD:34:F6:08:64:D7:70:54:32:BF:4F:60:5D:52:0C:00:D5:73:EE:63:C5:20</code>
         </div>
       </div>
       <pre class="terminal"><code><span class="prompt">$</span> sha256sum app-release.apk
-6ce2d01922ff9a73dea0b37787e5f5e4e83f1b7c52157d3670510ab510293680  app-release.apk
+682d71c4061d1fbc3b02264e8970b8711e29477c7339d7de2dd9004fe3351637  app-release.apk
 
 <span class="prompt">$</span> apksigner verify --print-certs app-release.apk
 Verified using v2 scheme: true
-Certificate SHA-256 digest: aaab44ec…63c520</code></pre>
-      <p class="micro">The APK is signed with the project's release key. Do not install a build with a different certificate over this one. The release page also carries the checksum and install notes.</p>
+Certificate SHA-256 digest: aaab44eccf4db15c8816bd34f60864d7705432bf4f605d520c00d573ee63c520</code></pre>
+      <p class="micro">Release assets: <code>app-release.apk</code>, <code>app-release.aab</code> and <code>SHA256SUMS</code>. Do not install a build with a different certificate over this one. The <a href="https://github.com/ForExample25/Linexa/releases/tag/v0.3.0">v0.3.0 release page</a> carries the release notes and checksum asset.</p>
+    </section>
+
+    <section id="compatibility" class="band">
+      <div class="wrap section">
+        <div class="section-head">
+          <p class="kicker">Compatibility &amp; limits</p>
+          <h2>Honest scope.</h2>
+          <p>What has been verified, what is packaged, and what is not available yet.</p>
+        </div>
+        <div class="limits-grid">
+          <article class="limit-card">
+            <h3>Device coverage</h3>
+            <p>Validation covers one arm64 Android 17 (API 37) Xiaomi device (2412DPC0AG, POCO rodin) plus JVM/CI tests. Android 9–16, armeabi-v7a hardware and physical 16 KiB-page devices are untested. x86_64 devices and emulators are unsupported.</p>
+          </article>
+          <article class="limit-card">
+            <h3>PRoot is not a sandbox</h3>
+            <p>Guest processes run under the app's Android UID. Workspace separation is path translation in PRoot, not kernel namespaces or cgroups. Guest root is emulated through <code>proot -0</code> and grants no Android root privilege.</p>
+          </article>
+          <article class="limit-card">
+            <h3>Desktop and VNC</h3>
+            <p>VNC mode requires an X server and Xvnc in the guest. On-device validation exercised auth, start, VNC connect and decode, clipboard, keyboard input, reconnect and cleanup, but visible desktop painting was not robustly demonstrated and frame rates were not measured. WebView content is user-supplied and loopback-only.</p>
+          </article>
+          <article class="limit-card">
+            <h3>GPU, audio and microphone</h3>
+            <p>VirGL acceleration is not bundled, so the GPU bridge reports UNAVAILABLE. Microphone capture is opt-in, needs RECORD_AUDIO and runs only while a guest reader is open. The debug audio harness verified the Android sink and ALSA routing, but audible speaker output and other Android versions were not tested.</p>
+          </article>
+          <article class="limit-card">
+            <h3>Storage and networking</h3>
+            <p>Shared storage mounts only the app-owned folder at <code>/mnt/shared</code>; SAF folder grant mirroring and sync are not implemented. Access profiles do not restrict networking — all workspaces share the host network stack. Custom bind mounts are validated but are not a kernel boundary.</p>
+          </article>
+          <article class="limit-card">
+            <h3>Recovery, downloads and translations</h3>
+            <p>Durable app-death process recovery is not implemented. Some Arch catalog entries and upstream RootFS mirrors do not yet have app-side digest verification; the install policy reports these as findings. Machine-assisted translations for Arabic, German, French, Spanish, Portuguese and Japanese await native-speaker review.</p>
+          </article>
+        </div>
+        <p class="micro table-note">Full details: <a href="https://github.com/ForExample25/Linexa/blob/main/docs/engineering/DEVICE_COMPATIBILITY.md">Device compatibility</a> · <a href="https://github.com/ForExample25/Linexa/blob/main/docs/features/SECURITY_AND_PERMISSIONS.md">Security and permissions</a> · <a href="https://github.com/ForExample25/Linexa/blob/main/docs/features/DESKTOP_AND_VNC.md">Desktop and VNC</a> · <a href="https://github.com/ForExample25/Linexa/blob/main/docs/engineering/TROUBLESHOOTING.md">Troubleshooting</a>.</p>
+      </div>
     </section>
 
     <section class="wrap section">
@@ -191,48 +448,51 @@ Certificate SHA-256 digest: aaab44ec…63c520</code></pre>
         <div class="section-head">
           <p class="kicker">Privacy</p>
           <h2>Local-first by design.</h2>
-          <p>No analytics, advertising, crash reporting, or tracking SDKs. Workspace metadata stays in Room on your device.</p>
+          <p>No analytics, advertising, crash reporting or tracking SDKs. Workspace metadata stays in Room on your device.</p>
         </div>
         <div class="privacy-points">
-          <p><strong>No account.</strong> There is no sign-up, login, or cloud sync.</p>
-          <p><strong>Network only when you choose.</strong> RootFS downloads go to public distribution mirrors after you tap Download. Guest software controls its own traffic.</p>
-          <p><strong>No data sale.</strong> We do not receive your workspace data.</p>
-          <p><a href="privacy.html">Read the full privacy policy →</a></p>
+          <p><strong>No account.</strong> There is no sign-up, login or cloud sync.</p>
+          <p><strong>Network on your terms.</strong> The RootFS catalog and downloads contact GitHub and distribution mirrors; update checks contact GitHub only when you ask. Guest software controls its own traffic.</p>
+          <p><strong>Your data stays yours.</strong> Optional secrets such as a VNC password and per-app launch environment values are encrypted with Android Keystore-backed AES-GCM. Workspace data is excluded from Android cloud backup and device transfer.</p>
+          <p class="privacy-link"><a href="privacy.html">Read the full privacy policy <svg class="icon" aria-hidden="true"><use href="#i-arrow"></use></svg></a></p>
         </div>
       </div>
     </section>
 
-    <section class="wrap section">
-      <div class="section-head">
-        <p class="kicker">Distribution</p>
-        <h2>Where to get Linexa.</h2>
-        <p>GitHub Releases is the only currently published channel. Store listings are being prepared and are not claimed here until the platform confirms them.</p>
+    <section class="band">
+      <div class="wrap section">
+        <div class="section-head">
+          <p class="kicker">Distribution</p>
+          <h2>Where to get Linexa.</h2>
+          <p>GitHub Releases is the only currently published channel. Store listings are not claimed here until a storefront listing is confirmed.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Channel</th><th>Status</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><td><strong>GitHub Releases</strong></td><td data-label="Status"><span class="pill live">Available</span></td><td data-label="Notes">Signed APK, AAB, <code>SHA256SUMS</code>, release notes and source tag.</td></tr>
+              <tr><td>Google Play</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">No confirmed Play Console listing.</td></tr>
+              <tr><td>Samsung · Xiaomi · Huawei</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">No confirmed storefront listing or developer account.</td></tr>
+              <tr><td>Amazon · Aptoide · Uptodown · APKPure</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">No confirmed third-party storefront listings.</td></tr>
+              <tr><td>F-Droid · IzzyOnDroid · Accrescent</td><td data-label="Status"><span class="pill pending">Not published</span></td><td data-label="Notes">Not available from these catalogs; build and policy requirements differ.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="micro table-note">No store badge on this page means no confirmed listing. Get the current signed build from <a href="https://github.com/ForExample25/Linexa/releases">GitHub Releases</a>.</p>
       </div>
-      <div class="table-wrap">
-        <table>
-          <thead><tr><th>Channel</th><th>Status</th><th>Notes</th></tr></thead>
-          <tbody>
-            <tr><td><strong>GitHub Releases</strong></td><td><span class="pill live">Available</span></td><td>Signed APK, checksum, release notes, source tag.</td></tr>
-            <tr><td>Google Play</td><td><span class="pill pending">Not published</span></td><td>Requires targetSdk 36, an AAB, and a Play Console account.</td></tr>
-            <tr><td>Samsung · Xiaomi · Huawei</td><td><span class="pill pending">Not published</span></td><td>Seller/developer accounts and review are pending.</td></tr>
-            <tr><td>Amazon · Aptoide · Uptodown · APKPure</td><td><span class="pill pending">Not published</span></td><td>Free developer accounts and review are pending.</td></tr>
-            <tr><td>F-Droid · IzzyOnDroid · Accrescent</td><td><span class="pill pending">Not published</span></td><td>Build-policy, size, or target-SDK gates apply.</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="micro">No store badge on this page means no confirmed listing. The detailed status and blockers are in <a href="https://github.com/ForExample25/Linexa/blob/main/docs/distribution/PUBLICATION_STATUS.md">PUBLICATION_STATUS.md</a>.</p>
     </section>
 
     <section class="wrap section">
       <div class="section-head">
         <p class="kicker">Project</p>
         <h2>Free software, public source.</h2>
-        <p>Linexa is licensed under GPL-3.0-only. Third-party components keep their own licences; the notices and corresponding-source offer are in the repository.</p>
+        <p>Linexa is licensed under GPL-3.0-only. Third-party components keep their own licenses; the notices and corresponding-source offer are in the repository.</p>
       </div>
       <div class="links">
         <a href="https://github.com/ForExample25/Linexa">Source code</a>
         <a href="https://github.com/ForExample25/Linexa/issues">Issues</a>
         <a href="https://github.com/ForExample25/Linexa/releases">Releases</a>
+        <a href="https://github.com/ForExample25/Linexa/blob/main/docs/README.md">Documentation</a>
         <a href="https://github.com/ForExample25/Linexa/blob/main/THIRD_PARTY_NOTICES.md">Third-party notices</a>
         <a href="https://github.com/ForExample25/Linexa/blob/main/LICENSE">GPL-3.0 license</a>
         <a href="https://github.com/ForExample25/Linexa/security/advisories/new">Security report</a>
@@ -258,14 +518,24 @@ Certificate SHA-256 digest: aaab44ec…63c520</code></pre>
     for (const button of document.querySelectorAll("[data-copy]")) {
       button.addEventListener("click", async () => {
         const text = button.getAttribute("data-copy");
+        let copied = false;
         try {
           await navigator.clipboard.writeText(text);
-          const old = button.textContent;
-          button.textContent = "Copied";
-          setTimeout(() => { button.textContent = old; }, 1500);
+          copied = true;
         } catch {
-          button.textContent = "Select text";
+          const field = document.createElement("textarea");
+          field.value = text;
+          field.setAttribute("readonly", "");
+          field.style.position = "fixed";
+          field.style.opacity = "0";
+          document.body.appendChild(field);
+          field.select();
+          try { copied = document.execCommand("copy"); } catch { copied = false; }
+          field.remove();
         }
+        const old = button.textContent;
+        button.textContent = copied ? "Copied" : "Select text";
+        setTimeout(() => { button.textContent = old; }, 1600);
       });
     }
   </script>
